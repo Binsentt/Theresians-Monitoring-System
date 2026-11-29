@@ -621,6 +621,46 @@ if (!databaseUrl) {
       '/api/playtime/end',
       '/api/game/leaderboard',
     ];
+    const expiredPlaytimeFixture = await admin.query(
+      `INSERT INTO public.playtime_sessions (
+         student_id, parent_id, student_name, status, start_time,
+         server_started_at, expires_at, last_heartbeat_at, end_time,
+         total_playtime_seconds, total_playtime_minutes
+       ) VALUES (
+         $1, '864209', 'Synthetic Recovery Student', 'Playing',
+         NOW() - INTERVAL '10 minutes', NOW() - INTERVAL '10 minutes',
+         NOW() - INTERVAL '1 minute', NOW() - INTERVAL '2 minutes',
+         NULL, 0, 0
+       ) RETURNING id`,
+      [studentAccount.rows[0].id],
+    );
+    const expiredPlaytimeId = expiredPlaytimeFixture.rows[0].id;
+    const expiredPlaytimeBefore = await admin.query(
+      `SELECT status, start_time, server_started_at, expires_at,
+              last_heartbeat_at, end_time, total_playtime_seconds,
+              total_playtime_minutes, updated_at
+         FROM public.playtime_sessions WHERE id = $1`,
+      [expiredPlaytimeId],
+    );
+    assert.equal(expiredPlaytimeBefore.rows[0].status, 'Playing');
+    assert.equal(expiredPlaytimeBefore.rows[0].end_time, null);
+    assert.equal(expiredPlaytimeBefore.rows[0].expires_at <= new Date(), true,
+      'synthetic playtime fixture is expired and would be reconciled by the normal list handler');
+
+    const blockedPlaytimeList = await fetch(origin + '/api/playtime');
+    assert.equal(blockedPlaytimeList.status, 503,
+      'limited mode blocks the playtime list before its reconciliation side effect');
+    assert.equal((await blockedPlaytimeList.json()).code, 'PRE026_RECOVERY_MAINTENANCE');
+    const expiredPlaytimeAfter = await admin.query(
+      `SELECT status, start_time, server_started_at, expires_at,
+              last_heartbeat_at, end_time, total_playtime_seconds,
+              total_playtime_minutes, updated_at
+         FROM public.playtime_sessions WHERE id = $1`,
+      [expiredPlaytimeId],
+    );
+    assert.deepEqual(expiredPlaytimeAfter.rows, expiredPlaytimeBefore.rows,
+      'denied playtime list does not reconcile or change an expired synthetic session');
+
     const beforeForbiddenWrites = await admin.query(
       `SELECT
          (SELECT COUNT(*)::text FROM public.accounts) AS accounts,
