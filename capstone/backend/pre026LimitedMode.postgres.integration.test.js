@@ -584,11 +584,18 @@ if (!databaseUrl) {
     const parentTokenPayload = jwt.verify(parentLogin.token, syntheticJwtSecret);
     const expireParentSession = await admin.query(
       `UPDATE public.website_sessions
-       SET expires_at = NOW() - INTERVAL '1 minute'
+       SET created_at = NOW() - INTERVAL '2 minutes',
+           expires_at = NOW() - INTERVAL '1 minute'
        WHERE account_id = $1 AND credential_hash = $2`,
       [parentAccount.rows[0].id, hashSessionCredential(parentTokenPayload.websiteSessionCredential)],
     );
     assert.equal(expireParentSession.rowCount, 1, 'synthetic session expiry fixture targets exactly one session');
+    const expiredSessionState = await admin.query(
+      `SELECT created_at < expires_at AS ordered, expires_at < NOW() AS expired
+       FROM public.website_sessions WHERE account_id = $1 AND credential_hash = $2`,
+      [parentAccount.rows[0].id, hashSessionCredential(parentTokenPayload.websiteSessionCredential)],
+    );
+    assert.deepEqual(expiredSessionState.rows, [{ ordered: true, expired: true }]);
     const expiredParentSession = await fetch(origin + '/api/session/validate', { headers: parentHeaders });
     assert.equal(expiredParentSession.status, 401, 'session validation rejects a database-expired session');
 
