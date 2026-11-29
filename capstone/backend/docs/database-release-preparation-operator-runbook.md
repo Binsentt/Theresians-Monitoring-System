@@ -350,6 +350,17 @@ route to production. It must be a separate empty `tq_restore_*` database,
 non-admin local restore role, and distinct connection service. Verify archive
 SHA and TOC before restore; use `pg_restore --single-transaction
 --exit-on-error --no-owner --no-privileges`, never `--clean` or `--create`.
+For `RestoreIsolated`, independently verify and supply the existing local
+cluster's absolute `ExpectedRestoreDataDirectory`. The utility binds its
+`postmaster.pid` directory, positive live PID, startup epoch and port to the
+connected server, and verifies that the live executable is `postgres.exe`
+beside the approved `PgConfigPath`. Missing, unreadable or mismatched evidence
+stops the restore; it never grants server-settings visibility to the restore
+role. The directory must still pass the existing storage, reparse, encryption
+and capacity checks. PostgreSQL's [16](https://github.com/postgres/postgres/blob/REL_16_STABLE/src/include/utils/pidfile.h)
+and [18](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/include/utils/pidfile.h)
+sources define the lock-file fields. The startup comparison allows at most
+one second between the integer lock-file epoch and SQL server-start evidence.
 The rehearsal must validate restored schema/ledger/checksums, aggregate-only
 table consistency, sequence states, large objects, routine/catalog
 fingerprints, and all source-vs-restore checks without emitting row data.

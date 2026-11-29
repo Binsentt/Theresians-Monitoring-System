@@ -32,6 +32,72 @@ if (Test-TqPathWithinRoot -Path ($normal + '-sibling\artifact.dump') -Root $norm
 Assert-Throws { ConvertTo-TqCanonicalStoragePath 'C:relative\artifact.dump' } 'drive-relative path'
 Assert-Throws { Assert-TqArtifactPathNotVolumeRoot $driveRoot } 'volume root artifact'
 
+# File parents must work literally under Windows PowerShell 5.1 and PowerShell
+# 7; Split-Path's LiteralPath parameter set does not accept -Parent.
+$spacedFileDirectory = Join-Path $normal 'Directory with spaces [synthetic]'
+$spacedFile = Join-Path $spacedFileDirectory 'synthetic archive [1].dump'
+if ([System.IO.Path]::GetDirectoryName($spacedFile) -cne $spacedFileDirectory) {
+  throw 'FAIL: absolute file parent extraction must preserve literal spaces and brackets.'
+}
+
+$postmasterDirectory = Join-Path $driveRoot 'Theresians-Restore-Synthetic'
+$postgresExecutable = Join-Path $driveRoot 'PostgreSQL-Synthetic\bin\postgres.exe'
+$postmasterLines = @('4312', $postmasterDirectory, '1795900000', '55432', '', '127.0.0.1', '', 'ready   ')
+$postmasterArguments = @{
+  PidFileLines = $postmasterLines
+  ExpectedDataDirectory = $postmasterDirectory
+  ExpectedServerPort = 55432
+  ServerStartEpoch = '1795900000.750000'
+  ProcessId = 4312
+  ProcessExecutablePath = $postgresExecutable
+  ExpectedPostgresExecutablePath = $postgresExecutable
+}
+$boundPostmaster = Assert-TqRestorePostmasterBinding @postmasterArguments
+if ($boundPostmaster.ProcessId -ne 4312 -or $boundPostmaster.DataDirectory -cne $postmasterDirectory) {
+  throw 'FAIL: valid postmaster evidence must retain the exact PID and canonical directory.'
+}
+foreach ($epoch in @('1795899999', '1795900001')) {
+  $postmasterArguments.ServerStartEpoch = $epoch
+  $null = Assert-TqRestorePostmasterBinding @postmasterArguments
+}
+$postmasterArguments.ServerStartEpoch = '1795900000.750000'
+foreach ($case in @(
+  @{ Index = 0; Value = '-4312'; Label = 'standalone backend PID' },
+  @{ Index = 0; Value = '0'; Label = 'zero postmaster PID' },
+  @{ Index = 0; Value = 'abc'; Label = 'malformed postmaster PID' },
+  @{ Index = 0; Value = '2147483648'; Label = 'overflowing postmaster PID' },
+  @{ Index = 1; Value = ($postmasterDirectory + '-other'); Label = 'different data directory' },
+  @{ Index = 1; Value = 'relative\data'; Label = 'relative data directory' },
+  @{ Index = 1; Value = ''; Label = 'missing data directory' },
+  @{ Index = 2; Value = 'not-an-epoch'; Label = 'malformed postmaster start' },
+  @{ Index = 2; Value = '0'; Label = 'zero postmaster start' },
+  @{ Index = 2; Value = '1795900002'; Label = 'different postmaster start' },
+  @{ Index = 3; Value = '5432'; Label = 'different postmaster port' },
+  @{ Index = 3; Value = '65536'; Label = 'out-of-range postmaster port' },
+  @{ Index = 3; Value = 'abc'; Label = 'malformed postmaster port' }
+)) {
+  $changedLines = [string[]]$postmasterLines.Clone()
+  $changedLines[$case.Index] = $case.Value
+  $postmasterArguments.PidFileLines = $changedLines
+  Assert-ThrowsContaining { Assert-TqRestorePostmasterBinding @postmasterArguments } $case.Label 'STOP:'
+}
+$postmasterArguments.PidFileLines = @('4312', $postmasterDirectory, '1795900000')
+Assert-ThrowsContaining { Assert-TqRestorePostmasterBinding @postmasterArguments } 'incomplete postmaster file' 'STOP:'
+$postmasterArguments.PidFileLines = $postmasterLines
+foreach ($epoch in @('invalid', '0', '1795899998.999999', '1795900001.000001')) {
+  $postmasterArguments.ServerStartEpoch = $epoch
+  Assert-ThrowsContaining { Assert-TqRestorePostmasterBinding @postmasterArguments } 'invalid or mismatched SQL start epoch' 'STOP:'
+}
+$postmasterArguments.ServerStartEpoch = '1795900000.750000'
+$postmasterArguments.ProcessId = 4313
+Assert-ThrowsContaining { Assert-TqRestorePostmasterBinding @postmasterArguments } 'different live process PID' 'STOP:'
+$postmasterArguments.ProcessId = 4312
+$postmasterArguments.ProcessExecutablePath = Join-Path $driveRoot 'Other-PostgreSQL\bin\postgres.exe'
+Assert-ThrowsContaining { Assert-TqRestorePostmasterBinding @postmasterArguments } 'different postgres executable' 'STOP:'
+$postmasterArguments.ProcessExecutablePath = 'relative\postgres.exe'
+Assert-ThrowsContaining { Assert-TqRestorePostmasterBinding @postmasterArguments } 'relative postgres executable' 'STOP:'
+Write-Output 'PASS: synthetic restore postmaster directory, PID, startup, port and executable binding tests.'
+
 $current = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-21-111-222-333-1001')
 $system = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
 $admins = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')

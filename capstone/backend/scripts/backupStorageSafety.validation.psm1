@@ -126,4 +126,59 @@ function Assert-TqRestrictedAclRules {
   }
 }
 
-Export-ModuleMember -Function ConvertTo-TqCanonicalStoragePath, Test-TqPathWithinRoot, Assert-TqArtifactPathNotVolumeRoot, Assert-TqNoReparsePath, Assert-TqRestrictedAclRules
+function Assert-TqRestorePostmasterBinding {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory = $true)][AllowEmptyString()][string[]]$PidFileLines,
+    [Parameter(Mandatory = $true)][string]$ExpectedDataDirectory,
+    [Parameter(Mandatory = $true)][ValidateRange(1, 65535)][int]$ExpectedServerPort,
+    [Parameter(Mandatory = $true)][string]$ServerStartEpoch,
+    [Parameter(Mandatory = $true)][int]$ProcessId,
+    [Parameter(Mandatory = $true)][string]$ProcessExecutablePath,
+    [Parameter(Mandatory = $true)][string]$ExpectedPostgresExecutablePath
+  )
+
+  # PostgreSQL 16/18 src/include/utils/pidfile.h defines these first four
+  # postmaster.pid lines; negative PIDs describe standalone backends.
+  $postmasterId = 0
+  $postmasterStart = 0L
+  $postmasterPort = 0
+  if ($PidFileLines.Count -lt 4 -or
+      $PidFileLines[0] -notmatch '^[1-9][0-9]{0,9}$' -or
+      -not [int]::TryParse($PidFileLines[0], [ref]$postmasterId) -or
+      $postmasterId -ne $ProcessId) {
+    throw 'STOP: postmaster PID is missing, malformed, standalone, or does not match the live process.'
+  }
+  if ($PidFileLines[2] -notmatch '^[1-9][0-9]{0,11}$' -or
+      -not [long]::TryParse($PidFileLines[2], [ref]$postmasterStart) -or
+      $ServerStartEpoch -notmatch '^[1-9][0-9]{0,11}(?:\.[0-9]{1,6})?$') {
+    throw 'STOP: postmaster startup epoch evidence is missing or malformed.'
+  }
+  $serverStart = [decimal]::Parse($ServerStartEpoch, [System.Globalization.CultureInfo]::InvariantCulture)
+  if ([Math]::Abs($serverStart - [decimal]$postmasterStart) -gt 1) {
+    throw 'STOP: postmaster startup epoch does not match the connected restore server.'
+  }
+  if ($PidFileLines[3] -notmatch '^[1-9][0-9]{0,4}$' -or
+      -not [int]::TryParse($PidFileLines[3], [ref]$postmasterPort) -or
+      $postmasterPort -ne $ExpectedServerPort) {
+    throw 'STOP: postmaster port does not match the connected restore server.'
+  }
+  foreach ($absolutePath in @($ExpectedDataDirectory, $PidFileLines[1], $ProcessExecutablePath, $ExpectedPostgresExecutablePath)) {
+    if ($absolutePath -notmatch '^[A-Za-z]:[\\/]') {
+      throw 'STOP: restore postmaster paths must be absolute local Windows paths.'
+    }
+  }
+  $directory = ConvertTo-TqCanonicalStoragePath $ExpectedDataDirectory
+  $pidDirectory = ConvertTo-TqCanonicalStoragePath $PidFileLines[1]
+  if (-not $directory.Equals($pidDirectory, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw 'STOP: postmaster data directory does not match the independently approved restore directory.'
+  }
+  $executable = ConvertTo-TqCanonicalStoragePath $ProcessExecutablePath
+  $expectedExecutable = ConvertTo-TqCanonicalStoragePath $ExpectedPostgresExecutablePath
+  if (-not $executable.Equals($expectedExecutable, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw 'STOP: live postmaster executable does not match the approved PostgreSQL tool directory.'
+  }
+  return [pscustomobject]@{ ProcessId = $postmasterId; DataDirectory = $directory }
+}
+
+Export-ModuleMember -Function ConvertTo-TqCanonicalStoragePath, Test-TqPathWithinRoot, Assert-TqArtifactPathNotVolumeRoot, Assert-TqNoReparsePath, Assert-TqRestrictedAclRules, Assert-TqRestorePostmasterBinding

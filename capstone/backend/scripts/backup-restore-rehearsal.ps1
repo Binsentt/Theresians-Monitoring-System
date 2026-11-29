@@ -20,6 +20,7 @@ param(
   [string]$BackupDirectory,
   [string]$ArchivePath,
   [string]$ExpectedArchiveSha256,
+  [string]$ExpectedRestoreDataDirectory,
   [string]$ApprovalReference,
   [string]$BackupRoleReviewEvidencePath,
   [ValidatePattern('^[A-Fa-f0-9]{64}$')]
@@ -162,6 +163,9 @@ function Assert-PgServiceConfiguration([string]$Alias, [string]$ExpectedRole, [b
     $certificateMetadata = Get-TqRootCertificateMetadata -CertificatePath $rootCertificate
     Assert-TqPinnedPostgresRootCertificate -Metadata $certificateMetadata
   } else {
+    if ($ExpectedTunnelPort -ne $ExpectedServerPort) {
+      throw 'STOP: isolated restore must connect directly to the verified local postmaster port.'
+    }
     if ($settings.host -cne 'localhost' -or $settings.hostaddr -cne '127.0.0.1' -or $settings.port -cne [string]$ExpectedTunnelPort) {
       throw 'STOP: isolated restore service must bind to localhost/127.0.0.1 and the exact approved restore port.'
     }
@@ -179,7 +183,7 @@ function Assert-OperatorConnectionFiles {
 }
 
 function Set-InteractivePassfileOverride([string]$ResolvedServiceFile) {
-  $serviceDirectory = Split-Path -LiteralPath $ResolvedServiceFile -Parent
+  $serviceDirectory = [System.IO.Path]::GetDirectoryName($ResolvedServiceFile)
   Assert-RestrictedStorageAcl $serviceDirectory 'Modify' $true
   $candidate = Join-Path $serviceDirectory ('.tq-prompt-only-' + [guid]::NewGuid().ToString('N') + '.pgpass')
   if (Test-Path -LiteralPath $candidate) { throw 'STOP: prompt-only PostgreSQL passfile path unexpectedly exists.' }
@@ -212,7 +216,7 @@ function Read-BoundedSnapshotOutputLine([System.IO.StreamReader]$Reader, [dateti
 function Start-ExportedBackupSnapshot([string]$Service) {
   if ($Service -notmatch '^[A-Za-z0-9_.-]{1,63}$') { throw 'STOP: exported snapshot service alias is invalid.' }
   $serviceFile = Resolve-PathOutsideRepository $ServiceFilePath 'PGSERVICEFILE'
-  $serviceDirectory = Split-Path -LiteralPath $serviceFile -Parent
+  $serviceDirectory = [System.IO.Path]::GetDirectoryName($serviceFile)
   Assert-RestrictedStorageAcl $serviceDirectory 'Modify' $true
   $snapshotSqlPath = Join-Path $serviceDirectory ('.tq-exported-snapshot-' + [guid]::NewGuid().ToString('N') + '.sql')
   if (Test-Path -LiteralPath $snapshotSqlPath) { throw 'STOP: exported snapshot SQL path unexpectedly exists.' }
@@ -398,7 +402,7 @@ function Get-VerifiedBackupRoleReview([string]$RoutineInventorySha256) {
     ReviewerKeySha256 = $review.ReviewerKeySha256.ToUpperInvariant()
     SignedPayloadSha256 = $review.SignedPayloadSha256
     EvidenceSha256 = (Get-FileHash -LiteralPath $evidencePath -Algorithm SHA256).Hash.ToLowerInvariant()
-    EvidenceDirectory = (Split-Path -LiteralPath $evidencePath -Parent)
+    EvidenceDirectory = [System.IO.Path]::GetDirectoryName($evidencePath)
   }
 }
 function Invoke-ReleaseStateAudit([string]$Service, [string]$Role) {
@@ -516,6 +520,41 @@ function Assert-StoragePath([string]$PathValue) {
 
 function Assert-ArtifactAcl([string]$PathValue, [string]$Access) {
   Assert-RestrictedStorageAcl $PathValue $Access $false
+}
+
+function Assert-LocalRestorePostmaster([string]$DataDirectory, [string]$ServerStartEpoch) {
+  $pidFile = Join-Path $DataDirectory 'postmaster.pid'
+  Assert-NoReparsePath $pidFile
+  $expectedExecutable = Join-Path ([System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($PgConfigPath))) 'postgres.exe'
+  Assert-NoReparsePath $expectedExecutable
+  if (-not (Test-Path -LiteralPath $pidFile -PathType Leaf) -or
+      -not (Test-Path -LiteralPath $expectedExecutable -PathType Leaf)) {
+    throw 'STOP: local restore postmaster evidence or approved postgres executable is missing.'
+  }
+  $postmaster = $null
+  try {
+    if ((Get-Item -LiteralPath $pidFile -Force -ErrorAction Stop).Length -gt 16384) {
+      throw 'STOP: local restore postmaster evidence is oversized.'
+    }
+    $pidLines = [System.IO.File]::ReadAllLines($pidFile, [System.Text.UTF8Encoding]::new($false, $true))
+    $postmasterProcessId = 0
+    if ($pidLines.Count -lt 4 -or $pidLines[0] -notmatch '^[1-9][0-9]{0,9}$' -or
+        -not [int]::TryParse($pidLines[0], [ref]$postmasterProcessId)) {
+      throw 'STOP: local restore postmaster PID evidence is invalid.'
+    }
+    $postmaster = Get-Process -Id $postmasterProcessId -ErrorAction Stop
+    $postmaster.Refresh()
+    if ($postmaster.HasExited) { throw 'STOP: local restore postmaster is no longer running.' }
+    $binding = Assert-TqRestorePostmasterBinding -PidFileLines $pidLines -ExpectedDataDirectory $DataDirectory -ExpectedServerPort $ExpectedServerPort -ServerStartEpoch $ServerStartEpoch -ProcessId $postmaster.Id -ProcessExecutablePath $postmaster.MainModule.FileName -ExpectedPostgresExecutablePath $expectedExecutable
+    $postmaster.Refresh()
+    if ($postmaster.HasExited) { throw 'STOP: local restore postmaster exited during verification.' }
+    return $binding
+  } catch {
+    if ($_.Exception.Message -like 'STOP:*') { throw }
+    throw 'STOP: local restore postmaster file or live executable identity could not be verified.'
+  } finally {
+    if ($postmaster) { $postmaster.Dispose() }
+  }
 }
 
 Assert-OperatorConnectionFiles
@@ -708,12 +747,17 @@ try {
 
   if ($Action -eq 'RestoreIsolated') {
     if (-not $ExecuteIsolatedRestore) { throw 'STOP: add -ExecuteIsolatedRestore only for an approved disposable restore rehearsal.' }
+    if ([string]::IsNullOrWhiteSpace($ExpectedRestoreDataDirectory) -or
+        $ExpectedRestoreDataDirectory -notmatch '^[A-Za-z]:[\\/]' -or
+        -not (Test-Path -LiteralPath $ExpectedRestoreDataDirectory -PathType Container)) {
+      throw 'STOP: an independently approved absolute local restore data directory is required.'
+    }
     if (-not $EncryptedStorageConfirmed) { throw 'STOP: confirm the source archive is on encrypted, access-restricted storage.' }
     if (-not $ArchivePath -or -not (Test-Path -LiteralPath $ArchivePath -PathType Leaf)) { throw 'STOP: provide an existing archive outside the repository.' }
     if ($ExpectedArchiveSha256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'STOP: expected archive SHA256 is required.' }
     $archive = Resolve-PathOutsideRepository $ArchivePath 'backup archive'
     [void](Assert-StoragePath $archive)
-    $archiveDirectory = Split-Path -LiteralPath $archive -Parent
+    $archiveDirectory = [System.IO.Path]::GetDirectoryName($archive)
     Assert-EncryptedLocalVolume $archiveDirectory
     Assert-RestrictedStorageAcl $archiveDirectory 'ReadOnly' $true
     Assert-ArtifactAcl $archive 'ReadOnly'
@@ -766,7 +810,7 @@ SELECT current_database(), current_user, COALESCE(host(inet_server_addr()), ''),
        COALESCE((SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolinherit
                         OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member=role_row.oid)
                   FROM pg_catalog.pg_roles AS role_row WHERE role_row.rolname=current_user), true),
-       current_setting('data_directory');
+       floor(EXTRACT(EPOCH FROM pg_catalog.pg_postmaster_start_time()))::bigint;
 ROLLBACK;
 '@
     $env:PGOPTIONS = '-c default_transaction_read_only=on -c statement_timeout=10000 -c lock_timeout=2000'
@@ -783,11 +827,12 @@ ROLLBACK;
         $fields[8] -ne 't' -or $fields[9] -ne 'f') {
       throw 'STOP: isolated restore target is not the approved empty loopback database with a non-inheriting, non-admin local restore role.'
     }
-    $restoreDataDirectory = Assert-StoragePath $fields[10]
+    $restoreDataDirectory = Assert-StoragePath $ExpectedRestoreDataDirectory
     Assert-EncryptedLocalVolume $restoreDataDirectory
     Assert-SufficientFreeSpace $restoreDataDirectory ([long]$metadata.databaseSizeBytes)
 
     Remove-Item Env:PGOPTIONS -ErrorAction SilentlyContinue
+    $restorePostmaster = Assert-LocalRestorePostmaster $restoreDataDirectory $fields[10]
     $restoreArguments = @(
       '--exit-on-error', '--single-transaction', '--no-owner', '--no-privileges', '--no-tablespaces',
       "--dbname=service=$RestoreServiceName", $archive
@@ -795,6 +840,10 @@ ROLLBACK;
     & $PgRestorePath @restoreArguments 1> $restoreLog 2> $restoreErrorLog
     Assert-InteractivePassfileAbsent
     if ($LASTEXITCODE -ne 0) { throw 'STOP: isolated pg_restore failed; inspect the restricted restore logs.' }
+    $postRestorePostmaster = Assert-LocalRestorePostmaster $restoreDataDirectory $fields[10]
+    if ($postRestorePostmaster.ProcessId -ne $restorePostmaster.ProcessId) {
+      throw 'STOP: local restore postmaster changed during restore; do not accept the rehearsal.'
+    }
 
     Assert-ArtifactAcl $restoreLog 'ReadWrite'
     Assert-ArtifactAcl $restoreErrorLog 'ReadWrite'

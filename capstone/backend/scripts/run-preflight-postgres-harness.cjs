@@ -1221,6 +1221,20 @@ const verifyPreRestoreSentinel = docker([
 assert.equal(verifyPreRestoreSentinel.status, 0, verifyPreRestoreSentinel.stderr);
 assert.equal(verifyPreRestoreSentinel.stdout.trim(), `${SENTINEL_PREFIX}${process.env.TQ_DISPOSABLE_DB_SENTINEL}`,
   'the new pre-026 restore database must be marked with this run’s disposable-database sentinel');
+const restoreRoleSettingsDenied = psql(preRestoreDatabase, 'tq_restore_operator',
+  "SELECT current_setting('data_directory');", {}, { verboseErrors: true });
+assert.equal(restoreRoleSettingsDenied.status, 3,
+  'the non-admin restore role must not be granted server configuration visibility');
+assert.match(restoreRoleSettingsDenied.stderr, /42501/,
+  'restricted data_directory access must fail with insufficient_privilege on PostgreSQL 16 and 18');
+const restoreRolePublicStart = psql(preRestoreDatabase, 'tq_restore_operator', `
+  SELECT floor(EXTRACT(EPOCH FROM pg_catalog.pg_postmaster_start_time()))::bigint,
+         NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
+                     JOIN pg_catalog.pg_roles r ON r.oid=m.member WHERE r.rolname=current_user);
+`);
+assert.equal(restoreRolePublicStart.status, 0, restoreRolePublicStart.stderr);
+assert.match(restoreRolePublicStart.stdout.trim(), /^[1-9][0-9]*\|t$/,
+  'the no-membership restore role must read the postmaster startup epoch without additional grants');
 const preRestoreTarget = psql(preRestoreDatabase, 'tq_restore_operator', `
   SELECT current_database() = '${preRestoreDatabase}'
      AND current_user = 'tq_restore_operator'
