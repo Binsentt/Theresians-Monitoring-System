@@ -147,18 +147,23 @@ describe('App public auth routes', () => {
       role: 'admin',
       requiresInitialPasswordSetup: false,
     }));
-    global.fetch = jest.fn(() => Promise.resolve({
+    global.fetch = jest.fn((url) => Promise.resolve({
       ok: true,
       status: 200,
-      json: async () => ({
-        valid: true,
-        user: {
-          id: 1,
-          name: 'Established Admin',
-          role: 'admin',
-          requiresInitialPasswordSetup: false,
-        },
-      }),
+      json: async () => {
+        if (String(url).includes('/api/recovery-status')) {
+          return { mode: 'normal', capabilities: {} };
+        }
+        return {
+          valid: true,
+          user: {
+            id: 1,
+            name: 'Established Admin',
+            role: 'admin',
+            requiresInitialPasswordSetup: false,
+          },
+        };
+      },
     }));
 
     await act(async () => {

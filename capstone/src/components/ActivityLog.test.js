@@ -391,8 +391,16 @@ describe('ActivityLog table', () => {
 
   test('limited mode retains activity reads and hides the activity reset mutation', async () => {
     global.fetch = jest.fn(() => jsonResponse({
-      data: [],
-      pagination: { total: 0, pages: 1, current_page: 1 },
+      data: [{
+        id: 91,
+        student_id: 44,
+        game_student_id: '001234',
+        student_name: 'Ava Santos',
+        grade_level: 'Grade 3',
+        current_quest: 'Fractions Gate',
+        activity_timestamp: '2026-05-27T08:30:00.000Z',
+      }],
+      pagination: { total: 1, pages: 1, current_page: 1 },
     }));
 
     await act(async () => root.render(
@@ -402,6 +410,7 @@ describe('ActivityLog table', () => {
     ));
 
     expect(container.querySelector('.al-table')).not.toBeNull();
+    expect(container.textContent).toContain('Ava Santos');
     expect(Array.from(container.querySelectorAll('button')).some((button) => button.textContent === 'Reset Activity Log')).toBe(false);
     expect(global.fetch.mock.calls.some(([url]) => String(url) === '/api/activity-logs/reset')).toBe(false);
   });

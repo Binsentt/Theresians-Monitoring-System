@@ -178,7 +178,7 @@ describe('SettingsScreen dashboard layout', () => {
     });
 
     const passwordTab = Array.from(document.body.querySelectorAll('button'))
-      .find((button) => button.textContent.includes('Change Password'));
+      .find((button) => button.textContent.includes('Set Permanent Password'));
     await act(async () => {
       passwordTab.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
