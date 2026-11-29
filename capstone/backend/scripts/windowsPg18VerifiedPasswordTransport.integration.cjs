@@ -404,23 +404,29 @@ async function main() {
     const operator = createOperatorFixture({ bin, root, port, adminPass: path.join(root, 'admin.pgpass'),
       readerPass: operatorPass, ca: path.join(root, 'root.crt'), workerSource, csc });
     stage = 'real-protected-operator';
-    const { runBounded, assertExecutableReady } = require('./productionReaderPasswordOperator.cjs');
+    const { runBounded, assertExecutableReady, formatOperatorDiagnostic } = require('./productionReaderPasswordOperator.cjs');
     assertExecutableReady(operator.exe);
     const operatorResult = await runBounded(operator.exe, [operator.authorization, operator.write(),
       operator.repo, operator.fields.sourceCommit]);
-    assert.equal(operatorResult.completed, true, 'PROTECTED_OPERATOR_DID_NOT_COMPLETE');
-    assert.equal(operatorResult.identityVerified, true, 'PROTECTED_OPERATOR_IDENTITY_NOT_VERIFIED');
-    assert.equal(operatorResult.passwordSynchronized, true, 'PROTECTED_OPERATOR_SYNC_NOT_CONFIRMED');
-    assert.equal(operatorResult.rolePropertiesPreserved, true, 'PROTECTED_OPERATOR_ROLE_CHANGED');
-    assert.equal(psql("SELECT md5(ROW(relowner,relacl)::text) FROM pg_catalog.pg_class WHERE oid='public.tq_operator_grant_probe'::regclass;", 'operator-grant-after').stdout.trim(), grantBefore, 'PROTECTED_OPERATOR_GRANTS_CHANGED');
+    lastCompletedOperation = 'PROTECTED_OPERATOR_PROCESS_CLOSED';
+    console.log(formatOperatorDiagnostic(operatorResult));
+    if (!operatorResult.completed) throw new Error('PROTECTED_OPERATOR_DID_NOT_COMPLETE');
+    if (!operatorResult.identityVerified) throw new Error('PROTECTED_OPERATOR_IDENTITY_NOT_VERIFIED');
+    if (!operatorResult.passwordSynchronized) throw new Error('PROTECTED_OPERATOR_SYNC_NOT_CONFIRMED');
+    if (!operatorResult.rolePropertiesPreserved) throw new Error('PROTECTED_OPERATOR_ROLE_CHANGED');
+    const grantAfter = psql("SELECT md5(ROW(relowner,relacl)::text) FROM pg_catalog.pg_class WHERE oid='public.tq_operator_grant_probe'::regclass;", 'operator-grant-after').stdout.trim();
+    if (grantAfter !== grantBefore) throw new Error('PROTECTED_OPERATOR_GRANTS_CHANGED');
     const receipt = fs.readFileSync(path.join(operator.journal, 'operation.consumed'), 'utf8');
-    assert.ok(receipt.includes('STATE=OUTCOME_UNKNOWN') && receipt.includes('COMPLETED=0'), 'OPERATOR_DURABLE_RECEIPT_MISSING');
-    assert.equal(psql('SELECT current_user=\'tq_release_preflight_reader\';', 'operator-reader-auth',
-      'tq_synthetic_reader', operatorPass).stdout.trim(), 't', 'OPERATOR_NEW_READER_AUTH_FAILED');
+    if (!receipt.includes('STATE=OUTCOME_UNKNOWN') || !receipt.includes('COMPLETED=0')) {
+      throw new Error('OPERATOR_DURABLE_RECEIPT_MISSING');
+    }
+    const operatorReaderAuth = psql('SELECT current_user=\'tq_release_preflight_reader\';', 'operator-reader-auth',
+      'tq_synthetic_reader', operatorPass).stdout.trim();
+    if (operatorReaderAuth !== 't') throw new Error('OPERATOR_NEW_READER_AUTH_FAILED');
     psql('SELECT 1;', 'operator-previous-reader-reject', 'tq_synthetic_reader', newReaderPass, 2);
     const replay = operator.invoke({ operationId: crypto.randomUUID() });
-    assert.equal(replay.status, 31, 'OPERATOR_REPLAY_ACCEPTED');
-    assert.ok(!replay.stdout.includes('PASSWORD_CHANGE_ATTEMPTED=TRUE'), 'OPERATOR_REPLAY_MUTATED');
+    if (replay.status !== 31) throw new Error('OPERATOR_REPLAY_ACCEPTED');
+    if (replay.stdout.includes('PASSWORD_CHANGE_ATTEMPTED=TRUE')) throw new Error('OPERATOR_REPLAY_MUTATED');
     mark('PROTECTED_OPERATOR_REAL_PG18_SYNC_AUTH_AND_REPLAY');
     success = true;
   } catch (error) {

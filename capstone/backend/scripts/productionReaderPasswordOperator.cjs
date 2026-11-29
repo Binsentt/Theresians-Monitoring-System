@@ -7,6 +7,35 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 
+const operatorGateFailures = new Set([
+  'AMBIENT_CONNECTION', 'ARGUMENTS', 'ASCII_INPUT', 'AUTH_FORMAT', 'AUTH_KEYS', 'AUTH_SCOPE', 'AUTH_TIME', 'CLOSED',
+  'CA_CONSTRAINTS', 'CA_PEM', 'CA_PRODUCTION_PIN', 'CANONICAL_PATH', 'CREDENTIAL_LOCATION', 'DIRECTORY_LOCK',
+  'DISTINCT_INPUTS', 'EXECUTABLE_DIRECTORY', 'FILE_HASH', 'HARD_LINK', 'HASH_FORMAT', 'INDEPENDENT_PIN',
+  'INPUT_CHANGED', 'INPUT_READ', 'INPUT_SIZE', 'JOURNAL_IN_SOURCE', 'JOURNAL_LOCATION', 'LINE_ENDING',
+  'LOCAL_DRIVE', 'LOCAL_PATH', 'NATIVE_IN_SOURCE', 'NATIVE_LOAD', 'NATIVE_MANIFEST', 'NATIVE_MODULE',
+  'NATIVE_SEARCH', 'OPERATION_CONSUMED', 'PASSFILE_ESCAPE', 'PASSFILE_FORMAT', 'PASSFILE_TUPLE',
+  'PGPASSFILE', 'PGSERVICEFILE', 'PRIVATE_ACL_COUNT', 'PRIVATE_ACL_INHERITANCE', 'PRIVATE_ACL_OWNER',
+  'PRIVATE_ACL_RULE', 'PRIVATE_INPUT_IN_SOURCE', 'PRODUCTION_PATHS', 'PRODUCTION_TARGET', 'REGULAR_FILE',
+  'REPARSE_POINT', 'SERVICE_FORMAT', 'SERVICE_KEYS', 'SERVICE_SECTION', 'SERVICE_TARGET_TLS', 'SOURCE_CLEAN',
+  'SOURCE_FILE', 'SOURCE_FILTERS', 'SOURCE_GIT', 'SOURCE_HASH', 'SOURCE_OUTPUT_TIMEOUT', 'SOURCE_PIN',
+  'SOURCE_SUBMODULE', 'SOURCE_TIMEOUT', 'SOURCE_TRACKED', 'SYNTHETIC_TARGET', 'TARGET_ADDRESS', 'TARGET_PORT',
+  'TOOL_ACL', 'TOOL_OWNER', 'TQ_READER_PASSFILE_SOURCE'
+]);
+
+function outputRecords(lines) {
+  const failures = lines.filter(line => line.startsWith('OPERATOR_GATE=FAIL:'));
+  let gateFailure = null;
+  if (failures.length > 1) return { valid: false, gateFailure: null };
+  if (failures.length === 1) {
+    const match = /^OPERATOR_GATE=FAIL:([A-Z0-9_]+)$/.exec(failures[0]);
+    if (!match || !operatorGateFailures.has(match[1])) return { valid: false, gateFailure: null };
+    gateFailure = match[1];
+  }
+  const valid = lines.every(line => /^[A-Z_]+=[A-Z0-9_]+$/.test(line) ||
+    (gateFailure !== null && line === `OPERATOR_GATE=FAIL:${gateFailure}`));
+  return { valid, gateFailure };
+}
+
 function cleanEnvironment(source = process.env) {
   const env = {};
   for (const key of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'USERPROFILE']) {
@@ -25,16 +54,24 @@ function runBounded(executable, args, { timeoutMs = 60000, cwd = path.dirname(ex
       if (settled) return; settled = true;
       clearTimeout(deadline); clearTimeout(terminationTimer);
       const lines = stdout.split(/\r?\n/).filter(Boolean);
+      const records = outputRecords(lines);
       const outputComplete = !invalid && count <= 16384 && terminated;
+      // Keep the overall completion gate strict, while exposing individually
+      // observed stage outcomes so a later refusal does not erase earlier passes.
+      const stagePassed = name => outputComplete &&
+        lines.filter(line => line.startsWith(name + '=')).length === 1 &&
+        lines.includes(name + '=PASS');
       // Values and output are never returned to callers or forwarded to logs.
       const completed = outputComplete && !timedOut && exitCode === 0 &&
         lines.filter(line => line === 'SYNC=PASS').length === 1 &&
         lines.filter(line => line === 'OPERATOR_RESULT=PASS').length === 1 &&
+        records.gateFailure === null &&
         !lines.some(line => /=(FAIL|STOP|UNKNOWN)$/.test(line));
       resolve({ exitCode, terminated, timedOut, outputComplete, completed,
-        identityVerified: completed && lines.includes('TARGET_IDENTITY=PASS'),
-        passwordSynchronized: completed && lines.includes('PASSWORD_SYNC_OPERATION=PASS'),
-        rolePropertiesPreserved: completed && lines.includes('ROLE_PROPERTIES_UNCHANGED=PASS') });
+        operatorGateFailure: records.valid ? records.gateFailure : null,
+        identityVerified: stagePassed('TARGET_IDENTITY'),
+        passwordSynchronized: stagePassed('PASSWORD_SYNC_OPERATION') && stagePassed('SYNC'),
+        rolePropertiesPreserved: stagePassed('ROLE_PROPERTIES_UNCHANGED') });
     };
     const stop = () => {
       if (stopping) return;
@@ -58,14 +95,14 @@ function runBounded(executable, args, { timeoutMs = 60000, cwd = path.dirname(ex
       child.on('error', () => { invalid = true; if (!child.pid) finish(null, true); else stop(); });
       child.on('exit', code => {
         // Only the finite alphabet of fixed diagnostic records is accepted.
-        if (stdout.split(/\r?\n/).filter(Boolean).some(line => !/^[A-Z_]+=[A-Z0-9_]+$/.test(line))) invalid = true;
+        if (!outputRecords(stdout.split(/\r?\n/).filter(Boolean)).valid) invalid = true;
         // close follows drained pipes normally; a descendant retaining handles
         // cannot extend this collection window beyond one second.
         clearTimeout(terminationTimer);
         terminationTimer = setTimeout(() => { invalid = true; child.stdout.destroy(); child.stderr.destroy(); finish(code, true); }, 1000);
       });
       child.on('close', code => {
-        if (stdout.split(/\r?\n/).filter(Boolean).some(line => !/^[A-Z_]+=[A-Z0-9_]+$/.test(line))) invalid = true;
+        if (!outputRecords(stdout.split(/\r?\n/).filter(Boolean)).valid) invalid = true;
         finish(code, true);
       });
       deadline = setTimeout(() => { timedOut = true; stop(); }, timeoutMs);
@@ -74,6 +111,23 @@ function runBounded(executable, args, { timeoutMs = 60000, cwd = path.dirname(ex
 }
 
 function sha256(file) { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
+
+function formatOperatorDiagnostic(result) {
+  const bool = value => value === true ? 'TRUE' : 'FALSE';
+  const exitCode = Number.isInteger(result?.exitCode) && result.exitCode >= 0 && result.exitCode <= 255
+    ? String(result.exitCode) : 'NONE';
+  return [
+    `OPERATOR_EXIT_CODE=${exitCode}`,
+    `OPERATOR_TERMINATED=${bool(result?.terminated)}`,
+    `OPERATOR_TIMED_OUT=${bool(result?.timedOut)}`,
+    `OPERATOR_OUTPUT_COMPLETE=${bool(result?.outputComplete)}`,
+    `OPERATOR_COMPLETED=${bool(result?.completed)}`,
+    `OPERATOR_GATE_FAILURE=${operatorGateFailures.has(result?.operatorGateFailure) ? result.operatorGateFailure : 'NONE'}`,
+    `OPERATOR_IDENTITY_VERIFIED=${bool(result?.identityVerified)}`,
+    `OPERATOR_PASSWORD_SYNCHRONIZED=${bool(result?.passwordSynchronized)}`,
+    `OPERATOR_ROLE_PROPERTIES_PRESERVED=${bool(result?.rolePropertiesPreserved)}`
+  ].join('\n');
+}
 
 function assertExecutableReady(executable) {
   if (process.platform !== 'win32' || !path.isAbsolute(executable)) throw new Error('EXECUTABLE_PLATFORM');
@@ -128,7 +182,7 @@ async function main(args) {
   if (!result?.completed || !cleanup || !relaySucceeded) process.exitCode = 1;
 }
 
-module.exports = { runBounded, cleanEnvironment, assertExecutableReady };
+module.exports = { runBounded, cleanEnvironment, assertExecutableReady, formatOperatorDiagnostic };
 if (require.main === module) main(process.argv.slice(2)).catch(() => {
   console.log('READER_SYNC=STOP'); console.log('NO_AUTOMATIC_RETRY=TRUE'); process.exitCode = 1;
 });

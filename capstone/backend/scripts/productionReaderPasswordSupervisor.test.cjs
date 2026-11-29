@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { runBounded, cleanEnvironment, assertExecutableReady } = require('./productionReaderPasswordOperator.cjs');
+const { runBounded, cleanEnvironment, assertExecutableReady, formatOperatorDiagnostic } = require('./productionReaderPasswordOperator.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -28,6 +28,55 @@ test('supervisor captures completion without forwarding arbitrary child output',
   const r = await runBounded(process.execPath, ['-e', 'console.log("SYNC=PASS\\nOPERATOR_RESULT=PASS")'], { timeoutMs: 5000 });
   assert.equal(r.exitCode, 0); assert.equal(r.completed, true); assert.equal(r.outputComplete, true);
   assert.equal(Object.hasOwn(r, 'stdout'), false);
+});
+test('supervisor reports independently observed worker gates when a later operator gate fails', async () => {
+  const output = ['TARGET_IDENTITY=PASS', 'PASSWORD_SYNC_OPERATION=PASS',
+    'ROLE_PROPERTIES_UNCHANGED=PASS', 'SYNC=PASS', 'OPERATOR_RESULT=UNKNOWN'].join('\n');
+  const r = await runBounded(process.execPath, ['-e', `console.log(${JSON.stringify(output)})`], { timeoutMs: 5000 });
+  assert.equal(r.completed, false);
+  assert.equal(r.identityVerified, true);
+  assert.equal(r.passwordSynchronized, true);
+  assert.equal(r.rolePropertiesPreserved, true);
+  assert.equal(Object.hasOwn(r, 'stdout'), false);
+});
+test('supervisor exposes only allowlisted operator gate categories and rejects unknown diagnostic text', async () => {
+  const known = await runBounded(process.execPath, ['-e', 'console.log("OPERATOR_GATE=FAIL:SOURCE_CLEAN\\nOPERATOR_RESULT=STOP")'], { timeoutMs: 5000 });
+  assert.equal(known.outputComplete, true);
+  assert.equal(known.completed, false);
+  assert.equal(known.operatorGateFailure, 'SOURCE_CLEAN');
+  assert.match(formatOperatorDiagnostic(known), /OPERATOR_GATE_FAILURE=SOURCE_CLEAN/);
+
+  const generic = await runBounded(process.execPath, ['-e', 'console.log("OPERATOR_GATE=FAIL:CLOSED\\nOPERATOR_RESULT=STOP")'], { timeoutMs: 5000 });
+  assert.equal(generic.outputComplete, true);
+  assert.equal(generic.completed, false);
+  assert.equal(generic.operatorGateFailure, 'CLOSED');
+
+  const unknown = await runBounded(process.execPath,
+    ['-e', 'console.log("OPERATOR_GATE=FAIL:SECRET_SENTINEL\\nOPERATOR_RESULT=STOP")'], { timeoutMs: 5000 });
+  assert.equal(unknown.outputComplete, false);
+  assert.equal(unknown.completed, false);
+  assert.equal(unknown.operatorGateFailure, null);
+  assert.equal(formatOperatorDiagnostic(unknown).includes('SECRET_SENTINEL'), false);
+});
+test('operator diagnostic exposes only fixed status flags and never child output or extra values', () => {
+  const diagnostic = formatOperatorDiagnostic({
+    exitCode: 0, terminated: true, timedOut: false, outputComplete: true,
+    completed: false, identityVerified: true, passwordSynchronized: false,
+    rolePropertiesPreserved: true, stdout: 'SECRET_SENTINEL', error: 'PRIVATE_PATH_SENTINEL'
+  });
+  assert.equal(diagnostic,
+    'OPERATOR_EXIT_CODE=0\n' +
+    'OPERATOR_TERMINATED=TRUE\n' +
+    'OPERATOR_TIMED_OUT=FALSE\n' +
+    'OPERATOR_OUTPUT_COMPLETE=TRUE\n' +
+    'OPERATOR_COMPLETED=FALSE\n' +
+    'OPERATOR_GATE_FAILURE=NONE\n' +
+    'OPERATOR_IDENTITY_VERIFIED=TRUE\n' +
+    'OPERATOR_PASSWORD_SYNCHRONIZED=FALSE\n' +
+    'OPERATOR_ROLE_PROPERTIES_PRESERVED=TRUE');
+  assert.equal(diagnostic.includes('SECRET_SENTINEL'), false);
+  assert.equal(diagnostic.includes('PRIVATE_PATH_SENTINEL'), false);
+  assert.equal(formatOperatorDiagnostic({ exitCode: null, stdout: 'ignored' }).split('\n')[0], 'OPERATOR_EXIT_CODE=NONE');
 });
 test('supervisor bounds a stuck worker and reports unknown without retry', async () => {
   const r = await runBounded(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { timeoutMs: 150 });
