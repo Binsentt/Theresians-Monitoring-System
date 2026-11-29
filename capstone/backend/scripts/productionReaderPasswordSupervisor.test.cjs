@@ -29,6 +29,7 @@ test('authorized connection paths are extracted once and only from the pinned au
     'adminServiceFile=C:\\private\\admin-service.conf',
     'adminPassfile=C:\\private\\admin-passfile.conf',
     'readerPassfile=C:\\private\\reader-passfile.conf',
+    'native.libcrypto-3-x64.dll=' + 'a'.repeat(64),
     'password=SECRET_SENTINEL',
     ''
   ].join('\n');

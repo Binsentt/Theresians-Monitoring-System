@@ -70,7 +70,7 @@ function connectionFileEnvironmentFromAuthorization(record) {
     const split = line.indexOf('=');
     if (split <= 0 || split === line.length - 1) throw new Error('AUTH_CONNECTION_PATHS');
     const key = line.slice(0, split), value = line.slice(split + 1);
-    if (!/^[A-Za-z][A-Za-z0-9.]*$/.test(key) || value.trim() !== value || fields.has(key)) {
+    if (!/^[A-Za-z][A-Za-z0-9._-]*$/.test(key) || value.trim() !== value || fields.has(key)) {
       throw new Error('AUTH_CONNECTION_PATHS');
     }
     fields.set(key, value);
