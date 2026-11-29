@@ -57,6 +57,15 @@ function assertFixtureSourceState(git, repo, expectedCommit, env, stage, expecte
   }
 }
 
+function assertFixtureSubmoduleIndex(git, repo, env, expectedPresent, stage) {
+  const index = fixtureGit(git, repo, ['ls-files', '--stage'], env);
+  const record = /^160000 [0-9a-f]{40} 0\tsynthetic-submodule$/m.test(index.stdout);
+  const event = String(stage).replace(/[^A-Za-z0-9_]/g, '_').toUpperCase();
+  if (index.status !== 0 || record !== expectedPresent) {
+    throw new Error('OPERATOR_FIXTURE_' + event + '_SUBMODULE_INDEX_MISMATCH');
+  }
+}
+
 function protect(files) {
   // Each child's explicit DACL must be installed before its parent's
   // non-inheritable DACL removes the child's original inherited permissions.
@@ -215,9 +224,7 @@ async function main() {
   try {
     const denied = (label, category, overrides = {}, options = {}) => {
       const labelStage = label.replace(/[^A-Za-z0-9_]/g, '_').toUpperCase();
-      if (category === 'SOURCE_SUBMODULE') {
-        assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'BEFORE_' + labelStage, false);
-      } else if (category !== 'SOURCE_CLEAN') {
+      if (category !== 'SOURCE_CLEAN') {
         assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'BEFORE_' + labelStage);
       }
       const result = f.invoke(overrides, options);
@@ -225,9 +232,7 @@ async function main() {
       assert.ok(result.stdout.includes('OPERATOR_GATE=FAIL:' + category + '\r\n'), label + ': wrong gate: ' + result.stdout);
       assert.ok(!result.stdout.includes('CALLBACK=1'), label + ': callback must not run');
       assert.ok(!fs.existsSync(path.join(f.journal, 'operation.consumed')), label + ': validation must precede claim');
-      if (category === 'SOURCE_SUBMODULE') {
-        assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'AFTER_' + labelStage, false);
-      } else if (category !== 'SOURCE_CLEAN') {
+      if (category !== 'SOURCE_CLEAN') {
         assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'AFTER_' + labelStage);
       }
     };
@@ -270,8 +275,11 @@ async function main() {
     denied('Git clean filter command configuration', 'SOURCE_FILTERS');
     assert.equal(run(f.fields.gitExecutable, ['-C', f.repo, 'config', '--remove-section', 'filter.synthetic']).status, 0);
     assert.equal(run(f.fields.gitExecutable, ['-C', f.repo, 'update-index', '--add', '--cacheinfo', '160000', f.fields.sourceCommit, 'synthetic-submodule']).status, 0);
+    assertFixtureSubmoduleIndex(f.fields.gitExecutable, f.repo, f.gitEnv, true, 'BEFORE_SUBMODULE_GATE');
     denied('Git submodule entry', 'SOURCE_SUBMODULE');
+    assertFixtureSubmoduleIndex(f.fields.gitExecutable, f.repo, f.gitEnv, true, 'AFTER_SUBMODULE_GATE');
     assert.equal(run(f.fields.gitExecutable, ['-C', f.repo, 'update-index', '--force-remove', 'synthetic-submodule']).status, 0);
+    assertFixtureSubmoduleIndex(f.fields.gitExecutable, f.repo, f.gitEnv, false, 'AFTER_SUBMODULE_REMOVAL');
     assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'AFTER_SUBMODULE_REMOVAL');
     const authHash = f.write();
     const firstProcess = spawn(f.exe, [f.authorization, authHash, f.repo, f.fields.sourceCommit], {
