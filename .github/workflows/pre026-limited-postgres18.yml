@@ -68,6 +68,7 @@ jobs:
 
       - name: Create and mark the disposable integration database
         shell: bash
+        working-directory: capstone/backend
         run: |
           set -euo pipefail
           node <<'NODE'
