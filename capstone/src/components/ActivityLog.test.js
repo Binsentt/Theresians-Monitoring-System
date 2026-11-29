@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import ActivityLog from './ActivityLog';
 import { clearPreparedReport, openPreparedReport } from './PrintReportPortal';
+import { RecoveryModeContext } from './RecoveryModeContext';
 
 const jsonResponse = (payload) => Promise.resolve({
   ok: true,
@@ -386,6 +387,23 @@ describe('ActivityLog table', () => {
     });
     await waitForActivityText(container, 'Ava Santos');
     expect(Array.from(container.querySelectorAll('button')).some((button) => button.textContent === 'Reset Activity Log')).toBe(false);
+  });
+
+  test('limited mode retains activity reads and hides the activity reset mutation', async () => {
+    global.fetch = jest.fn(() => jsonResponse({
+      data: [],
+      pagination: { total: 0, pages: 1, current_page: 1 },
+    }));
+
+    await act(async () => root.render(
+      <RecoveryModeContext.Provider value={{ available: true, isLimitedMode: true }}>
+        <ActivityLog role="admin" allowActivityReset limit={10} />
+      </RecoveryModeContext.Provider>,
+    ));
+
+    expect(container.querySelector('.al-table')).not.toBeNull();
+    expect(Array.from(container.querySelectorAll('button')).some((button) => button.textContent === 'Reset Activity Log')).toBe(false);
+    expect(global.fetch.mock.calls.some(([url]) => String(url) === '/api/activity-logs/reset')).toBe(false);
   });
 
   test('focuses the reset confirmation, traps keyboard focus, and restores focus to its trigger', async () => {

@@ -31,12 +31,6 @@ const ALLOWED_EXACT_ROUTES = new Set([
   'GET /api/game/questions',
 
   'POST /api/game/parent/validate',
-  'POST /api/game/result',
-  'POST /api/game/activity',
-  'POST /api/activity-logs',
-  'POST /api/playtime/start',
-  'POST /api/playtime/heartbeat',
-  'POST /api/playtime/end',
 ]);
 
 const DYNAMIC_ALLOWED_ROUTES = Object.freeze([
@@ -64,6 +58,21 @@ function isPre026LimitedRouteAllowed(method, path) {
     route.method === normalizedMethod && route.expression.test(normalizedPath));
 }
 
+function getRecoveryCapabilities(pre026LimitedModeEnabled) {
+  const normalMode = !pre026LimitedModeEnabled;
+  return {
+    loginAndSessions: true,
+    authenticatedMonitoring: true,
+    gameProfileAndQuestionReads: true,
+    gameResultAndActivityWrites: normalMode,
+    playtimeTracking: normalMode,
+    progressSaving: normalMode,
+    aiGeneration: normalMode,
+    aiCacheWrites: normalMode,
+    mobileGameLeaderboard: normalMode,
+  };
+}
+
 function createPre026LimitedRequestGuard({ enabled = false } = {}) {
   return (req, res, next) => {
     if (!enabled) return next();
@@ -81,5 +90,6 @@ function createPre026LimitedRequestGuard({ enabled = false } = {}) {
 
 module.exports = {
   isPre026LimitedRouteAllowed,
+  getRecoveryCapabilities,
   createPre026LimitedRequestGuard,
 };

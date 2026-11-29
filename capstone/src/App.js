@@ -28,6 +28,8 @@ import TemporaryPasswordExperience from './components/TemporaryPasswordExperienc
 import { apiUrl } from './api';
 import { buildAuthHeaders, clearStoredSession } from './components/session.utils';
 import RecoveryModeBanner from './components/RecoveryModeBanner';
+import { RecoveryModeProvider } from './components/RecoveryModeContext';
+import RecoveryAvailabilityGate from './components/RecoveryAvailabilityGate';
 
 import './styles/Login.css';
 import './styles/homePageStyles.css';
@@ -111,9 +113,10 @@ function DashboardRouteGate() {
 function App() {
   return (
     <Router>
-      <RecoveryModeBanner />
-      <SessionMonitor />
-      <Routes>
+      <RecoveryModeProvider>
+        <RecoveryModeBanner />
+        <SessionMonitor />
+        <Routes>
         <Route path="/" element={<HomePageScreen />} />
         <Route path="/login" element={<LoginScreen />} />
         <Route path="/change-password" element={<Navigate to="/login" replace />} />
@@ -125,9 +128,9 @@ function App() {
           <Route path="/admin/student-progress" element={<AdminStudentProgress />} />
           <Route path="/admin/student-progress/:studentId" element={<StudentAnalytics />} />
           <Route path="/admin/top-achievers" element={<AdminTopAchievers />} />
-          <Route path="/admin/screen-time" element={<ScreenTimeMonitoring mode="all" />} />
+          <Route path="/admin/screen-time" element={<RecoveryAvailabilityGate unavailableMessage="Screen Time reports are temporarily unavailable during recovery mode."><ScreenTimeMonitoring mode="all" /></RecoveryAvailabilityGate>} />
           <Route path="/admin/activity-log" element={<AdminActivityLog />} />
-          <Route path="/admin/announcements" element={<AnnouncementPage mode="admin" />} />
+          <Route path="/admin/announcements" element={<RecoveryAvailabilityGate unavailableMessage="Announcement editing is temporarily unavailable during recovery mode."><AnnouncementPage mode="admin" /></RecoveryAvailabilityGate>} />
           <Route path="/admin/id-directory" element={<AdminIdDirectory />} />
 
           {/* Teacher Routes */}
@@ -135,28 +138,29 @@ function App() {
           <Route path="/teacher/student-progress" element={<TeacherStudentProgress />} />
           <Route path="/teacher/student-progress/:studentId" element={<StudentAnalytics />} />
           <Route path="/teacher/top-achievers" element={<TeacherTopAchievers />} />
-          <Route path="/teacher/screen-time" element={<ScreenTimeMonitoring mode="all" />} />
+          <Route path="/teacher/screen-time" element={<RecoveryAvailabilityGate unavailableMessage="Screen Time reports are temporarily unavailable during recovery mode."><ScreenTimeMonitoring mode="all" /></RecoveryAvailabilityGate>} />
           <Route path="/teacher/activity-log" element={<TeacherActivityLog />} />
-          <Route path="/teacher/announcements" element={<AnnouncementPage mode="teacher" />} />
-          <Route path="/lesson-question-manager" element={<LessonQuestionManager />} />
+          <Route path="/teacher/announcements" element={<RecoveryAvailabilityGate unavailableMessage="Announcement editing is temporarily unavailable during recovery mode."><AnnouncementPage mode="teacher" /></RecoveryAvailabilityGate>} />
+          <Route path="/lesson-question-manager" element={<RecoveryAvailabilityGate unavailableMessage="Question and lesson editing is temporarily unavailable during recovery mode."><LessonQuestionManager /></RecoveryAvailabilityGate>} />
 
           {/* Parent Routes */}
           <Route path="/parent-dashboard" element={<ParentDashboard />} />
           <Route path="/parent/child-progress" element={<ParentChildProgress />} />
-          <Route path="/parent/screen-time" element={<ScreenTimeMonitoring mode="children" />} />
+          <Route path="/parent/screen-time" element={<RecoveryAvailabilityGate unavailableMessage="Screen Time reports are temporarily unavailable during recovery mode."><ScreenTimeMonitoring mode="children" /></RecoveryAvailabilityGate>} />
           <Route path="/parent/activity-log" element={<ParentActivityLog />} />
           <Route path="/parent/announcements" element={<AnnouncementPage mode="parent" />} />
 
           {/* Common Routes */}
-          <Route path="/manage-users" element={<ManageUsers />} />
+          <Route path="/manage-users" element={<RecoveryAvailabilityGate unavailableMessage="Account creation and management are temporarily unavailable during recovery mode. Existing account and profile viewing remains available from monitoring pages."><ManageUsers /></RecoveryAvailabilityGate>} />
           <Route path="/settings" element={<SettingsScreen />} />
 
           {/* Legacy Routes (backward compatibility) */}
           <Route path="/student-progress" element={<AdminStudentProgress />} />
           <Route path="/student-progress/:studentId" element={<StudentAnalytics />} />
         </Route>
-        <Route path="/reset-password" element={<ResetPassword />} />
-      </Routes>
+        <Route path="/reset-password" element={<RecoveryAvailabilityGate unavailableMessage="Password reset is temporarily unavailable during recovery mode. You can still sign in or use the initial-password setup flow."><ResetPassword /></RecoveryAvailabilityGate>} />
+        </Routes>
+      </RecoveryModeProvider>
     </Router>
   );
 }

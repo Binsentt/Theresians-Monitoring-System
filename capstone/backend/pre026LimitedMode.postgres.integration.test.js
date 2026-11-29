@@ -59,7 +59,10 @@ if (!databaseUrl) {
   }, () => {});
 } else {
   const { Pool } = require('pg');
+  const bcrypt = require('bcrypt');
   const jwt = require('jsonwebtoken');
+  const { getOtpMaxAttempts } = require('./authChallenge.utils');
+  const { hashSessionCredential } = require('./websiteSession.service');
 
   test('PG pre-026 schema starts only explicit limited mode and quarantines 026-dependent writes', async (t) => {
     assert.equal(process.env.NODE_ENV, 'test');
@@ -69,12 +72,22 @@ if (!databaseUrl) {
     const originalDbSsl = process.env.DB_SSL;
     const originalLimitedMode = process.env.TQ_PRE026_LIMITED_MODE;
     const originalJwtSecret = process.env.JWT_SECRET;
+    const originalNodeEnv = process.env.NODE_ENV;
+    const originalCi = process.env.CI;
+    const originalOtpMaxAttempts = process.env.OTP_MAX_ATTEMPTS;
+    const originalOtpAttemptCooldown = process.env.OTP_ATTEMPT_COOLDOWN_MS;
+    const originalOtpResendCooldown = process.env.OTP_RESEND_COOLDOWN_MS;
     const dbModulePath = require.resolve('./database/db');
     const serverModulePath = require.resolve('./server');
     let listener = null;
     let appPool = null;
+    let emailDeliveryModule = null;
+    let originalSendEmailWithProviders = null;
 
     t.after(async () => {
+      if (emailDeliveryModule && originalSendEmailWithProviders) {
+        emailDeliveryModule.sendEmailWithProviders = originalSendEmailWithProviders;
+      }
       if (listener) {
         listener.closeAllConnections?.();
         await new Promise((resolve) => listener.close(resolve));
@@ -93,6 +106,16 @@ if (!databaseUrl) {
       else process.env.TQ_PRE026_LIMITED_MODE = originalLimitedMode;
       if (originalJwtSecret === undefined) delete process.env.JWT_SECRET;
       else process.env.JWT_SECRET = originalJwtSecret;
+      if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = originalNodeEnv;
+      if (originalCi === undefined) delete process.env.CI;
+      else process.env.CI = originalCi;
+      if (originalOtpMaxAttempts === undefined) delete process.env.OTP_MAX_ATTEMPTS;
+      else process.env.OTP_MAX_ATTEMPTS = originalOtpMaxAttempts;
+      if (originalOtpAttemptCooldown === undefined) delete process.env.OTP_ATTEMPT_COOLDOWN_MS;
+      else process.env.OTP_ATTEMPT_COOLDOWN_MS = originalOtpAttemptCooldown;
+      if (originalOtpResendCooldown === undefined) delete process.env.OTP_RESEND_COOLDOWN_MS;
+      else process.env.OTP_RESEND_COOLDOWN_MS = originalOtpResendCooldown;
     });
 
     await assertSyntheticDatabase(admin, databaseUrl);
@@ -106,21 +129,42 @@ if (!databaseUrl) {
     await applySyntheticTestSchema(admin, databaseUrl, { includeMigration026: false });
     await seedReleaseLedger(admin);
 
+    const syntheticPassword = 'Synthetic-Pre026-Password-Only';
+    const syntheticPasswordHash = await bcrypt.hash(syntheticPassword, 4);
     const adminAccount = await admin.query(
       "INSERT INTO public.accounts (name, email, password, role) "
-        + "VALUES ('Synthetic Recovery Admin', 'recovery-admin@invalid.example', 'synthetic-only', 'admin') RETURNING id",
+        + "VALUES ('Synthetic Recovery Admin', 'recovery-admin@invalid.example', $1, 'admin') RETURNING id",
+      [syntheticPasswordHash],
     );
     const teacherAccount = await admin.query(
       "INSERT INTO public.accounts (name, email, password, role, employee_id) "
-        + "VALUES ('Synthetic Recovery Teacher', 'recovery-teacher@invalid.example', 'synthetic-only', 'teacher', 'TQTEST001') RETURNING id",
+        + "VALUES ('Synthetic Recovery Teacher', 'recovery-teacher@invalid.example', $1, 'teacher', 'TQTEST001') RETURNING id",
+      [syntheticPasswordHash],
     );
     const parentAccount = await admin.query(
       "INSERT INTO public.accounts (name, email, password, role, parent_id) "
-        + "VALUES ('Synthetic Recovery Parent', 'recovery-parent@invalid.example', 'synthetic-only', 'parent', '864209') RETURNING id",
+        + "VALUES ('Synthetic Recovery Parent', 'recovery-parent@invalid.example', $1, 'parent', '864209') RETURNING id",
+      [syntheticPasswordHash],
     );
     const studentAccount = await admin.query(
       "INSERT INTO public.accounts (name, email, password, role, game_student_id, grade_level, section) "
-        + "VALUES ('Synthetic Recovery Student', 'recovery-student@invalid.example', 'synthetic-only', 'student', '91234567', 'Grade 4', 'Synthetic') RETURNING id",
+        + "VALUES ('Synthetic Recovery Student', 'recovery-student@invalid.example', $1, 'student', '91234567', 'Grade 4', 'Synthetic') RETURNING id",
+      [syntheticPasswordHash],
+    );
+    const unrelatedStudentAccount = await admin.query(
+      "INSERT INTO public.accounts (name, email, password, role, game_student_id, grade_level, section) "
+        + "VALUES ('Synthetic Unrelated Student', 'unrelated-student@invalid.example', $1, 'student', '87654321', 'Grade 5', 'Other') RETURNING id",
+      [syntheticPasswordHash],
+    );
+    const initialPasswordAccount = await admin.query(
+      `INSERT INTO public.accounts (
+         name, email, password, role,
+         must_change_password, temporary_password_issued_at, temporary_password_expires_at
+       ) VALUES (
+         'Synthetic Initial Password Admin', 'initial-password@invalid.example', $1, 'admin',
+         true, NOW(), NOW() + INTERVAL '1 day'
+       ) RETURNING id`,
+      [syntheticPasswordHash],
     );
     await admin.query(
       "INSERT INTO public.teacher_student_relationships (teacher_id, student_id, relationship_type) "
@@ -132,6 +176,40 @@ if (!databaseUrl) {
         + '(teacher_account_id, grade_level, section, section_key, created_by_admin) '
         + 'VALUES ($1, $2, $3, $4, $5)',
       [teacherAccount.rows[0].id, 'Grade 4', 'Synthetic', 'synthetic', adminAccount.rows[0].id],
+    );
+    const syntheticQuestionSet = await admin.query(
+      `INSERT INTO public.learning_files (
+         title, file_name, file_url, grade_level, difficulty, math_topic,
+         file_type, published, publish_status, source, uploaded_by, last_fetched_at
+       ) VALUES (
+         'Synthetic pre-026 question set', 'synthetic-pre026.json', '/synthetic/pre026.json',
+         'Grade 4', 'Normal', 'Basic Addition', 'fixed_questions', true, 'active',
+         'fixed', $1, TIMESTAMPTZ '2020-01-01 00:00:00+00'
+       ) RETURNING id, last_fetched_at`,
+      [adminAccount.rows[0].id],
+    );
+    await admin.query(
+      `INSERT INTO public.questions (
+         learning_file_id, question, options, correct_answer,
+         grade_level, difficulty, math_topic, source, published
+       ) VALUES ($1, $2, $3::JSONB, $4, $5, $6, $7, 'fixed', true)`,
+      [syntheticQuestionSet.rows[0].id, 'What is 2 + 2?', JSON.stringify(['3', '4']), '4', 'Grade 4', 'Normal', 'Basic Addition'],
+    );
+    const syntheticAccounts = [
+      { id: adminAccount.rows[0].id, email: 'recovery-admin@invalid.example', role: 'admin' },
+      { id: teacherAccount.rows[0].id, email: 'recovery-teacher@invalid.example', role: 'teacher' },
+      { id: parentAccount.rows[0].id, email: 'recovery-parent@invalid.example', role: 'parent' },
+      { id: studentAccount.rows[0].id, email: 'recovery-student@invalid.example', role: 'student' },
+    ];
+    for (const account of syntheticAccounts) {
+      await admin.query(
+        "INSERT INTO public.login_otp_device_skips (user_id, device_id, otp_skipped_until) VALUES ($1, $2, NOW() + INTERVAL '1 day')",
+        [account.id, 'synthetic-pre026-' + account.role],
+      );
+    }
+    await admin.query(
+      "INSERT INTO public.login_otp_device_skips (user_id, device_id, otp_skipped_until) VALUES ($1, $2, NOW() + INTERVAL '1 day')",
+      [initialPasswordAccount.rows[0].id, 'synthetic-pre026-initial-password'],
     );
 
     await assert.rejects(
@@ -208,7 +286,21 @@ if (!databaseUrl) {
     process.env.DATABASE_URL = databaseUrl;
     process.env.DB_SSL = 'false';
     process.env.TQ_PRE026_LIMITED_MODE = PRE026_LIMITED_MODE_SENTINEL;
-    process.env.JWT_SECRET = 'synthetic-limited-mode-test-only';
+    const syntheticJwtSecret = 'synthetic-limited-mode-test-only';
+    process.env.JWT_SECRET = syntheticJwtSecret;
+    process.env.OTP_MAX_ATTEMPTS = '3';
+    process.env.OTP_ATTEMPT_COOLDOWN_MS = '100';
+    process.env.OTP_RESEND_COOLDOWN_MS = '100';
+    emailDeliveryModule = require('./emailDelivery.utils');
+    originalSendEmailWithProviders = emailDeliveryModule.sendEmailWithProviders;
+    let latestSyntheticOtpCode = null;
+    emailDeliveryModule.sendEmailWithProviders = async ({ message }) => {
+      if (message?.to !== 'recovery-student@invalid.example') return { sent: false };
+      const code = String(message?.html || '').match(/>(\d{6})<\/p>/)?.[1] || null;
+      if (!code) return { sent: false };
+      latestSyntheticOtpCode = code;
+      return { sent: true, provider: 'synthetic-test' };
+    };
     delete require.cache[serverModulePath];
     delete require.cache[dbModulePath];
     const application = require('./server');
@@ -222,22 +314,70 @@ if (!databaseUrl) {
     });
     const address = listener.address();
     const origin = 'http://127.0.0.1:' + address.port;
-    const tokenFor = (accountId, role, email) => jwt.sign({
-      userId: accountId,
-      role,
-      email,
-      sessionVersion: 0,
-      sessionExpiresAt: new Date(Date.now() + 60_000).toISOString(),
-    }, process.env.JWT_SECRET, { expiresIn: '5m' });
-    const adminHeaders = {
-      Authorization: 'Bearer ' + tokenFor(adminAccount.rows[0].id, 'admin', 'recovery-admin@invalid.example'),
+    const loginWithSyntheticCredentials = async (account) => {
+      const response = await fetch(origin + '/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: account.email,
+          password: syntheticPassword,
+          deviceId: account.deviceId || 'synthetic-pre026-' + account.role,
+        }),
+      });
+      const payload = await response.json();
+      assert.equal(response.status, 200, account.role + ' actual password login succeeds on the synthetic database');
+      assert.equal(payload.success, true);
+      assert.equal(payload.user.role, account.role);
+      assert.equal(typeof payload.rememberToken, 'string');
+      const headers = { Authorization: 'Bearer ' + payload.rememberToken };
+      const validation = await fetch(origin + '/api/session/validate', { headers });
+      assert.equal(validation.status, 200, account.role + ' server-issued session validates');
+      assert.equal((await validation.json()).user.role, account.role);
+      return { headers, token: payload.rememberToken, payload };
     };
-    const parentHeaders = {
-      Authorization: 'Bearer ' + tokenFor(parentAccount.rows[0].id, 'parent', 'recovery-parent@invalid.example'),
-    };
-    const teacherHeaders = {
-      Authorization: 'Bearer ' + tokenFor(teacherAccount.rows[0].id, 'teacher', 'recovery-teacher@invalid.example'),
-    };
+
+    const wrongPassword = await fetch(origin + '/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'recovery-admin@invalid.example',
+        password: 'incorrect-synthetic-password',
+        deviceId: 'synthetic-pre026-admin',
+      }),
+    });
+    assert.equal(wrongPassword.status, 401, 'the actual login route rejects a wrong synthetic password');
+
+    const adminLogin = await loginWithSyntheticCredentials(syntheticAccounts[0]);
+    const teacherLogin = await loginWithSyntheticCredentials(syntheticAccounts[1]);
+    const parentLogin = await loginWithSyntheticCredentials(syntheticAccounts[2]);
+    const studentLogin = await loginWithSyntheticCredentials(syntheticAccounts[3]);
+    const initialPasswordLogin = await loginWithSyntheticCredentials({
+      email: 'initial-password@invalid.example',
+      role: 'admin',
+      deviceId: 'synthetic-pre026-initial-password',
+    });
+    assert.equal(initialPasswordLogin.payload.mustChangePassword, true);
+    assert.equal(initialPasswordLogin.payload.requiresInitialPasswordSetup, true);
+    const initialPasswordResponse = await fetch(origin + '/api/account/initial-password', {
+      method: 'POST',
+      headers: {
+        ...initialPasswordLogin.headers,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ newPassword: 'Synthetic-Initial-New-Password' }),
+    });
+    assert.equal(initialPasswordResponse.status, 200, 'initial password setup remains usable for a temporary-password account');
+    const initialPasswordPayload = await initialPasswordResponse.json();
+    assert.equal(initialPasswordPayload.success, true);
+    assert.equal(initialPasswordPayload.user.requiresInitialPasswordSetup, false);
+    const initialPasswordStored = await admin.query('SELECT password, must_change_password FROM public.accounts WHERE id = $1', [initialPasswordAccount.rows[0].id]);
+    assert.equal(initialPasswordStored.rows[0].must_change_password, false);
+    assert.equal(await bcrypt.compare('Synthetic-Initial-New-Password', initialPasswordStored.rows[0].password), true);
+    const initialPasswordOldSession = await fetch(origin + '/api/session/validate', { headers: initialPasswordLogin.headers });
+    assert.equal(initialPasswordOldSession.status, 401, 'initial password setup revokes the temporary session');
+    const adminHeaders = adminLogin.headers;
+    const teacherHeaders = teacherLogin.headers;
+    const parentHeaders = parentLogin.headers;
 
     const statusResponse = await fetch(origin + '/api/recovery-status');
     assert.equal(statusResponse.status, 200);
@@ -245,10 +385,13 @@ if (!databaseUrl) {
     assert.equal(status.mode, 'pre-026-limited');
     assert.equal(status.capabilities.progressSaving, false);
     assert.equal(status.capabilities.aiGeneration, false);
+    assert.equal(status.capabilities.aiCacheWrites, false);
+    assert.equal(status.capabilities.gameResultAndActivityWrites, false);
+    assert.equal(status.capabilities.playtimeTracking, false);
     assert.equal(status.capabilities.mobileGameLeaderboard, false);
 
     const sessionResponse = await fetch(origin + '/api/session/validate', { headers: adminHeaders });
-    assert.equal(sessionResponse.status, 200, 'synthetic authenticated admin session remains usable');
+    assert.equal(sessionResponse.status, 200, 'actual synthetic Admin login session remains usable');
     const accountsResponse = await fetch(origin + '/api/accounts', { headers: adminHeaders });
     assert.equal(accountsResponse.status, 200, 'Admin account monitoring route executes on pre-026 schema');
     const accountRows = await accountsResponse.json();
@@ -259,6 +402,15 @@ if (!databaseUrl) {
     const ownProfileResponse = await fetch(origin + '/api/user/' + adminAccount.rows[0].id, { headers: adminHeaders });
     assert.equal(ownProfileResponse.status, 200, 'authenticated profile reads remain usable');
     assert.equal(Object.hasOwn(await ownProfileResponse.json(), 'password'), false);
+    const studentOwnProfile = await fetch(origin + '/api/user/' + studentAccount.rows[0].id, {
+      headers: studentLogin.headers,
+    });
+    assert.equal(studentOwnProfile.status, 200, 'Student may read the Student own profile');
+    assert.equal(Object.hasOwn(await studentOwnProfile.json(), 'password'), false);
+    const studentOtherProfile = await fetch(origin + '/api/user/' + unrelatedStudentAccount.rows[0].id, {
+      headers: studentLogin.headers,
+    });
+    assert.equal(studentOtherProfile.status, 403, 'Student cannot read another Student profile');
 
     const directoryResponse = await fetch(origin + '/api/admin/id-directory', { headers: adminHeaders });
     assert.equal(directoryResponse.status, 200, 'Admin ID directory read executes on pre-026 schema');
@@ -292,21 +444,153 @@ if (!databaseUrl) {
 
     const teacherDashboardResponse = await fetch(origin + '/api/students/progress?lifecycle=active', { headers: teacherHeaders });
     assert.equal(teacherDashboardResponse.status, 200, 'Teacher dashboard progress route executes on pre-026 schema');
-    assert.equal((await teacherDashboardResponse.json()).some((row) => row.student_id === studentAccount.rows[0].id), true);
+    const teacherProgressRows = await teacherDashboardResponse.json();
+    assert.equal(teacherProgressRows.some((row) => row.student_id === studentAccount.rows[0].id), true);
+    assert.equal(teacherProgressRows.some((row) => row.student_id === unrelatedStudentAccount.rows[0].id), false,
+      'Teacher monitoring excludes a Student outside the assigned class');
 
     const parentChildrenResponse = await fetch(origin + '/api/parent/children', { headers: parentHeaders });
     assert.equal(parentChildrenResponse.status, 200, 'Parent-linked monitoring route executes on pre-026 schema');
     const parentChildren = await parentChildrenResponse.json();
     assert.equal(parentChildren.children.some((row) => row.id === studentAccount.rows[0].id), true);
+    assert.equal(parentChildren.children.some((row) => row.id === unrelatedStudentAccount.rows[0].id), false,
+      'Parent monitoring excludes unrelated synthetic Students');
+    const linkedChildTopics = await fetch(
+      origin + '/api/parent/children/' + studentAccount.rows[0].id + '/topics',
+      { headers: parentHeaders },
+    );
+    assert.equal(linkedChildTopics.status, 200, 'Parent may read linked-child topic history');
+    const unrelatedChildTopics = await fetch(
+      origin + '/api/parent/children/' + unrelatedStudentAccount.rows[0].id + '/topics',
+      { headers: parentHeaders },
+    );
+    assert.equal(unrelatedChildTopics.status, 403, 'Parent cannot read unlinked Student topic history');
     const parentAnalyticsResponse = await fetch(origin + '/api/analytics/overview', { headers: parentHeaders });
     assert.equal(parentAnalyticsResponse.status, 200, 'Parent analytics dashboard route executes on pre-026 schema');
+
+    const studentAdminDirectoryResponse = await fetch(origin + '/api/admin/id-directory', {
+      headers: studentLogin.headers,
+    });
+    assert.equal(studentAdminDirectoryResponse.status, 403, 'Student session cannot access an Admin-only directory');
+    const studentParentChildrenResponse = await fetch(origin + '/api/parent/children', {
+      headers: studentLogin.headers,
+    });
+    assert.equal(studentParentChildrenResponse.status, 403, 'Student session cannot access Parent monitoring');
 
     const gameProfileResponse = await fetch(origin + '/api/game/profile/check/91234567?parent_id=864209');
     assert.equal(gameProfileResponse.status, 200, 'Parent-linked mobile profile check remains usable');
     assert.equal((await gameProfileResponse.json()).can_play, true);
 
+    const gameParentValidation = await fetch(origin + '/api/game/parent/validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parent_id: '864209' }),
+    });
+    assert.equal(gameParentValidation.status, 200, 'mobile Parent ID validation remains usable');
+    const validatedParent = await gameParentValidation.json();
+    assert.equal(validatedParent.success, true);
+    assert.equal(validatedParent.parent.id, parentAccount.rows[0].id);
+
     const learningCycleResponse = await fetch(origin + '/api/game/learning-cycle/91234567?parent_id=864209');
     assert.equal(learningCycleResponse.status, 200, 'mobile learning-cycle read remains usable');
+
+    const gameQuestionsResponse = await fetch(origin + '/api/game/questions?grade=Grade%204&difficulty=Normal');
+    assert.equal(gameQuestionsResponse.status, 200, 'mobile question retrieval remains compatible with the pre-026 schema');
+    const gameQuestions = await gameQuestionsResponse.json();
+    assert.equal(gameQuestions.questions.length, 1, 'published synthetic mobile question is returned');
+    assert.equal(gameQuestions.questions[0].question_set_id, syntheticQuestionSet.rows[0].id);
+    const questionSetAfterRead = await admin.query(
+      'SELECT last_fetched_at FROM public.learning_files WHERE id = $1',
+      [syntheticQuestionSet.rows[0].id],
+    );
+    assert.equal(
+      questionSetAfterRead.rows[0].last_fetched_at.toISOString(),
+      syntheticQuestionSet.rows[0].last_fetched_at.toISOString(),
+      'limited-mode question reads do not write fetched metadata',
+    );
+
+    const heartbeatResponse = await fetch(origin + '/api/session/heartbeat', {
+      method: 'POST',
+      headers: adminHeaders,
+    });
+    assert.equal(heartbeatResponse.status, 200, 'authenticated Website session heartbeat remains usable');
+
+    const maximumOtpAttempts = getOtpMaxAttempts(process.env);
+    const otpLoginResponse = await fetch(origin + '/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'recovery-student@invalid.example',
+        password: syntheticPassword,
+        deviceId: 'untrusted-synthetic-device',
+      }),
+    });
+    assert.equal(otpLoginResponse.status, 200, 'password login enters the actual synthetic OTP challenge flow');
+    const otpLoginPayload = await otpLoginResponse.json();
+    assert.equal(otpLoginPayload.success, true);
+    assert.equal(otpLoginPayload.step, 2);
+    assert.equal(otpLoginPayload.emailSent, true, 'synthetic OTP delivery is handled by the in-process test adapter');
+    assert.equal(typeof otpLoginPayload.challengeId, 'string');
+    assert.match(latestSyntheticOtpCode || '', /^\d{6}$/);
+    const wrongOtp = latestSyntheticOtpCode === '999999' ? '000000' : '999999';
+    for (let attempt = 1; attempt <= maximumOtpAttempts; attempt += 1) {
+      const invalidOtpResponse = await fetch(origin + '/api/login/verify-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId: otpLoginPayload.challengeId, otp: wrongOtp }),
+      });
+      assert.equal(invalidOtpResponse.status, attempt === maximumOtpAttempts ? 429 : 401,
+        'incorrect OTP attempt ' + attempt + ' follows the configured lockout threshold');
+    }
+    const invalidOtpState = await admin.query('SELECT otp_attempts FROM public.accounts WHERE id = $1', [studentAccount.rows[0].id]);
+    assert.equal(invalidOtpState.rows[0].otp_attempts, maximumOtpAttempts, 'incorrect OTPs stop at the configured attempt limit');
+    const throttledCorrectOtp = await fetch(origin + '/api/login/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId: otpLoginPayload.challengeId, otp: latestSyntheticOtpCode }),
+    });
+    assert.equal(throttledCorrectOtp.status, 429, 'a correct OTP cannot bypass the active attempt lockout');
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const resendOtpResponse = await fetch(origin + '/api/login/resend-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId: otpLoginPayload.challengeId }),
+    });
+    assert.equal(resendOtpResponse.status, 200, 'OTP resend becomes available after the configured synthetic cooldown');
+    const resendOtpPayload = await resendOtpResponse.json();
+    assert.equal(resendOtpPayload.emailSent, true);
+    assert.notEqual(resendOtpPayload.challengeId, otpLoginPayload.challengeId);
+    const verifiedOtpCode = latestSyntheticOtpCode;
+    const validOtpResponse = await fetch(origin + '/api/login/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId: resendOtpPayload.challengeId, otp: verifiedOtpCode }),
+    });
+    assert.equal(validOtpResponse.status, 200, 'OTP verification accepts the resent synthetic challenge');
+    const validOtpPayload = await validOtpResponse.json();
+    assert.equal(validOtpPayload.success, true);
+    const otpSessionValidation = await fetch(origin + '/api/session/validate', {
+      headers: { Authorization: 'Bearer ' + validOtpPayload.rememberToken },
+    });
+    assert.equal(otpSessionValidation.status, 200, 'successful OTP verification issues a usable server session');
+    const consumedOtpState = await admin.query(
+      'SELECT otp_code_hash, otp_challenge_id, otp_expires_at FROM public.accounts WHERE id = $1',
+      [studentAccount.rows[0].id],
+    );
+    assert.equal(consumedOtpState.rows[0].otp_code_hash, null);
+    assert.equal(consumedOtpState.rows[0].otp_challenge_id, null);
+    assert.equal(consumedOtpState.rows[0].otp_expires_at, null);
+
+    const parentTokenPayload = jwt.verify(parentLogin.token, syntheticJwtSecret);
+    const expireParentSession = await admin.query(
+      `UPDATE public.website_sessions
+       SET expires_at = NOW() - INTERVAL '1 minute'
+       WHERE account_id = $1 AND credential_hash = $2`,
+      [parentAccount.rows[0].id, hashSessionCredential(parentTokenPayload.websiteSessionCredential)],
+    );
+    assert.equal(expireParentSession.rowCount, 1, 'synthetic session expiry fixture targets exactly one session');
+    const expiredParentSession = await fetch(origin + '/api/session/validate', { headers: parentHeaders });
+    assert.equal(expiredParentSession.status, 401, 'session validation rejects a database-expired session');
 
     const blockedProgress = await fetch(origin + '/api/game/progress', {
       method: 'POST',
@@ -316,6 +600,49 @@ if (!databaseUrl) {
     assert.equal(blockedProgress.status, 503);
     assert.equal((await blockedProgress.json()).code, 'PRE026_RECOVERY_MAINTENANCE');
 
+    const forbiddenBusinessWrites = [
+      '/api/accounts',
+      '/api/reset-password/send-code',
+      '/api/game/result',
+      '/api/game/activity',
+      '/api/activity-logs',
+      '/api/student-progress/1/ai-insight',
+      '/api/student-progress/bulk/reset',
+      '/api/student-progress/1/reset',
+      '/api/playtime/start',
+      '/api/playtime/heartbeat',
+      '/api/playtime/end',
+      '/api/game/leaderboard',
+    ];
+    const beforeForbiddenWrites = await admin.query(
+      `SELECT
+         (SELECT COUNT(*)::text FROM public.accounts) AS accounts,
+         (SELECT COUNT(*)::text FROM public.game_results) AS game_results,
+         (SELECT COUNT(*)::text FROM public.activity_logs) AS activity_logs,
+         (SELECT COUNT(*)::text FROM public.student_quest_milestones) AS quest_milestones,
+         (SELECT COUNT(*)::text FROM public.student_game_progress) AS game_progress,
+         (SELECT COUNT(*)::text FROM public.playtime_sessions) AS playtime_sessions`,
+    );
+    for (const route of forbiddenBusinessWrites) {
+      const blocked = await fetch(origin + route, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{',
+      });
+      assert.equal(blocked.status, 503, route + ' must be blocked before route or JSON-body processing');
+      assert.equal((await blocked.json()).code, 'PRE026_RECOVERY_MAINTENANCE');
+    }
+    const afterForbiddenWrites = await admin.query(
+      `SELECT
+         (SELECT COUNT(*)::text FROM public.accounts) AS accounts,
+         (SELECT COUNT(*)::text FROM public.game_results) AS game_results,
+         (SELECT COUNT(*)::text FROM public.activity_logs) AS activity_logs,
+         (SELECT COUNT(*)::text FROM public.student_quest_milestones) AS quest_milestones,
+         (SELECT COUNT(*)::text FROM public.student_game_progress) AS game_progress,
+         (SELECT COUNT(*)::text FROM public.playtime_sessions) AS playtime_sessions`,
+    );
+    assert.deepEqual(afterForbiddenWrites.rows, beforeForbiddenWrites.rows, 'blocked writes leave synthetic business-data row counts unchanged');
+
     const blockedLeaderboard = await fetch(origin + '/api/game/leaderboard');
     assert.equal(blockedLeaderboard.status, 503);
 
@@ -323,6 +650,15 @@ if (!databaseUrl) {
       "SELECT pg_catalog.to_regclass('public.game_progress_save_commits') AS receipt_table",
     );
     assert.equal(receiptTable.rows[0].receipt_table, null);
+
+    const logoutResponse = await fetch(origin + '/api/logout-status', {
+      method: 'POST',
+      headers: adminHeaders,
+    });
+    assert.equal(logoutResponse.status, 200);
+    assert.equal((await logoutResponse.json()).current_session_revoked, true, 'logout revokes the active synthetic session');
+    const revokedAdminSession = await fetch(origin + '/api/session/validate', { headers: adminHeaders });
+    assert.equal(revokedAdminSession.status, 401, 'revoked Admin session cannot be reused');
     console.log('PASS: authenticated Admin and Parent monitoring plus Parent-linked mobile profile and learning-cycle reads work against synthetic pre-026 PostgreSQL.');
   });
 }

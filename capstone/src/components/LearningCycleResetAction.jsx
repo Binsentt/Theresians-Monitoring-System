@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import ModalPortal from './ModalPortal';
 import { buildScopedApiUrl } from './analyticsEndpoints';
 import { buildAuthHeaders } from './session.utils';
+import { useRecoveryMode } from './RecoveryModeContext';
 
 const RESET_REASONS = [
   'New Lesson',
@@ -12,11 +13,14 @@ const RESET_REASONS = [
 ];
 
 export const LearningCycleResetAction = ({ studentId, role, onReset, className = 'table-action-button table-reset-action' }) => {
+  const { isLimitedMode, available } = useRecoveryMode();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');
   const [customReason, setCustomReason] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  if (!available || isLimitedMode) return null;
 
   const close = () => {
     if (submitting) return;

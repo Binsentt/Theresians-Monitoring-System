@@ -21,7 +21,10 @@ require('dotenv').config({ path: path.join(__dirname, '.env') });
 const pool = require('./database/db');
 const { assertStartupSchemaReady } = require('./database/startupSchemaReadiness');
 const { assertPre026LimitedSchemaReady, resolvePre026LimitedMode } = require('./database/pre026LimitedReadiness');
-const { createPre026LimitedRequestGuard } = require('./pre026LimitedAccess');
+const {
+  createPre026LimitedRequestGuard,
+  getRecoveryCapabilities,
+} = require('./pre026LimitedAccess');
 const { classifyMilestoneWeight } = require('./questMilestones.utils');
 const {
   TELEMETRY_CONTRACT_VERSION,
@@ -3881,17 +3884,7 @@ app.get('/api/recovery-status', (req, res) => {
   res.set('Cache-Control', 'no-store');
   return res.json({
     mode: pre026LimitedModeEnabled ? 'pre-026-limited' : 'normal',
-    capabilities: {
-      loginAndSessions: true,
-      authenticatedMonitoring: true,
-      gameProfileAndQuestionReads: true,
-      gameResultAndActivityWrites: true,
-      playtimeTracking: true,
-      progressSaving: !pre026LimitedModeEnabled,
-      aiGeneration: !pre026LimitedModeEnabled,
-      aiCacheWrites: !pre026LimitedModeEnabled,
-      mobileGameLeaderboard: false,
-    },
+    capabilities: getRecoveryCapabilities(pre026LimitedModeEnabled),
   });
 });
 

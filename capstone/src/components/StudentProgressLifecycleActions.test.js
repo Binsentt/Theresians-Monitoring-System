@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import * as lifecycleActions from './StudentProgressLifecycleActions';
+import { RecoveryModeContext } from './RecoveryModeContext';
 
 const jsonResponse = (body, status = 200) => Promise.resolve({
   ok: status >= 200 && status < 300,
@@ -49,6 +50,18 @@ describe('StudentProgressLifecycleActions', () => {
       '/api/student-progress/lifecycle-summary?operation=reset',
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer lifecycle-token' }) })
     );
+  });
+
+  test('does not render reset actions in limited mode', async () => {
+    global.fetch = jest.fn();
+    await act(async () => root.render(
+      <RecoveryModeContext.Provider value={{ available: true, isLimitedMode: true }}>
+        <lifecycleActions.StudentProgressResetAction role="admin" />
+      </RecoveryModeContext.Provider>,
+    ));
+
+    expect(container.querySelector('.table-reset-action')).toBeNull();
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   test('bulk Reset keeps its affected-count and typed RESET safeguards', async () => {

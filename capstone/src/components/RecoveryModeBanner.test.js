@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import RecoveryModeBanner from './RecoveryModeBanner';
+import { RecoveryModeContext, RecoveryModeProvider, useRecoveryMode } from './RecoveryModeContext';
 
 describe('RecoveryModeBanner', () => {
   let container;
@@ -20,40 +21,78 @@ describe('RecoveryModeBanner', () => {
   });
 
   test('explains the limited mode and disabled capabilities', async () => {
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ mode: 'pre-026-limited' }),
-    });
-
     await act(async () => {
-      root.render(<RecoveryModeBanner />);
+      root.render(
+        <RecoveryModeContext.Provider value={{ isLimitedMode: true }}>
+          <RecoveryModeBanner />
+        </RecoveryModeContext.Provider>,
+      );
     });
 
     expect(container.textContent).toContain('Temporary recovery mode');
-    expect(container.textContent).toContain('Progress saving and new AI insights are paused');
-    expect(container.textContent).toContain('Progress stays queued on the game device');
+    expect(container.textContent).toContain('Game progress saves, results, activity submissions');
+    expect(container.textContent).toContain('cached insights and recorded monitoring history remain viewable');
   });
 
   test('shows no warning when the server reports normal mode', async () => {
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ mode: 'normal' }),
-    });
-
     await act(async () => {
-      root.render(<RecoveryModeBanner />);
+      root.render(
+        <RecoveryModeContext.Provider value={{ isLimitedMode: false }}>
+          <RecoveryModeBanner />
+        </RecoveryModeContext.Provider>,
+      );
     });
 
     expect(container.textContent).toBe('');
   });
 
   test('fails closed by showing no misleading availability claim when status is unavailable', async () => {
-    global.fetch = jest.fn().mockRejectedValue(new Error('offline'));
-
     await act(async () => {
-      root.render(<RecoveryModeBanner />);
+      root.render(<RecoveryModeContext.Provider value={{ isLimitedMode: false }}><RecoveryModeBanner /></RecoveryModeContext.Provider>);
     });
 
     expect(container.textContent).toBe('');
+  });
+
+  test('loads validated limited-mode capabilities from the status endpoint', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        mode: 'pre-026-limited',
+        capabilities: { progressSaving: false, gameResultAndActivityWrites: false },
+      }),
+    });
+    const StatusProbe = () => {
+      const status = useRecoveryMode();
+      return <span>{status.available ? status.mode : 'unavailable'}</span>;
+    };
+
+    await act(async () => root.render(
+      <RecoveryModeProvider>
+        <RecoveryModeBanner />
+        <StatusProbe />
+      </RecoveryModeProvider>,
+    ));
+
+    expect(container.textContent).toContain('pre-026-limited');
+    expect(container.textContent).toContain('Game progress saves, results, activity submissions');
+  });
+
+  test('fails closed when the recovery status response is unavailable or invalid', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ mode: 'pre-026-limited' }) });
+    const StatusProbe = () => {
+      const status = useRecoveryMode();
+      return <span>{status.available ? 'available' : 'unavailable'}</span>;
+    };
+
+    await act(async () => root.render(
+      <RecoveryModeProvider>
+        <RecoveryModeBanner />
+        <StatusProbe />
+      </RecoveryModeProvider>,
+    ));
+
+    expect(container.textContent).toContain('unavailable');
+    expect(container.textContent).not.toContain('Temporary recovery mode');
   });
 });

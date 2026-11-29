@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   isPre026LimitedRouteAllowed,
+  getRecoveryCapabilities,
   createPre026LimitedRequestGuard,
 } = require('./pre026LimitedAccess');
 
@@ -46,12 +47,6 @@ test('authenticated monitoring and session endpoints are explicitly allowed', ()
     ['GET', '/api/game/profile/check/123456'],
     ['GET', '/api/game/learning-cycle/123456'],
     ['POST', '/api/game/parent/validate'],
-    ['POST', '/api/game/result'],
-    ['POST', '/api/game/activity'],
-    ['POST', '/api/activity-logs'],
-    ['POST', '/api/playtime/start'],
-    ['POST', '/api/playtime/heartbeat'],
-    ['POST', '/api/playtime/end'],
   ];
   for (const [method, route] of allowed) {
     assert.equal(isPre026LimitedRouteAllowed(method, route), true, method + ' ' + route);
@@ -62,6 +57,13 @@ test('progress, writes and unreviewed endpoints are denied by default', () => {
   const denied = [
     ['POST', '/api/game/progress'],
     ['POST', '/api/game/progress?legacy=true'],
+    ['POST', '/api/game/result'],
+    ['POST', '/api/game/result?retry=1'],
+    ['POST', '/api/game/activity'],
+    ['POST', '/api/activity-logs'],
+    ['POST', '/api/playtime/start'],
+    ['POST', '/api/playtime/heartbeat'],
+    ['POST', '/api/playtime/end'],
     ['POST', '/api/game/leaderboard'],
     ['GET', '/api/game/leaderboard'],
     ['GET', '/api/playtime'],
@@ -79,6 +81,34 @@ test('progress, writes and unreviewed endpoints are denied by default', () => {
   for (const [method, route] of denied) {
     assert.equal(isPre026LimitedRouteAllowed(method, route), false, method + ' ' + route);
   }
+});
+
+test('recovery capabilities describe limited and normal mode behavior accurately', () => {
+  const limited = getRecoveryCapabilities(true);
+  assert.deepEqual(limited, {
+    loginAndSessions: true,
+    authenticatedMonitoring: true,
+    gameProfileAndQuestionReads: true,
+    gameResultAndActivityWrites: false,
+    playtimeTracking: false,
+    progressSaving: false,
+    aiGeneration: false,
+    aiCacheWrites: false,
+    mobileGameLeaderboard: false,
+  });
+
+  const normal = getRecoveryCapabilities(false);
+  assert.deepEqual(normal, {
+    loginAndSessions: true,
+    authenticatedMonitoring: true,
+    gameProfileAndQuestionReads: true,
+    gameResultAndActivityWrites: true,
+    playtimeTracking: true,
+    progressSaving: true,
+    aiGeneration: true,
+    aiCacheWrites: true,
+    mobileGameLeaderboard: true,
+  });
 });
 
 test('request guard fails closed before parsing blocked API bodies', () => {

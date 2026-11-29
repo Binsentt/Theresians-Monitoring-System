@@ -15,6 +15,7 @@ import { TablePrintButton } from './TablePrintButton';
 import { PrintableTableReport } from './PrintableTableReport';
 import { collectAuthorizedReportRows, formatReportContext } from './tableReporting.utils';
 import { usePreparedReportPrint } from './usePreparedReportPrint';
+import { useRecoveryMode } from './RecoveryModeContext';
 
 export default function ActivityLog({ limit = 50, role = 'admin', userId = null, allowActivityReset = false }) {
   const [activities, setActivities] = useState([]);
@@ -41,7 +42,8 @@ export default function ActivityLog({ limit = 50, role = 'admin', userId = null,
   const scopedUserReady = !requiresScopedUser || Boolean(userId);
   const showFilters = shouldShowActivityLogFilters(role);
   const isParentView = role === 'parent';
-  const canResetActivityLog = role === 'admin' && allowActivityReset;
+  const { isLimitedMode, available } = useRecoveryMode();
+  const canResetActivityLog = role === 'admin' && allowActivityReset && available && !isLimitedMode;
 
   useEffect(() => {
     if (!showFilters) {

@@ -16,12 +16,14 @@ import {
   sortStudentsByName,
 } from './studentProgress.utils';
 import GroundedAiAnalysis from './GroundedAiAnalysis';
+import { useRecoveryMode } from './RecoveryModeContext';
 import { LatestActivitySection, ScoreOverTimeSection } from './StudentProgressEvidence';
 import '../styles/studentprogress.css';
 
 export { buildScoreTimeline, formatLatestActivityScore } from './studentProgressHistory.utils';
 export { ScoreTimelineTooltip } from './StudentProgressEvidence';
 export default function ParentChildProgress() {
+  const { available: recoveryStatusAvailable, isLimitedMode } = useRecoveryMode();
   const navigate = useNavigate();
   const [students, setStudents] = useState([]);
   const [activityLogs, setActivityLogs] = useState([]);
@@ -502,6 +504,7 @@ export default function ParentChildProgress() {
                   aiInsight={selectedChildAiInsight}
                   error={insightError}
                   loading={insightLoading}
+                  allowRefresh={recoveryStatusAvailable && !isLimitedMode}
                   onRefresh={focusStudentId ? generateChildInsight : undefined}
                 />
               </div>

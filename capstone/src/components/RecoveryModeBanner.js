@@ -1,26 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { apiUrl } from '../api';
+import React from 'react';
+import { useRecoveryMode } from './RecoveryModeContext';
 
 export default function RecoveryModeBanner() {
-  const [limitedMode, setLimitedMode] = useState(false);
+  const { isLimitedMode } = useRecoveryMode();
 
-  useEffect(() => {
-    let active = true;
-    fetch(apiUrl('/api/recovery-status'), {
-      headers: { Accept: 'application/json' },
-      cache: 'no-store',
-    }).then(async (response) => {
-      if (!response.ok) return null;
-      return response.json();
-    }).then((payload) => {
-      if (active && payload?.mode === 'pre-026-limited') setLimitedMode(true);
-    }).catch(() => {
-      // An unavailable status endpoint must not claim that a feature is usable.
-    });
-    return () => { active = false; };
-  }, []);
-
-  if (!limitedMode) return null;
+  if (!isLimitedMode) return null;
 
   return (
     <aside
@@ -35,8 +19,9 @@ export default function RecoveryModeBanner() {
       }}
     >
       <strong>Temporary recovery mode.</strong>{' '}
-      Account sign-in and supported monitoring remain available. Progress saving and new AI insights are paused.
-      Progress stays queued on the game device until sync is restored. The mobile game leaderboard is unavailable.
+      Account sign-in and supported monitoring remain available. Game progress saves, results, activity submissions,
+      playtime tracking, new AI insights, and the game leaderboard are paused. Existing game saves remain queued on
+      the device until sync resumes; cached insights and recorded monitoring history remain viewable.
     </aside>
   );
 }
