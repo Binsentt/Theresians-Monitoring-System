@@ -9,7 +9,7 @@ const { spawn, spawnSync } = require('node:child_process');
 
 const operatorGateFailures = new Set([
   'AMBIENT_CONNECTION', 'ARGUMENTS', 'ASCII_INPUT', 'AUTH_FORMAT', 'AUTH_KEYS', 'AUTH_SCOPE', 'AUTH_TIME', 'CLOSED',
-  'CA_CONSTRAINTS', 'CA_PEM', 'CA_PRODUCTION_PIN', 'CANONICAL_PATH', 'CREDENTIAL_LOCATION', 'DIRECTORY_LOCK',
+  'CA_CONSTRAINTS', 'CA_PEM', 'CA_PRODUCTION_PIN', 'CANONICAL_PATH', 'CONNECTION_ENVIRONMENT', 'CREDENTIAL_LOCATION', 'DIRECTORY_LOCK',
   'DISTINCT_INPUTS', 'EXECUTABLE_DIRECTORY', 'FILE_HASH', 'HARD_LINK', 'HASH_FORMAT', 'INDEPENDENT_PIN',
   'INPUT_CHANGED', 'INPUT_READ', 'INPUT_SIZE', 'JOURNAL_IN_SOURCE', 'JOURNAL_LOCATION', 'LINE_ENDING',
   'LOCAL_DRIVE', 'LOCAL_PATH', 'NATIVE_IN_SOURCE', 'NATIVE_LOAD', 'NATIVE_MANIFEST', 'NATIVE_MODULE',
@@ -36,16 +36,66 @@ function outputRecords(lines) {
   return { valid, gateFailure };
 }
 
-function cleanEnvironment(source = process.env) {
+const connectionEnvironmentNames = ['PGSERVICEFILE', 'PGPASSFILE', 'TQ_READER_PASSFILE_SOURCE'];
+
+function validateConnectionFileEnvironment(overrides) {
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides) ||
+      Object.getPrototypeOf(overrides) !== Object.prototype ||
+      Object.keys(overrides).sort().join('\n') !== [...connectionEnvironmentNames].sort().join('\n')) {
+    throw new Error('ENVIRONMENT_OVERRIDE');
+  }
+  const values = [];
+  for (const name of connectionEnvironmentNames) {
+    const value = overrides[name];
+    if (typeof value !== 'string' || value.length === 0 || /[\x00-\x1f\x7f"/]/.test(value) ||
+        !/^[A-Za-z]:\\/.test(value) || value.indexOf(':', 2) >= 0 ||
+        !path.win32.isAbsolute(value) || path.win32.normalize(value) !== value) {
+      throw new Error('ENVIRONMENT_OVERRIDE');
+    }
+    values.push(value.toLowerCase());
+  }
+  if (new Set(values).size !== values.length) throw new Error('ENVIRONMENT_OVERRIDE');
+  return Object.fromEntries(connectionEnvironmentNames.map(name => [name, overrides[name]]));
+}
+
+function connectionFileEnvironmentFromAuthorization(record) {
+  if (typeof record !== 'string' || Buffer.byteLength(record, 'ascii') > 65536 ||
+      !record.endsWith('\n') || /[^\x0a\x0d\x20-\x7e]/.test(record)) {
+    throw new Error('AUTH_CONNECTION_PATHS');
+  }
+  const normalized = record.replace(/\r\n/g, '\n');
+  if (normalized.includes('\r')) throw new Error('AUTH_CONNECTION_PATHS');
+  const fields = new Map();
+  for (const line of normalized.slice(0, -1).split('\n')) {
+    const split = line.indexOf('=');
+    if (split <= 0 || split === line.length - 1) throw new Error('AUTH_CONNECTION_PATHS');
+    const key = line.slice(0, split), value = line.slice(split + 1);
+    if (!/^[A-Za-z][A-Za-z0-9.]*$/.test(key) || value.trim() !== value || fields.has(key)) {
+      throw new Error('AUTH_CONNECTION_PATHS');
+    }
+    fields.set(key, value);
+  }
+  const environment = {
+    PGSERVICEFILE: fields.get('adminServiceFile'),
+    PGPASSFILE: fields.get('adminPassfile'),
+    TQ_READER_PASSFILE_SOURCE: fields.get('readerPassfile')
+  };
+  try { return validateConnectionFileEnvironment(environment); }
+  catch { throw new Error('AUTH_CONNECTION_PATHS'); }
+}
+
+function cleanEnvironment(source = process.env, connectionFileEnvironment) {
   const env = {};
   for (const key of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'USERPROFILE']) {
     if (source[key]) env[key] = source[key];
   }
+  if (connectionFileEnvironment !== undefined) Object.assign(env, validateConnectionFileEnvironment(connectionFileEnvironment));
   return env;
 }
 
-function runBounded(executable, args, { timeoutMs = 60000, cwd = path.dirname(executable) } = {}) {
+function runBounded(executable, args, { timeoutMs = 60000, cwd = path.dirname(executable), envOverrides } = {}) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 60000) throw new Error('TIMEOUT_INVALID');
+  const childEnvironment = cleanEnvironment(process.env, envOverrides);
   return new Promise(resolve => {
     let child;
     let count = 0; let stdout = ''; let invalid = false; let timedOut = false; let settled = false; let stopping = false;
@@ -85,7 +135,7 @@ function runBounded(executable, args, { timeoutMs = 60000, cwd = path.dirname(ex
       }, 3000);
     };
     try {
-      child = spawn(executable, args, { cwd, env: cleanEnvironment(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(executable, args, { cwd, env: childEnvironment, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       child.stdout.on('data', bytes => {
         count += bytes.length;
         if (count > 16384) { invalid = true; stop(); return; }
@@ -156,6 +206,7 @@ async function main(args) {
   }
   if (sha256(authorization) !== authorizationHash || sha256(relayModule) !== '3fa078e139d29f756f904034f8c970797c80b6d3e185564fedecca55dd3f62aa') throw new Error('ARTIFACT_PIN_INVALID');
   const record = fs.readFileSync(authorization, 'utf8');
+  const connectionFileEnvironment = connectionFileEnvironmentFromAuthorization(record);
   const expectedExe = /^executableSha256=([a-f0-9]{64})$/m.exec(record);
   const expectedSupervisor = /^supervisorSourceSha256=([a-f0-9]{64})$/m.exec(record);
   if (!expectedExe || sha256(executable) !== expectedExe[1] || !expectedSupervisor || sha256(__filename) !== expectedSupervisor[1]) throw new Error('EXECUTION_PIN_INVALID');
@@ -170,7 +221,8 @@ async function main(args) {
   let result = null; let cleanup = false; let relaySucceeded = false;
   try {
     await relay.ready;
-    result = await runBounded(executable, [authorization, authorizationHash, repository, sourceCommit]);
+    result = await runBounded(executable, [authorization, authorizationHash, repository, sourceCommit],
+      { envOverrides: connectionFileEnvironment });
   } finally {
     const stopAndDrain = Promise.resolve().then(() => relay.stop('RELAY_OPERATOR_STOP')).catch(() => {}).then(() => done)
       .then(ok => { relaySucceeded = ok; return cleaned; });
@@ -182,7 +234,8 @@ async function main(args) {
   if (!result?.completed || !cleanup || !relaySucceeded) process.exitCode = 1;
 }
 
-module.exports = { runBounded, cleanEnvironment, assertExecutableReady, formatOperatorDiagnostic };
+module.exports = { runBounded, cleanEnvironment, connectionFileEnvironmentFromAuthorization,
+  assertExecutableReady, formatOperatorDiagnostic };
 if (require.main === module) main(process.argv.slice(2)).catch(() => {
   console.log('READER_SYNC=STOP'); console.log('NO_AUTOMATIC_RETRY=TRUE'); process.exitCode = 1;
 });

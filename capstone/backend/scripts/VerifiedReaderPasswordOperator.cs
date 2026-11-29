@@ -472,10 +472,14 @@ internal static class VerifiedReaderPasswordOperator
             foreach (DictionaryEntry pair in Environment.GetEnvironmentVariables())
             {
                 string name = Convert.ToString(pair.Key);
-                Require(!name.StartsWith("PG", StringComparison.OrdinalIgnoreCase) &&
+                bool approvedConnectionPath = name.Equals("PGSERVICEFILE", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("PGPASSFILE", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("TQ_READER_PASSFILE_SOURCE", StringComparison.OrdinalIgnoreCase);
+                Require((!name.StartsWith("PG", StringComparison.OrdinalIgnoreCase) || approvedConnectionPath) &&
                     !name.Equals("DATABASE_URL", StringComparison.OrdinalIgnoreCase) &&
                     !name.Equals("DB_SSL", StringComparison.OrdinalIgnoreCase) &&
-                    !name.Equals("TQ_READER_PASSFILE_SOURCE", StringComparison.OrdinalIgnoreCase), "AMBIENT_CONNECTION");
+                    (!name.Equals("TQ_READER_PASSFILE_SOURCE", StringComparison.OrdinalIgnoreCase) || approvedConnectionPath),
+                    "AMBIENT_CONNECTION");
             }
             string repository = FullPath(args[2]);
             using (HeldFiles held = new HeldFiles())
@@ -532,6 +536,10 @@ internal static class VerifiedReaderPasswordOperator
                 Passfile(adminPass, database, adminRole, localPort);
                 Passfile(readerPass, database, "tq_release_preflight_reader", localPort);
                 Certificate(ca);
+                Require(String.Equals(Environment.GetEnvironmentVariable("PGSERVICEFILE"), values["adminServiceFile"], StringComparison.OrdinalIgnoreCase) &&
+                    String.Equals(Environment.GetEnvironmentVariable("PGPASSFILE"), values["adminPassfile"], StringComparison.OrdinalIgnoreCase) &&
+                    String.Equals(Environment.GetEnvironmentVariable("TQ_READER_PASSFILE_SOURCE"), values["readerPassfile"], StringComparison.OrdinalIgnoreCase),
+                    "CONNECTION_ENVIRONMENT");
                 string journal = FullPath(values["journalDirectory"]);
                 Require(!Under(journal, repository), "JOURNAL_IN_SOURCE");
                 held.HoldAncestors(journal); ExactAcl(journal, true);
@@ -553,27 +561,12 @@ internal static class VerifiedReaderPasswordOperator
                         claimed = true;
                         Append(claim, "STATE=OUTCOME_UNKNOWN\nEVENT=CLAIMED\noperationId=" + values["operationId"] +
                             "\nsourceCommit=" + args[3] + "\nauthorizationSha256=" + args[1]);
-                        string previousService = Environment.GetEnvironmentVariable("PGSERVICEFILE");
-                        string previousPass = Environment.GetEnvironmentVariable("PGPASSFILE");
-                        string previousReader = Environment.GetEnvironmentVariable("TQ_READER_PASSFILE_SOURCE");
-                        try
-                        {
-                            Environment.SetEnvironmentVariable("PGSERVICEFILE", FullPath(values["adminServiceFile"]));
-                            Environment.SetEnvironmentVariable("PGPASSFILE", FullPath(values["adminPassfile"]));
-                            Environment.SetEnvironmentVariable("TQ_READER_PASSFILE_SOURCE", FullPath(values["readerPassfile"]));
-                            Console.WriteLine("OPERATOR_GATE=PASS");
-                            int result = worker(localPort, serverPort, values["targetServerAddress"]);
-                            held.Unchanged();
-                            Append(claim, "COMPLETED=" + result.ToString(CultureInfo.InvariantCulture));
-                            Console.WriteLine(result == 0 ? "OPERATOR_RESULT=PASS" : "OPERATOR_RESULT=UNKNOWN");
-                            return result;
-                        }
-                        finally
-                        {
-                            Environment.SetEnvironmentVariable("PGSERVICEFILE", previousService);
-                            Environment.SetEnvironmentVariable("PGPASSFILE", previousPass);
-                            Environment.SetEnvironmentVariable("TQ_READER_PASSFILE_SOURCE", previousReader);
-                        }
+                        Console.WriteLine("OPERATOR_GATE=PASS");
+                        int result = worker(localPort, serverPort, values["targetServerAddress"]);
+                        held.Unchanged();
+                        Append(claim, "COMPLETED=" + result.ToString(CultureInfo.InvariantCulture));
+                        Console.WriteLine(result == 0 ? "OPERATOR_RESULT=PASS" : "OPERATOR_RESULT=UNKNOWN");
+                        return result;
                     }
                 }
             }

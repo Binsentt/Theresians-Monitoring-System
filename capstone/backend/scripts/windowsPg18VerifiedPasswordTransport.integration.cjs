@@ -404,10 +404,13 @@ async function main() {
     const operator = createOperatorFixture({ bin, root, port, adminPass: path.join(root, 'admin.pgpass'),
       readerPass: operatorPass, ca: path.join(root, 'root.crt'), workerSource, csc });
     stage = 'real-protected-operator';
-    const { runBounded, assertExecutableReady, formatOperatorDiagnostic } = require('./productionReaderPasswordOperator.cjs');
+    const { runBounded, connectionFileEnvironmentFromAuthorization, assertExecutableReady, formatOperatorDiagnostic } = require('./productionReaderPasswordOperator.cjs');
     assertExecutableReady(operator.exe);
-    const operatorResult = await runBounded(operator.exe, [operator.authorization, operator.write(),
-      operator.repo, operator.fields.sourceCommit]);
+    const authorizationHash = operator.write();
+    const connectionFileEnvironment = connectionFileEnvironmentFromAuthorization(
+      fs.readFileSync(operator.authorization, 'ascii'));
+    const operatorResult = await runBounded(operator.exe, [operator.authorization, authorizationHash,
+      operator.repo, operator.fields.sourceCommit], { envOverrides: connectionFileEnvironment });
     lastCompletedOperation = 'PROTECTED_OPERATOR_PROCESS_CLOSED';
     console.log(formatOperatorDiagnostic(operatorResult));
     if (!operatorResult.completed) throw new Error('PROTECTED_OPERATOR_DID_NOT_COMPLETE');

@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { runBounded, cleanEnvironment, assertExecutableReady, formatOperatorDiagnostic } = require('./productionReaderPasswordOperator.cjs');
+const { runBounded, cleanEnvironment, connectionFileEnvironmentFromAuthorization, assertExecutableReady, formatOperatorDiagnostic } = require('./productionReaderPasswordOperator.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -23,6 +23,55 @@ test('executable redirection artifacts are rejected before runtime startup', { s
 test('supervisor uses only explicit system environment and never ambient database credentials', () => {
   const env = cleanEnvironment({ SystemRoot: 'system', PATH: 'path', PGPASSWORD: 'never', DATABASE_URL: 'never', TQ_READER_PASSFILE_SOURCE: 'never' });
   assert.deepEqual(env, { SystemRoot: 'system', PATH: 'path' });
+});
+test('authorized connection paths are extracted once and only from the pinned authorization record', () => {
+  const record = [
+    'adminServiceFile=C:\\private\\admin-service.conf',
+    'adminPassfile=C:\\private\\admin-passfile.conf',
+    'readerPassfile=C:\\private\\reader-passfile.conf',
+    'password=SECRET_SENTINEL',
+    ''
+  ].join('\n');
+  assert.deepEqual(connectionFileEnvironmentFromAuthorization(record), {
+    PGSERVICEFILE: 'C:\\private\\admin-service.conf',
+    PGPASSFILE: 'C:\\private\\admin-passfile.conf',
+    TQ_READER_PASSFILE_SOURCE: 'C:\\private\\reader-passfile.conf'
+  });
+  for (const invalid of [
+    record.replace('adminServiceFile=', 'duplicate=\nadminServiceFile='),
+    record + 'adminPassfile=C:\\other\\pass.conf\n',
+    record.replace('readerPassfile=C:\\private\\reader-passfile.conf', 'readerPassfile=relative\\reader-passfile.conf'),
+    record.replace('adminPassfile=C:\\private\\admin-passfile.conf', 'adminPassfile=C:\\private\\..\\admin-passfile.conf'),
+    record.replace('adminPassfile=C:\\private\\admin-passfile.conf', 'adminPassfile=C:\\private\\admin-passfile.conf:stream'),
+    record.replace('adminServiceFile=C:\\private\\admin-service.conf', 'adminServiceFile=C:\\private\\admin-service.conf '),
+    record.replace('adminServiceFile=C:\\private\\admin-service.conf', 'adminServiceFile=C:\\private\\admin-service.conf\nadminServiceFile=C:\\other\\service.conf')
+  ]) assert.throws(() => connectionFileEnvironmentFromAuthorization(invalid), /AUTH_CONNECTION_PATHS/);
+});
+test('native libpq startup environment accepts only the three validated connection paths', () => {
+  const env = cleanEnvironment({ SystemRoot: 'system', PATH: 'path', PGPASSWORD: 'ambient-secret' }, {
+    PGSERVICEFILE: 'C:\\private\\admin-service.conf',
+    PGPASSFILE: 'C:\\private\\admin-passfile.conf',
+    TQ_READER_PASSFILE_SOURCE: 'C:\\private\\reader-passfile.conf'
+  });
+  assert.deepEqual(env, {
+    SystemRoot: 'system', PATH: 'path',
+    PGSERVICEFILE: 'C:\\private\\admin-service.conf',
+    PGPASSFILE: 'C:\\private\\admin-passfile.conf',
+    TQ_READER_PASSFILE_SOURCE: 'C:\\private\\reader-passfile.conf'
+  });
+  assert.throws(() => cleanEnvironment({}, { PGPASSWORD: 'secret' }), /ENVIRONMENT_OVERRIDE/);
+  assert.throws(() => cleanEnvironment({}, { PGPASSFILE: 'relative\\passfile' }), /ENVIRONMENT_OVERRIDE/);
+});
+test('bounded child receives validated paths in its native startup environment', async () => {
+  const envOverrides = {
+    PGSERVICEFILE: 'C:\\synthetic\\service.conf',
+    PGPASSFILE: 'C:\\synthetic\\pass.conf',
+    TQ_READER_PASSFILE_SOURCE: 'C:\\synthetic\\reader-pass.conf'
+  };
+  const code = 'const e=process.env; if(e.PGSERVICEFILE!=="C:\\\\synthetic\\\\service.conf"||e.PGPASSFILE!=="C:\\\\synthetic\\\\pass.conf"||e.TQ_READER_PASSFILE_SOURCE!=="C:\\\\synthetic\\\\reader-pass.conf")process.exit(4);console.log("SYNC=PASS\\nOPERATOR_RESULT=PASS")';
+  const r = await runBounded(process.execPath, ['-e', code], { timeoutMs: 5000, envOverrides });
+  assert.equal(r.exitCode, 0);
+  assert.equal(r.completed, true);
 });
 test('supervisor captures completion without forwarding arbitrary child output', async () => {
   const r = await runBounded(process.execPath, ['-e', 'console.log("SYNC=PASS\\nOPERATOR_RESULT=PASS")'], { timeoutMs: 5000 });

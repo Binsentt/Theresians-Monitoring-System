@@ -205,6 +205,11 @@ function fixture(options = {}) {
   protect(secured);
   const env = {};
   for (const name of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'USERPROFILE']) if (process.env[name]) env[name] = process.env[name];
+  Object.assign(env, {
+    PGSERVICEFILE: adminService,
+    PGPASSFILE: adminPassfile,
+    TQ_READER_PASSFILE_SOURCE: readerPassfile
+  });
   function write(overrides = {}, suffix = '') {
     fs.writeFileSync(authorization, Object.entries({ ...fields, ...overrides }).map(([key, value]) => key + '=' + value).join('\n') + '\n' + suffix);
     return hash(authorization);
@@ -249,6 +254,9 @@ async function main() {
     denied('supervisor source provenance', 'SOURCE_HASH', { supervisorSourceSha256: '0'.repeat(64) });
     denied('native provenance', 'FILE_HASH', { 'native.libpq.dll': '0'.repeat(64) });
     denied('ambient PostgreSQL override', 'AMBIENT_CONNECTION', {}, { env: { PGSSLMODE: 'disable' } });
+    denied('missing startup password-file path', 'CONNECTION_ENVIRONMENT', {}, { env: { PGPASSFILE: '' } });
+    denied('connection paths were not supplied at process startup', 'CONNECTION_ENVIRONMENT', {},
+      { env: { PGSERVICEFILE: path.join(f.privateDir, 'unexpected-service.conf') } });
     assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'BEFORE_DIRTY_SENTINEL');
     fs.writeFileSync(path.join(f.repo, 'unexpected.txt'), 'dirty');
     assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'DIRTY_SENTINEL', false);
