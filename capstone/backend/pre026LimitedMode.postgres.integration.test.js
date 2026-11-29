@@ -654,6 +654,11 @@ if (!databaseUrl) {
     assert.equal(blockedProgress.status, 503);
     assert.equal((await blockedProgress.json()).code, 'PRE026_RECOVERY_MAINTENANCE');
 
+    const blockedAnnouncements = await fetch(origin + '/api/announcements?target_role=admin');
+    assert.equal(blockedAnnouncements.status, 503,
+      'limited mode must block unauthenticated reads of role-targeted announcements');
+    assert.equal((await blockedAnnouncements.json()).code, 'PRE026_RECOVERY_MAINTENANCE');
+
     const forbiddenBusinessWrites = [
       '/api/accounts',
       '/api/reset-password/send-code',

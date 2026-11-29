@@ -24,7 +24,6 @@ const ALLOWED_EXACT_ROUTES = new Set([
   'GET /api/top-achievers',
   'GET /api/leaderboard/top-achievers',
   'GET /api/activity-logs',
-  'GET /api/announcements',
   'GET /api/sections/registry',
   'GET /api/curriculum/registry',
   'GET /api/teacher-class-assignments',

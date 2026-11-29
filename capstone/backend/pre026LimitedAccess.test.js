@@ -39,7 +39,6 @@ test('authenticated monitoring and session endpoints are explicitly allowed', ()
     ['GET', '/api/leaderboard/top-achievers'],
     ['GET', '/api/activity-logs'],
     ['GET', '/api/playtime/today/42'],
-    ['GET', '/api/announcements'],
     ['GET', '/api/sections/registry'],
     ['GET', '/api/curriculum/registry'],
     ['GET', '/api/teacher-class-assignments?teacherId=24'],
@@ -77,6 +76,8 @@ test('progress, writes and unreviewed endpoints are denied by default', () => {
     ['PUT', '/api/user/42'],
     ['PUT', '/api/account/password'],
     ['GET', '/api/parent/children/42/quizzes/extra'],
+    ['GET', '/api/announcements'],
+    ['GET', '/api/announcements?target_role=admin'],
   ];
   for (const [method, route] of denied) {
     assert.equal(isPre026LimitedRouteAllowed(method, route), false, method + ' ' + route);
@@ -131,11 +132,31 @@ test('request guard fails closed before parsing blocked API bodies', () => {
   assert.equal(res.payload.code, 'PRE026_RECOVERY_MAINTENANCE');
 });
 
+test('limited mode returns maintenance for unauthenticated announcement reads', () => {
+  const guard = createPre026LimitedRequestGuard({ enabled: true });
+  const events = [];
+  const req = { method: 'GET', path: '/api/announcements?target_role=admin', body: undefined };
+  const res = {
+    headers: {},
+    set(name, value) { this.headers[name] = value; return this; },
+    status(code) { this.code = code; return this; },
+    json(value) { this.payload = value; return this; },
+  };
+  guard(req, res, () => events.push('next'));
+
+  assert.deepEqual(events, []);
+  assert.equal(res.code, 503);
+  assert.equal(res.headers['Retry-After'], '60');
+  assert.equal(res.headers['Cache-Control'], 'no-store');
+  assert.equal(res.payload.code, 'PRE026_RECOVERY_MAINTENANCE');
+});
+
 test('request guard is inert when limited mode is disabled and does not block static routes', () => {
   const disabled = createPre026LimitedRequestGuard({ enabled: false });
   const staticGuard = createPre026LimitedRequestGuard({ enabled: true });
   let calls = 0;
   disabled({ method: 'POST', path: '/api/game/progress' }, {}, () => { calls += 1; });
+  disabled({ method: 'GET', path: '/api/announcements?target_role=admin' }, {}, () => { calls += 1; });
   staticGuard({ method: 'GET', path: '/logo192.png' }, {}, () => { calls += 1; });
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
 });
