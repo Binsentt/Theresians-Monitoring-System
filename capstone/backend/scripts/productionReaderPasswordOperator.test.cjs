@@ -19,6 +19,44 @@ function run(file, args, options = {}) {
   return result;
 }
 
+function isolatedGitEnvironment() {
+  const env = {};
+  for (const name of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'USERPROFILE']) {
+    if (process.env[name]) env[name] = process.env[name];
+  }
+  Object.assign(env, {
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: 'NUL',
+    GIT_ATTR_NOSYSTEM: '1',
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_TERMINAL_PROMPT: '0'
+  });
+  return env;
+}
+
+function fixtureGit(git, repo, args, env) {
+  return run(git, ['--no-replace-objects', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+    '-c', 'core.hooksPath=NUL', '-C', repo, ...args], { env });
+}
+
+function assertFixtureSourceState(git, repo, expectedCommit, env, stage, expectedClean = true) {
+  const top = fixtureGit(git, repo, ['rev-parse', '--show-toplevel'], env);
+  const head = fixtureGit(git, repo, ['rev-parse', 'HEAD'], env);
+  const status = fixtureGit(git, repo,
+    ['status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=all'], env);
+  const event = String(stage).replace(/[^A-Za-z0-9_]/g, '_').toUpperCase();
+  const normalizedPath = value => path.resolve(value).replace(/[\\/]+$/, '').toLowerCase();
+  if (top.status !== 0 || normalizedPath(top.stdout.trim()) !== normalizedPath(repo)) {
+    throw new Error('OPERATOR_FIXTURE_' + event + '_SOURCE_ROOT_INVALID');
+  }
+  if (head.status !== 0 || head.stdout.trim() !== expectedCommit) {
+    throw new Error('OPERATOR_FIXTURE_' + event + '_SOURCE_HEAD_INVALID');
+  }
+  if (status.status !== 0 || (status.stdout.length === 0) !== expectedClean) {
+    throw new Error('OPERATOR_FIXTURE_' + event + (expectedClean ? '_SOURCE_NOT_CLEAN' : '_SOURCE_NOT_DIRTY'));
+  }
+}
+
 function protect(files) {
   // Each child's explicit DACL must be installed before its parent's
   // non-inheritable DACL removes the child's original inherited permissions.
@@ -95,11 +133,14 @@ function fixture(options = {}) {
   fs.writeFileSync(supervisor, fs.existsSync(path.join(__dirname, 'productionReaderPasswordOperator.cjs'))
     ? fs.readFileSync(path.join(__dirname, 'productionReaderPasswordOperator.cjs')) : '// synthetic supervisor source fixture\n');
   const git = process.env.TQ_GIT || path.join(process.env.ProgramFiles, 'Git', 'cmd', 'git.exe');
-  for (const args of [['init', '--quiet', repo], ['-C', repo, 'add', '.'],
-    ['-C', repo, '-c', 'user.name=Gate test', '-c', 'user.email=gate@example.invalid', 'commit', '--quiet', '-m', 'synthetic fixture']]) {
-    assert.equal(run(git, args).status, 0, 'fixture git setup failed');
+  const gitEnv = isolatedGitEnvironment();
+  for (const args of [['init', '--quiet', repo], ['-C', repo, 'config', '--local', 'core.autocrlf', 'false'],
+    ['-C', repo, 'add', '.'], ['-C', repo, '-c', 'user.name=Gate test', '-c', 'user.email=gate@example.invalid',
+      'commit', '--quiet', '-m', 'synthetic fixture']]) {
+    assert.equal(run(git, args, { env: gitEnv }).status, 0, 'fixture git setup failed');
   }
-  const commit = run(git, ['-C', repo, 'rev-parse', 'HEAD']).stdout.trim();
+  const commit = fixtureGit(git, repo, ['rev-parse', 'HEAD'], gitEnv).stdout.trim();
+  assertFixtureSourceState(git, repo, commit, gitEnv, 'SETUP');
   const harness = path.join(root, 'GateHarness.cs');
   fs.writeFileSync(harness, 'using System; using System.Threading; internal static class GateHarness { static int Main(string[] args) { return VerifiedReaderPasswordOperator.Run(args, delegate(int local, int server, string address) { Console.WriteLine("CALLBACK=1"); int delay; if(Int32.TryParse(Environment.GetEnvironmentVariable("TQ_TEST_CALLBACK_HOLD_MS"), out delay)) Thread.Sleep(delay); return 0; }); } }');
   const exe = path.join(output, 'gate.exe');
@@ -163,7 +204,7 @@ function fixture(options = {}) {
     const authHash = write(overrides, options.suffix || '');
     return run(exe, [authorization, options.authHash || authHash, repo, options.sourceCommit || commit], { timeout: 60000, env: { ...env, ...(options.env || {}) } });
   }
-  return { root, repo, scripts, privateDir, native, journal, exe, authorization, fields, env, write, invoke };
+  return { root, repo, scripts, privateDir, native, journal, exe, authorization, fields, env, gitEnv, write, invoke };
 }
 
 async function main() {
@@ -173,11 +214,22 @@ async function main() {
   let passed = false;
   try {
     const denied = (label, category, overrides = {}, options = {}) => {
+      const labelStage = label.replace(/[^A-Za-z0-9_]/g, '_').toUpperCase();
+      if (category === 'SOURCE_SUBMODULE') {
+        assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'BEFORE_' + labelStage, false);
+      } else if (category !== 'SOURCE_CLEAN') {
+        assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'BEFORE_' + labelStage);
+      }
       const result = f.invoke(overrides, options);
       assert.equal(result.status, 31, label + ': must refuse before callback: ' + result.stdout);
       assert.ok(result.stdout.includes('OPERATOR_GATE=FAIL:' + category + '\r\n'), label + ': wrong gate: ' + result.stdout);
       assert.ok(!result.stdout.includes('CALLBACK=1'), label + ': callback must not run');
       assert.ok(!fs.existsSync(path.join(f.journal, 'operation.consumed')), label + ': validation must precede claim');
+      if (category === 'SOURCE_SUBMODULE') {
+        assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'AFTER_' + labelStage, false);
+      } else if (category !== 'SOURCE_CLEAN') {
+        assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'AFTER_' + labelStage);
+      }
     };
     denied('independent authorization hash', 'FILE_HASH', {}, { authHash: '0'.repeat(64) });
     denied('expired authorization', 'AUTH_TIME', { issuedUtc: utc(Date.now() - 120000), expiresUtc: utc(Date.now() - 1000) });
@@ -192,9 +244,12 @@ async function main() {
     denied('supervisor source provenance', 'SOURCE_HASH', { supervisorSourceSha256: '0'.repeat(64) });
     denied('native provenance', 'FILE_HASH', { 'native.libpq.dll': '0'.repeat(64) });
     denied('ambient PostgreSQL override', 'AMBIENT_CONNECTION', {}, { env: { PGSSLMODE: 'disable' } });
+    assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'BEFORE_DIRTY_SENTINEL');
     fs.writeFileSync(path.join(f.repo, 'unexpected.txt'), 'dirty');
+    assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'DIRTY_SENTINEL', false);
     denied('untracked source change', 'SOURCE_CLEAN');
     fs.unlinkSync(path.join(f.repo, 'unexpected.txt'));
+    assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'AFTER_SENTINEL_REMOVAL');
     const service = f.fields.adminServiceFile;
     const saved = fs.readFileSync(service);
     fs.writeFileSync(service, saved.toString().replace('sslmode=verify-full', 'sslmode=require'));
@@ -217,6 +272,7 @@ async function main() {
     assert.equal(run(f.fields.gitExecutable, ['-C', f.repo, 'update-index', '--add', '--cacheinfo', '160000', f.fields.sourceCommit, 'synthetic-submodule']).status, 0);
     denied('Git submodule entry', 'SOURCE_SUBMODULE');
     assert.equal(run(f.fields.gitExecutable, ['-C', f.repo, 'update-index', '--force-remove', 'synthetic-submodule']).status, 0);
+    assertFixtureSourceState(f.fields.gitExecutable, f.repo, f.fields.sourceCommit, f.gitEnv, 'AFTER_SUBMODULE_REMOVAL');
     const authHash = f.write();
     const firstProcess = spawn(f.exe, [f.authorization, authHash, f.repo, f.fields.sourceCommit], {
       env: { ...f.env, TQ_TEST_CALLBACK_HOLD_MS: '1500' }, windowsHide: true
