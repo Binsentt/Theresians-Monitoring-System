@@ -78,7 +78,9 @@ function widenAcl(file) {
 
 function fixture(options = {}) {
   assert.ok(fs.existsSync(source), 'the real operator gate is missing');
-  const root = fs.mkdtempSync(path.join(options.root || os.tmpdir(), 'tq-operator-gates-'));
+  // Hosted Windows TEMP can use an 8.3 user component. Resolve its actual
+  // filesystem spelling before constructing the strict canonical-path pins.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(options.root || os.tmpdir(), 'tq-operator-gates-')));
   const repo = path.join(root, 'source');
   const scripts = path.join(repo, 'capstone', 'backend', 'scripts');
   const privateDir = path.join(root, 'private');
