@@ -11372,7 +11372,7 @@ app.get('/api/student-progress/:studentId', requireAnalyticsAccess, verifyScoped
       activityLogs: evidence.activityLogs,
       quizSessions: evidence.quizSessions,
       completedMilestones: evidence.completedMilestones,
-      aiGenerationEnabled: !pre026LimitedModeEnabled,
+      ...(pre026LimitedModeEnabled ? { aiGenerationEnabled: false } : {}),
       actorId: req.authenticatedUser.id,
       pool,
     });
