@@ -12,7 +12,7 @@ async function assertSyntheticDatabase(pool, databaseUrl) {
   try { parsed = new URL(databaseUrl); } catch { throw new Error('a loopback synthetic PostgreSQL URL is required'); }
   const databaseName = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
   const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsed.hostname.toLowerCase());
-  const allowedDatabase = /^tq_(?:backend|archived_progress|game_metrics|auth_recovery|screen_time|parent_route|startup_safety)_test_ci$/i.test(databaseName);
+  const allowedDatabase = /^tq_(?:backend|archived_progress|game_metrics|auth_recovery|screen_time|parent_route|startup_safety|pre026_limited)_test_ci$/i.test(databaseName);
   const sentinel = process.env.TQ_DISPOSABLE_DB_SENTINEL || '';
   if (!['postgres:', 'postgresql:'].includes(parsed.protocol) || !loopback || !allowedDatabase
       || parsed.search || parsed.hash || !/^[a-f0-9]{48}$/i.test(sentinel)) {
@@ -58,7 +58,7 @@ const createSyntheticAccountsSchema = async (pool, databaseUrl) => {
   )`);
 };
 
-const applySyntheticTestSchema = async (pool, databaseUrl) => {
+const applySyntheticTestSchema = async (pool, databaseUrl, { includeMigration026 = true } = {}) => {
   await createSyntheticAccountsSchema(pool, databaseUrl);
   try {
     await pool.query('ALTER TABLE public.accounts ADD COLUMN IF NOT EXISTS employee_id VARCHAR(50)');
@@ -461,14 +461,16 @@ const applySyntheticTestSchema = async (pool, databaseUrl) => {
       'utf8',
     );
     await pool.query(teacherAssignmentsSql);
-    // Application fixtures must satisfy the read-only startup contract, which
-    // now requires the migration-026 receipt table before progress writes run.
-    // This is synthetic CI fixture setup, not application-startup DDL.
-    const saveCommitReceiptSql = fs.readFileSync(
-      path.join(__dirname, '..', 'migrations', '026_game_progress_save_commit_idempotency.sql'),
-      'utf8',
-    );
-    await pool.query(saveCommitReceiptSql);
+    if (includeMigration026) {
+      // Standard application fixtures satisfy the strict startup contract. The
+      // explicit false option is reserved for isolated pre-026 recovery tests.
+      // This is synthetic CI fixture setup, not application-startup DDL.
+      const saveCommitReceiptSql = fs.readFileSync(
+        path.join(__dirname, '..', 'migrations', '026_game_progress_save_commit_idempotency.sql'),
+        'utf8',
+      );
+      await pool.query(saveCommitReceiptSql);
+    }
   } catch (err) {
     console.error('Synthetic test schema bootstrap failed:', err.message);
     throw err;

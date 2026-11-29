@@ -27,6 +27,7 @@ import InitialPasswordSetup from './components/InitialPasswordSetup';
 import TemporaryPasswordExperience from './components/TemporaryPasswordExperience';
 import { apiUrl } from './api';
 import { buildAuthHeaders, clearStoredSession } from './components/session.utils';
+import RecoveryModeBanner from './components/RecoveryModeBanner';
 
 import './styles/Login.css';
 import './styles/homePageStyles.css';
@@ -110,6 +111,7 @@ function DashboardRouteGate() {
 function App() {
   return (
     <Router>
+      <RecoveryModeBanner />
       <SessionMonitor />
       <Routes>
         <Route path="/" element={<HomePageScreen />} />

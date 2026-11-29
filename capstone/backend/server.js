@@ -20,6 +20,8 @@ dns.setDefaultResultOrder('ipv4first');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 const pool = require('./database/db');
 const { assertStartupSchemaReady } = require('./database/startupSchemaReadiness');
+const { assertPre026LimitedSchemaReady, resolvePre026LimitedMode } = require('./database/pre026LimitedReadiness');
+const { createPre026LimitedRequestGuard } = require('./pre026LimitedAccess');
 const { classifyMilestoneWeight } = require('./questMilestones.utils');
 const {
   TELEMETRY_CONTRACT_VERSION,
@@ -216,6 +218,7 @@ const {
 } = require('./websiteSession.service');
 
 const app = express();
+const pre026LimitedModeEnabled = resolvePre026LimitedMode(process.env);
 const port = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'change-this-in-production';
 const CANONICAL_CAMPAIGN_WEIGHT = PLAYER_FACING_TASKS
@@ -275,6 +278,8 @@ const getValidatedActiveParentAccount = async (parentCode) => {
 };
 
 app.use(cors());
+// The limited-mode deny-by-default gate runs before body parsing.
+app.use(createPre026LimitedRequestGuard({ enabled: pre026LimitedModeEnabled }));
 app.use(express.json());
 
 const uploadsDir = path.join(__dirname, 'uploads');
@@ -337,7 +342,9 @@ if (resendEmailConfig.enabled) {
   console.error('Email delivery disabled:', resendEmailConfig.reason, buildMailDiagnostics(process.env));
 }
 
-const schemaReady = assertStartupSchemaReady(pool);
+const schemaReady = pre026LimitedModeEnabled
+  ? assertPre026LimitedSchemaReady(pool)
+  : assertStartupSchemaReady(pool);
 
 // Destructive legacy account cleanup is available only through the separately approved migration 024.
 
@@ -3870,6 +3877,23 @@ app.use('/api', async (req, res, next) => {
   }
 });
 app.use('/api', attachAuthenticatedAccount);
+app.get('/api/recovery-status', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  return res.json({
+    mode: pre026LimitedModeEnabled ? 'pre-026-limited' : 'normal',
+    capabilities: {
+      loginAndSessions: true,
+      authenticatedMonitoring: true,
+      gameProfileAndQuestionReads: true,
+      gameResultAndActivityWrites: true,
+      playtimeTracking: true,
+      progressSaving: !pre026LimitedModeEnabled,
+      aiGeneration: !pre026LimitedModeEnabled,
+      aiCacheWrites: !pre026LimitedModeEnabled,
+      mobileGameLeaderboard: false,
+    },
+  });
+});
 
 app.get('/api/test', async (req, res) => {
   try {
@@ -6826,7 +6850,7 @@ app.get('/api/game/questions', async (req, res) => {
     const selectedScope = { ...scope, question_set_id: questionSet?.id || null };
     const learningFiles = await getGameFiles(selectedScope);
     const gameQuestions = await getGameQuestions(selectedScope);
-    if (gameQuestions.length > 0) {
+    if (gameQuestions.length > 0 && !pre026LimitedModeEnabled) {
       await markLearningFilesFetchedByGame(gameQuestions);
     }
     const availableQuestionCount = gameQuestions.length;
@@ -11348,6 +11372,7 @@ app.get('/api/student-progress/:studentId', requireAnalyticsAccess, verifyScoped
       activityLogs: evidence.activityLogs,
       quizSessions: evidence.quizSessions,
       completedMilestones: evidence.completedMilestones,
+      aiGenerationEnabled: !pre026LimitedModeEnabled,
       actorId: req.authenticatedUser.id,
       pool,
     });

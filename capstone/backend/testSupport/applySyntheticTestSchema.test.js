@@ -161,3 +161,30 @@ test('synthetic playtime fixture includes the migration 019 history-removal cont
     restore();
   }
 });
+
+test('synthetic schema helper can omit migration 026 for disposable pre-026 fixtures', async () => {
+  const restore = setSafeTestEnvironment();
+  const sentinel = process.env.TQ_DISPOSABLE_DB_SENTINEL;
+  const calls = [];
+  try {
+    await applySyntheticTestSchema({
+      query: async (sql) => {
+        const text = String(sql);
+        calls.push(text);
+        if (text.includes('pg_catalog.pg_database')) {
+          return { rows: [{ database_name: 'tq_backend_test_ci', database_comment: 'tq-disposable-ci:' + sentinel }] };
+        }
+        return { rows: [] };
+      },
+    }, 'postgresql://postgres@127.0.0.1:5432/tq_backend_test_ci', { includeMigration026: false });
+
+    assert.equal(
+      calls.some((sql) => sql.includes('CREATE TABLE IF NOT EXISTS public.game_progress_save_commits')),
+      false,
+      'pre-026 fixture must not create any migration-026 receipt table',
+    );
+    assert.ok(calls.some((sql) => sql.includes('CREATE TABLE IF NOT EXISTS public.student_game_progress')));
+  } finally {
+    restore();
+  }
+});

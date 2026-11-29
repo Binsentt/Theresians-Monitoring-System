@@ -1,0 +1,106 @@
+name: Pre-026 limited mode PostgreSQL 18 integration
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/pre026-limited-postgres18.yml'
+      - 'capstone/backend/database/pre026LimitedReadiness.js'
+      - 'capstone/backend/database/pre026LimitedReadiness.test.js'
+      - 'capstone/backend/pre026LimitedAccess.js'
+      - 'capstone/backend/pre026LimitedAccess.test.js'
+      - 'capstone/backend/pre026LimitedMode.postgres.integration.test.js'
+      - 'capstone/backend/server.js'
+      - 'capstone/backend/testSupport/applySyntheticTestSchema.js'
+      - 'capstone/backend/testSupport/applySyntheticTestSchema.test.js'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pre026-limited-postgres18-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgres18:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-bookworm
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: disposable-only-ci-password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      CI: 'true'
+      NODE_ENV: test
+      AI_RUNTIME_ENABLED: 'false'
+      AI_GENERATION_ENABLED: 'false'
+      JWT_SECRET: isolated-pre026-postgres18-ci-only-secret
+      DB_SSL: 'false'
+      DATABASE_URL: postgresql://postgres:disposable-only-ci-password@127.0.0.1:5432/tq_pre026_limited_test_ci
+      PRE026_LIMITED_TEST_DATABASE_URL: postgresql://postgres:disposable-only-ci-password@127.0.0.1:5432/tq_pre026_limited_test_ci
+    steps:
+      - name: Check out candidate without persisting credentials
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: capstone/backend/package-lock.json
+
+      - name: Install backend dependencies from lockfile
+        run: npm ci --prefix capstone/backend --no-audit --no-fund
+
+      - name: Create and mark the disposable integration database
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const { Client } = require('pg');
+
+          async function main() {
+            const sentinel = crypto.randomBytes(24).toString('hex');
+            const maintenanceUrl = new URL(process.env.DATABASE_URL);
+            maintenanceUrl.pathname = '/postgres';
+            const client = new Client({ connectionString: maintenanceUrl.toString(), connectionTimeoutMillis: 5000 });
+            try {
+              await client.connect();
+              await client.query('CREATE DATABASE tq_pre026_limited_test_ci');
+              await client.query("COMMENT ON DATABASE tq_pre026_limited_test_ci IS 'tq-disposable-ci:" + sentinel + "'");
+              fs.appendFileSync(process.env.GITHUB_ENV, 'TQ_DISPOSABLE_DB_SENTINEL=' + sentinel + '\n', 'utf8');
+            } finally {
+              await client.end().catch(() => {});
+            }
+          }
+
+          main().catch((error) => {
+            console.error('DISPOSABLE_POSTGRES_SETUP_FAILED=' + (error.code || 'UNKNOWN'));
+            process.exitCode = 1;
+          });
+          NODE
+
+      - name: Run pre-026 unit and real PostgreSQL 18 integration tests
+        working-directory: capstone/backend
+        run: >-
+          node --test
+          database/pre026LimitedReadiness.test.js
+          pre026LimitedAccess.test.js
+          pre026LimitedMode.postgres.integration.test.js
+          testSupport/applySyntheticTestSchema.test.js
