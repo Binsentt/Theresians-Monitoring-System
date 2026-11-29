@@ -222,6 +222,53 @@ if (!databaseUrl) {
       { ready: true, mode: 'pre-026-limited' },
     );
 
+    const authColumns = [
+      ['otp_code_hash', 'VARCHAR(128)', 'VARCHAR(127)'],
+      ['otp_purpose', 'VARCHAR(40)', 'VARCHAR(39)'],
+      ['otp_attempts', 'INTEGER NOT NULL DEFAULT 0', 'BIGINT'],
+      ['otp_sent_at', 'TIMESTAMPTZ', 'TIMESTAMP'],
+      ['otp_challenge_id', 'VARCHAR(64)', 'VARCHAR(63)'],
+    ];
+    for (const [column, declaration, wrongType] of authColumns) {
+      await t.test('limited readiness rejects missing accounts.' + column, async () => {
+        await admin.query('ALTER TABLE public.accounts DROP COLUMN ' + column);
+        try {
+          await assert.rejects(
+            assertPre026LimitedSchemaReady(admin),
+            /pre-026 schema or migration ledger contract is not ready/,
+          );
+        } finally {
+          await admin.query('ALTER TABLE public.accounts ADD COLUMN ' + column + ' ' + declaration);
+        }
+      });
+      await t.test('limited readiness rejects malformed accounts.' + column, async () => {
+        await admin.query('ALTER TABLE public.accounts ALTER COLUMN ' + column + ' TYPE ' + wrongType);
+        try {
+          await assert.rejects(
+            assertPre026LimitedSchemaReady(admin),
+            /pre-026 schema or migration ledger contract is not ready/,
+          );
+        } finally {
+          await admin.query('ALTER TABLE public.accounts ALTER COLUMN ' + column + ' TYPE ' + declaration.split(' NOT NULL')[0]);
+        }
+      });
+    }
+    await admin.query(`CREATE UNIQUE INDEX accounts_otp_challenge_id_key
+      ON public.accounts(otp_challenge_id) WHERE otp_challenge_id IS NOT NULL`);
+
+    await t.test('limited readiness requires the unique keys used by remembered-device login', async () => {
+      await admin.query('ALTER TABLE public.login_otp_device_skips DROP CONSTRAINT login_otp_device_skips_user_device_unique');
+      try {
+        await assert.rejects(
+          assertPre026LimitedSchemaReady(admin),
+          /pre-026 schema or migration ledger contract is not ready/,
+        );
+      } finally {
+        await admin.query('ALTER TABLE public.login_otp_device_skips ADD CONSTRAINT login_otp_device_skips_user_device_unique UNIQUE (user_id, device_id)');
+      }
+    });
+    assert.deepEqual(await assertPre026LimitedSchemaReady(admin), { ready: true, mode: 'pre-026-limited' });
+
     await admin.query('DELETE FROM public.schema_migrations WHERE version = 24');
     await assert.rejects(assertPre026LimitedSchemaReady(admin), /pre-026 schema or migration ledger contract is not ready/);
     const migration24 = RELEASE_MIGRATIONS.find(({ version }) => version === 24);

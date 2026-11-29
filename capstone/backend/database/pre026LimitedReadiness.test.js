@@ -44,11 +44,14 @@ function fakePool({ schemaRows = [], ledgerRows = expectedLedgerRows() } = {}) {
   };
 }
 
-test('limited pre-026 contract is exactly 17 tables and 269 baseline columns', () => {
+test('limited pre-026 contract includes the five migration-020 login columns', () => {
   const entries = Object.entries(PRE026_REQUIRED_SCHEMA);
   assert.equal(entries.length, 17);
-  assert.equal(entries.reduce((sum, [, columns]) => sum + columns.length, 0), 269);
+  assert.equal(entries.reduce((sum, [, columns]) => sum + columns.length, 0), 274);
   assert.equal(Object.hasOwn(PRE026_REQUIRED_SCHEMA, 'game_progress_save_commits'), false);
+  for (const column of ['otp_code_hash', 'otp_purpose', 'otp_attempts', 'otp_sent_at', 'otp_challenge_id']) {
+    assert.ok(PRE026_REQUIRED_SCHEMA.accounts.includes(column), 'login requires accounts.' + column);
+  }
 });
 
 test('limited pre-026 readiness uses a read-only bounded transaction and verifies source-derived ledger 018-025', async () => {
