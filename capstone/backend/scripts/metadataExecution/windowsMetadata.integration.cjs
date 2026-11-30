@@ -15,14 +15,15 @@ assert.equal(process.env.CI, 'true', 'CI_ONLY');
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'GITHUB_ACTIONS_ONLY');
 const bin = process.env.TQ_PG18_BIN;
 assert.ok(bin && path.isAbsolute(bin), 'PG18_BIN_REQUIRED');
-const env = {};
-for (const key of ['SystemRoot','WINDIR','PATH','PATHEXT','TEMP','TMP','USERPROFILE']) {
-  if (process.env[key]) env[key] = process.env[key];
+// Match the reviewed native launcher: preserve Windows startup dependencies and
+// remove all ambient PostgreSQL connection/TLS overrides. This job receives no
+// production credentials. Reconstructing a second Windows environment stalled
+// Microsoft.PowerShell.Security loading on the hosted runner.
+const env = {...process.env};
+for(const key of Object.keys(env)) {
+  if(/^(PG|DATABASE_URL$|DB_SSL$)/i.test(key)) delete env[key];
 }
 env.CI = 'true'; env.GITHUB_ACTIONS = 'true'; env.NODE_ENV = 'test';
-// The hosted PowerShell 7 job's module path is not a Windows PowerShell 5.1
-// dependency contract. Supply only the installed Windows system module directory.
-env.PSModulePath=path.join(env.SystemRoot,'System32','WindowsPowerShell','v1.0','Modules');
 const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tq-metadata-ci-'));
 const finalRoot = path.join(path.dirname(root), 'tq-metadata-ci-' + crypto.randomBytes(8).toString('hex'));
 fs.renameSync(root, finalRoot);
@@ -50,7 +51,7 @@ const protect = (files = false) => {
   const code = [
     "$ErrorActionPreference='Stop'",
     '[Console]::Out.WriteLine("ACL_STAGE=SCRIPT_START")',
-    'Import-Module (Join-Path $env:PSModulePath "Microsoft.PowerShell.Security") -ErrorAction Stop',
+    'Import-Module (Join-Path $PSHOME "Modules/Microsoft.PowerShell.Security") -ErrorAction Stop',
     '[Console]::Out.WriteLine("ACL_STAGE=SECURITY_IMPORTED")',
     "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User",
     "$targets=@(Get-Item -LiteralPath $env:TQ_FIXTURE_ROOT)",
