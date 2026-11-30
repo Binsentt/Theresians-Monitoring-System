@@ -41,6 +41,7 @@ const run = (file, args, extra = {}) => {
     const safeLine=(r.stdout || '').match(/ERROR_LINE=(\d+)/);
     const safeStages=[...(r.stdout || '').matchAll(/ACL_STAGE=([A-Z_]+)/g)];
     throw new Error('BOUNDED_COMMAND_FAILED_'+stage.replace(/-/g,'_').toUpperCase()+
+      '_EXIT_'+(r.status===null?'NULL':r.status)+'_ERROR_'+(r.error?.code||'NONE')+
       (safeFailure?'_'+safeFailure[1]:'')+(safeLine?'_LINE_'+safeLine[1]:'')+
       (safeStages.length?'_LAST_'+safeStages[safeStages.length-1][1]:''));
   }
@@ -96,7 +97,8 @@ async function main() {
       "\nlisten_addresses='127.0.0.1'\nport="+port+"\nssl=on\nssl_cert_file='"+path.join(finalRoot,'server.crt').replace(/\\/g,'/')+
       "'\nssl_key_file='"+path.join(finalRoot,'server.key').replace(/\\/g,'/')+"'\n");
     stage='server-start'; started=true;
-    run(path.join(bin,'pg_ctl.exe'),['-D',data,'-l',path.join(finalRoot,'server.log'),'-w','-t','20','start']);
+    run(path.join(bin,'pg_ctl.exe'),['-D',data,'-l',path.join(finalRoot,'server.log'),'-w','-t','20','start'],
+      {stdio:['ignore','ignore','ignore']});
     const pid = fs.readFileSync(path.join(data,'postmaster.pid'),'utf8').split(/\r?\n/);
     assert.equal(path.resolve(pid[1].replace(/\//g,'\\')).toLowerCase(), path.resolve(data).toLowerCase());
     assert.equal(Number(pid[3]),port); assert.equal(pid[5],'127.0.0.1');
