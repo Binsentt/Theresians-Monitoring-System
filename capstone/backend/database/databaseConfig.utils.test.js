@@ -31,7 +31,7 @@ test('database URL config refuses TLS without a pinned CA and expected server na
   assert.throws(() => buildDatabaseConfig({
     DATABASE_URL: 'postgres://example.invalid/theresian',
     DB_SSL: 'true',
-  }), /verified database TLS configuration is incomplete/i);
+  }), /exactly one CA source must be configured/i);
 });
 
 test('production database config refuses a disabled TLS flag', () => {

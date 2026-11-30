@@ -12,7 +12,7 @@ test('release migration connection config requires verified TLS in production', 
   }), /TLS is required in production/i);
   assert.throws(() => buildReleaseDatabaseConfig({
     NODE_ENV: 'test', DATABASE_URL: 'postgres://synthetic.invalid/db', DB_SSL: 'true',
-  }), /verified database TLS configuration is incomplete/i);
+  }), /exactly one CA source must be configured/i);
 });
 
 test('release manifest includes migration 026 for game progress save commit idempotency', () => {
