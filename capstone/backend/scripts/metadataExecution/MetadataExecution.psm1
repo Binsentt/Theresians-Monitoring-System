@@ -48,9 +48,14 @@ function Invoke-MetadataExecution {
   $ip=$null
   if (-not [Net.IPAddress]::TryParse($ServerAddress,[ref]$ip) -or $ServerPort -lt 1 -or $ServerPort -gt 65535) { throw 'METADATA_INPUT_INVALID' }
   for($i=0;$i -lt 2;$i++) {
-    if ($SqlHashes[$i] -notmatch '^[A-Fa-f0-9]{64}$' -or
-        -not (Test-Path -LiteralPath $SqlFiles[$i] -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $SqlFiles[$i] -Algorithm SHA256).Hash -ine $SqlHashes[$i]) {
+    if ($SqlHashes[$i] -notmatch '^[A-Fa-f0-9]{64}$' -or -not [IO.File]::Exists($SqlFiles[$i])) {
+      throw 'METADATA_SQL_HASH_MISMATCH'
+    }
+    $stream=[IO.File]::OpenRead($SqlFiles[$i])
+    $algorithm=[Security.Cryptography.SHA256]::Create()
+    try { $actual=[BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-','') }
+    finally { $stream.Dispose(); $algorithm.Dispose() }
+    if ($actual -ine $SqlHashes[$i]) {
       throw 'METADATA_SQL_HASH_MISMATCH'
     }
   }

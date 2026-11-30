@@ -84,7 +84,7 @@ SELECT current_database() = :'database'
     @('BEGIN READ ONLY; INSERT INTO public.tq_ci_canary VALUES (2,''must-not-write''); ROLLBACK;','METADATA_SQL_FAILED',10000),
     @('BEGIN READ ONLY; SELECT pg_sleep(5); ROLLBACK;','METADATA_TIMEOUT',200),
     @('BEGIN READ ONLY; SELECT 1; ROLLBACK;','METADATA_COMPLETION_MISSING',10000),
-    @('BEGIN READ ONLY; SELECT chr(27); ROLLBACK;','METADATA_UNSAFE_OUTPUT',10000),
+    @(('\echo postgresql://synthetic-only.invalid'+[Environment]::NewLine+'BEGIN READ ONLY; ROLLBACK;'),'METADATA_UNSAFE_OUTPUT',10000),
     @('BEGIN READ ONLY; SELECT repeat(''x'',1100000); ROLLBACK;','METADATA_OUTPUT_INCOMPLETE',10000)
   )) {
     [IO.File]::WriteAllText($first,$case[0],[Text.UTF8Encoding]::new($false))
