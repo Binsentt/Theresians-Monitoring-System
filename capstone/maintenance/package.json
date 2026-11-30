@@ -1,0 +1,11 @@
+{
+  "name": "theresians-static-maintenance",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "engines": { "node": "20.x" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test server.test.js"
+  }
+}
