@@ -51,6 +51,8 @@ jobs:
           if($LASTEXITCODE -ne 0) { throw 'Metadata contracts failed' }
           & powershell -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/ProductionGates.test.ps1
           if($LASTEXITCODE -ne 0) { throw 'Production rejection tests failed' }
+          & powershell -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/ServiceBoundTargetEvidence.test.ps1
+          if($LASTEXITCODE -ne 0) { throw 'Service-bound target tests failed' }
       - name: PowerShell 7 contracts and real native lifecycle
         shell: pwsh
         run: |
@@ -64,6 +66,8 @@ jobs:
           if($LASTEXITCODE -ne 0) { throw 'Metadata contracts failed' }
           & pwsh -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/ProductionGates.test.ps1
           if($LASTEXITCODE -ne 0) { throw 'Production rejection tests failed' }
+          & pwsh -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/ServiceBoundTargetEvidence.test.ps1
+          if($LASTEXITCODE -ne 0) { throw 'Service-bound target tests failed' }
       - name: Real Windows PostgreSQL 18 TLS combined execution and failure paths
         shell: pwsh
         timeout-minutes: 8

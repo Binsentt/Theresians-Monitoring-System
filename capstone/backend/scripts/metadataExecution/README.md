@@ -7,18 +7,24 @@ separately pinned to 57908cba66e39a187caa290b2bd1eb0a776f7d26.
 ## Execution boundary
 
 The protected V1 package is preserved. Stage this candidate into a new protected
-pr50-combined-metadata-runner-v2 directory only after independent review. Do not
-invoke it during staging. The new production entrypoint retains the exact fixed
-target, protected credentials, root CA, source-cleanliness, review-record,
-one-use owner authorization, BitLocker, bounded one-session relay and journal
-requirements. Review must bind the new runner and MetadataExecution.psm1 hashes.
-Old review records cannot authorize this candidate.
+pr50-combined-metadata-runner-v3 directory only after independent review. Do not
+invoke it during staging. The separately versioned production entrypoint replaces
+the durable backend-IP pin with reviewed Railway project, environment, service,
+deployment, TCP-proxy ID, domain/port, internal-port, database, TLS identity, CA
+fingerprint and fresh evidence bindings. The observed database server address is
+recorded but is not treated as a stable identity. The package retains protected
+credentials, source-cleanliness, review-record, one-use owner authorization,
+BitLocker, bounded one-session relay and journal requirements. Review must bind
+the new runner, SQL files and MetadataExecution.psm1 hashes. Old review records
+cannot authorize this candidate.
 
-Owner V2 and supplement V3 bytes/checksums are unchanged. Production uses one psql
-connection with two sequential read-only SQL files and requires the owner marker,
-both supplement markers, and exactly three ROLLBACK records (one owner transaction
-and two supplement transactions). It is an owner-account inspection, not
-proof of restricted-reader authentication or least privilege. Catalog findings
+The previous owner V2 and supplement V3 bytes/checksums remain unchanged. New
+service-bound owner V3 and supplement V4 SQL are separate files, pinned in the
+runner. Production uses one psql connection with those two sequential read-only
+files and requires the owner marker, both service-bound identity markers, both
+supplement completion markers, and exactly three ROLLBACK records (one owner
+transaction and two supplement transactions). It is an owner-account inspection,
+not proof of restricted-reader authentication or least privilege. Catalog findings
 still require independent review; collected findings do not certify compatibility.
 
 MetadataExecution.psm1 owns SQL hash checks, argument construction, ambient PG
@@ -30,9 +36,13 @@ disposable database, loopback, non-production port, fresh cluster PID/data-dir/
 executable identity, random database sentinel, TLS and protected files are required.
 It cannot invoke the production entrypoint or create production review evidence.
 
-ProductionGates tests exercise the exact evidence function extracted by the
-PowerShell parser, and execute the real wrapper's missing-authorization exits.
-They are boundary tests, not an approved live production execution.
+ProductionGates and ServiceBoundTargetEvidence tests exercise the exact production
+evidence functions and argument builder, including rejection of stale or mismatched
+service/proxy/TLS/database bindings and the legacy backend-IP field. They are
+boundary tests, not an approved live production execution. The new Windows CI
+integration cases cover the service-bound SQL against the disposable PostgreSQL 18
+cluster; until that changed candidate runs in CI, those new database scenarios are
+not yet verified.
 Windows integration creates its own PostgreSQL 18 cluster with synthetic data,
 starts pg_ctl with explicit server-log redirection, checks real SQL/TLS results,
 and verifies server/PID/listener shutdown before removing only its own directory.

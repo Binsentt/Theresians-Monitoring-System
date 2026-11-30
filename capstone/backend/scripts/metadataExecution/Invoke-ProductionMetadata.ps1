@@ -2,7 +2,6 @@
 param(
   [switch]$RunAuthorizedMetadata,
   [string]$Confirmation,
-  [string]$ExpectedServerAddress,
   [string]$ExpectedRuntimeRole,
   [string]$TargetEvidencePath,
   [string]$TargetEvidenceSha256,
@@ -18,20 +17,20 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $script:runnerPath = $PSCommandPath
 
-$package = 'C:\Users\vince\Documents\Theresians-Production-Backups\postgres-preflight\pr50-combined-metadata-runner-v2'
+$package = 'C:\Users\vince\Documents\Theresians-Production-Backups\postgres-preflight\pr50-combined-metadata-runner-v3'
 $repo = "C:\Users\vince\Documents\Capstone-Project\Theresian's Quest- Web\.worktrees\emergency-pre026-current-main-20261129"
 $ca = 'C:\Users\vince\Documents\Theresians-Production-Backups\postgres-ca-trust\root.crt'
 $serviceFile = 'C:\Users\vince\Documents\Theresians-Production-Backups\postgres-preflight\pg_admin_service.conf'
 $passFile = 'C:\Users\vince\Documents\Theresians-Production-Backups\postgres-preflight\pg_admin_passfile.conf'
 $sourceSha = '72698104cc586995a49296db218ee4fd2d5390eb'
-$coreSha = 'DCD5DB37550A15BF834C7083F2B5C2A7D73B7ACFB605DC2D81E86F6681CABB9E'
-$ownerSqlSha = 'B2E6EF03A72843961FF66A3D977485512054C850F04419DAEF9C6429149780C1'
-$supplementSha = 'BF8E2F282103454C4D8191616A8424D8356D4F450ED4BBB0613ADFE3F58677CD'
+$coreSha = '8913F04CAD0489CA35C4B04E22809029CFBC796AB25B4C683BA9D131E4FDC5A8'
+$ownerSqlSha = '2B83C9655784A2C27A36D4C2EC0FC0C341EB51F993CCFFB603B8A32762378809'
+$supplementSha = '130031A58E4C9FAD697DCFB74C6A35D83CEA012C051A1949DFEE269642618C3B'
 $moduleSha = 'BCC733DF006A93352D4066CEA17829C82E297B7C723482474BDD0AC6522C8145'
 $relaySha = '9F670556BFA89F12706C47CC84A01F9B7600B3C27CA0EBCFFF893D53CC26347E'
 $boundedSha = '6787FCD42ABAFA433967B028647CA45105933F1B4179CD31BA72A28A6C793442'
-$ownerSql = Join-Path $package 'owner-v2.sql'
-$supplementSql = Join-Path $package 'supplement-v3.sql'
+$ownerSql = Join-Path $package 'owner-service-bound-v3.sql'
+$supplementSql = Join-Path $package 'supplement-service-bound-v4.sql'
 $modulePath = Join-Path $package 'validation.psm1'
 $relayPath = Join-Path $package 'relay.cjs'
 $relayLauncherPath = Join-Path $package 'Pr50RelayOnce-v1.cjs'
@@ -68,29 +67,60 @@ function Assert-PinnedEvidence {
   return [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true)) | ConvertFrom-Json -ErrorAction Stop
 }
 
-function Assert-ExactEvidence {
-  param($Target, $Runtime, $Review, $Authorization)
-  $ip = $null
-  if (-not [Net.IPAddress]::TryParse($ExpectedServerAddress, [ref]$ip) -or
-      $ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
-      $ExpectedServerAddress -cne $ip.ToString() -or
-      $ExpectedRuntimeRole -notmatch '^[a-z][a-z0-9_]{0,62}$') { throw 'STOP: independent identity inputs are invalid.' }
-  if ($Target.projectId -cne 'dd2c27df-22e4-4ee0-82dc-a1c510b07d0c' -or
+function Assert-ServiceBoundTargetEvidence {
+  param($Target)
+  if ($null -eq $Target) { throw 'STOP: service-bound target evidence is invalid.' }
+  $requiredProperties = @(
+    'schemaVersion','projectId','environmentId','serviceId','deploymentId','proxyId',
+    'domain','endpoint','proxyPort','applicationPort','syncStatus','database',
+    'serverPort','tlsHostname','caDerSha256','sourceKind','verifiedUtc'
+  )
+  $actualProperties = @($Target.PSObject.Properties | ForEach-Object { $_.Name })
+  if ($actualProperties.Count -ne $requiredProperties.Count) { throw 'STOP: service-bound target evidence fields are invalid.' }
+  foreach ($name in $requiredProperties) {
+    if ($actualProperties -cnotcontains $name) { throw 'STOP: service-bound target evidence fields are invalid.' }
+  }
+  foreach ($name in @('schemaVersion','proxyPort','applicationPort','serverPort')) {
+    $value = $Target.$name
+    if ($value -isnot [int] -and $value -isnot [long]) { throw 'STOP: service-bound target evidence types are invalid.' }
+  }
+  if ($Target.schemaVersion -ne 1 -or
+      $Target.projectId -cne 'dd2c27df-22e4-4ee0-82dc-a1c510b07d0c' -or
       $Target.environmentId -cne 'f451f63b-55ed-46f5-abe3-53a439ac1fec' -or
       $Target.serviceId -cne '14626d99-748f-455c-ab2c-e5a66c00329a' -or
       $Target.deploymentId -cne '49d9afe7-65a3-4b82-bfa3-2cf36a2fcb6d' -or
-      $Target.proxyHost -cne 'ballast.proxy.rlwy.net' -or [int]$Target.proxyPort -ne 33969 -or
-      $Target.serverAddress -cne $ExpectedServerAddress -or [int]$Target.serverPort -ne 5432 -or
-      $Target.sourceKind -cne 'railway-authoritative-independent') { throw 'STOP: production target binding is not independently established.' }
-  if ([string]$Target.verifiedUtc -notmatch 'Z$' -or
-      [DateTime]::Parse([string]$Target.verifiedUtc).ToUniversalTime() -gt [DateTime]::UtcNow -or
-      [DateTime]::Parse([string]$Target.verifiedUtc).ToUniversalTime() -lt [DateTime]::UtcNow.AddMinutes(-30)) {
-    throw 'STOP: independent production target evidence is stale or invalid.'
+      $Target.proxyId -cne '79a24026-8211-446d-8731-6265f32f317d' -or
+      $Target.domain -cne 'ballast.proxy.rlwy.net' -or
+      $Target.endpoint -cne 'ballast.proxy.rlwy.net:33969' -or
+      $Target.proxyPort -ne 33969 -or $Target.applicationPort -ne 5432 -or
+      $Target.syncStatus -cne 'ACTIVE' -or $Target.database -cne 'railway' -or
+      $Target.serverPort -ne 5432 -or $Target.tlsHostname -cne 'localhost' -or
+      $Target.caDerSha256 -cne '9A84D18ED0BB44450D38DA6F35A3C4E22AD68192A0C91A2C96DD16E5C17C04DF' -or
+      $Target.sourceKind -cne 'railway-control-plane-describe-and-proxy') {
+    throw 'STOP: Railway service-bound target does not match the reviewed production target.'
   }
+  if ([string]$Target.verifiedUtc -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z$') {
+    throw 'STOP: Railway service-bound target evidence timestamp is invalid.'
+  }
+  try {
+    $verifiedUtc = [DateTimeOffset]::Parse([string]$Target.verifiedUtc,
+      [Globalization.CultureInfo]::InvariantCulture,
+      [Globalization.DateTimeStyles]::AssumeUniversal)
+  } catch { throw 'STOP: Railway service-bound target evidence timestamp is invalid.' }
+  if ($verifiedUtc -gt [DateTimeOffset]::UtcNow -or $verifiedUtc -lt [DateTimeOffset]::UtcNow.AddMinutes(-30)) {
+    throw 'STOP: Railway service-bound target evidence is stale or invalid.'
+  }
+}
+
+function Assert-ExactEvidence {
+  param($Target, $Runtime, $Review, $Authorization)
+  if ($ExpectedRuntimeRole -notmatch '^[a-z][a-z0-9_]{0,62}$') { throw 'STOP: independent identity inputs are invalid.' }
+  Assert-ServiceBoundTargetEvidence -Target $Target
   if ($Runtime.websiteServiceId -cne 'efe9f84c-7d05-4698-be00-452c22b47ec7' -or
       $Runtime.runtimeRole -cne $ExpectedRuntimeRole -or
       $Runtime.sourceKind -cne 'railway-dashboard-resolved-variable') { throw 'STOP: runtime role binding is not established.' }
-  if ($Review.status -cne 'approved' -or $Review.scope -cne 'PR50_METADATA_ONLY' -or
+  if ($Review.status -cne 'approved' -or $Review.scope -cne 'PR50_METADATA_ONLY_SERVICE_BOUND_V1' -or
+      $Review.targetBindingScheme -cne 'RAILWAY_SERVICE_BOUND_V1' -or
       $Review.candidateSha -cne $sourceSha -or $Review.ownerSqlSha256 -cne $ownerSqlSha -or
       $Review.supplementSqlSha256 -cne $supplementSha -or
       $Review.runnerSha256 -cne (Get-FileHash -LiteralPath $script:runnerPath -Algorithm SHA256).Hash -or
@@ -101,7 +131,7 @@ function Assert-ExactEvidence {
       $Review.targetEvidenceSha256 -cne $TargetEvidenceSha256.ToUpperInvariant() -or
       $Review.runtimeRoleEvidenceSha256 -cne $RuntimeRoleEvidenceSha256.ToUpperInvariant() -or
       [string]::IsNullOrWhiteSpace([string]$Review.independentReviewer)) { throw 'STOP: independent review record is missing or does not bind this package.' }
-  if ($Authorization.status -cne 'approved' -or $Authorization.scope -cne 'ONE_PR50_METADATA_SESSION' -or
+  if ($Authorization.status -cne 'approved' -or $Authorization.scope -cne 'ONE_SERVICE_BOUND_PR50_METADATA_SESSION_V1' -or
       $Authorization.reviewRecordSha256 -cne $ReviewRecordSha256.ToUpperInvariant() -or
       [string]::IsNullOrWhiteSpace([string]$Authorization.owner) -or
       $Authorization.attemptId -notmatch '^[A-Za-z0-9_-]{8,64}$' -or
@@ -146,8 +176,8 @@ try {
   Import-Module $corePath -Force -ErrorAction Stop
   Assert-PreflightDirectory -PathValue $package -CurrentUserSid $sid
   foreach ($binding in @(
-    @($ownerSql, $ownerSqlSha, 'owner V2 SQL'),
-    @($supplementSql, $supplementSha, 'supplement V3 SQL'),
+    @($ownerSql, $ownerSqlSha, 'service-bound owner V3 SQL'),
+    @($supplementSql, $supplementSha, 'service-bound supplement V4 SQL'),
     @($modulePath, $moduleSha, 'connection validator'),
     @($relayPath, $relaySha, 'loopback relay'),
     @($boundedPath, $boundedSha, 'bounded process helper'),
@@ -230,7 +260,7 @@ try {
 
   $stage = 'metadata-sql'
   Write-JournalEvent -Writer $journal -Event 'psql-launch-requested' -Data @{ sessions=1; readOnly=$true }
-  $psqlResult = MetadataExecution\Invoke-MetadataExecution -PsqlPath $psqlExe -WorkingDirectory $package -ServiceFile $serviceFile -PassFile $passFile -ServiceName 'tq_admin_identity' -Database 'railway' -Role 'postgres' -ServerAddress $ExpectedServerAddress -ServerPort 5432 -RuntimeRole $ExpectedRuntimeRole -SqlFiles @($ownerSql,$supplementSql) -SqlHashes @($ownerSqlSha,$supplementSha)
+  $psqlResult = MetadataExecution\Invoke-MetadataExecution -PsqlPath $psqlExe -WorkingDirectory $package -ServiceFile $serviceFile -PassFile $passFile -ServiceName 'tq_admin_identity' -Database 'railway' -Role 'postgres' -ServerPort $target.serverPort -RuntimeRole $ExpectedRuntimeRole -UseServiceBoundTarget -SqlFiles @($ownerSql,$supplementSql) -SqlHashes @($ownerSqlSha,$supplementSha)
   $psqlExit=$psqlResult.ExitCode
   $psqlStarted=[bool]$psqlResult.Started
   Write-JournalEvent -Writer $journal -Event 'metadata-complete' -Data @{ exitCode=$psqlExit; outputComplete=$true }

@@ -142,7 +142,7 @@ async function main() {
     stage='shared-core-integration';
     const output = run(ps,['-NoLogo','-NoProfile','-NonInteractive','-File',path.join(__dirname,'Invoke-SyntheticMetadata.ps1'),
       '-FixturePath',path.join(finalRoot,'fixture.json')],{timeout:120000});
-    assert.match(output,/METADATA_PG18_INTEGRATION=PASS; PASSED=10; FAILED=0; SKIPPED=0/);
+    assert.match(output,/METADATA_PG18_INTEGRATION=PASS; PASSED=15; FAILED=0; SKIPPED=0/);
     process.stdout.write(output);
     const canary = await pool.query("SELECT count(*)=1 AND bool_and(private_value='CI_ONLY_PRIVATE_ROW_CANARY') AS ok FROM public.tq_ci_canary");
     assert.equal(canary.rows[0].ok,true,'CANARY_MUTATED');

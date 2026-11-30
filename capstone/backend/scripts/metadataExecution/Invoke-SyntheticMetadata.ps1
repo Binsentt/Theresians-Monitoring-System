@@ -60,8 +60,27 @@ SELECT current_database() = :'database'
   [void](Assert-TqProtectedLocalFile $output 'synthetic output' $PSScriptRoot $sid)
   $count=1
   Write-Output 'PASS: combined pinned SQL; TLS; cluster identity; protected output; canary absent'
-  function Expect([string]$Expected,[hashtable]$Changed) {
-    $copy=$parameters.Clone()
+  $serviceBoundSqlRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'sql'))
+  $serviceBoundParameters=$parameters.Clone()
+  [void]$serviceBoundParameters.Remove('ServerAddress')
+  $serviceBoundParameters['UseServiceBoundTarget']=$true
+  $serviceBoundParameters['SqlFiles']=@(
+    (Join-Path $serviceBoundSqlRoot 'owner-service-bound-v3.sql'),
+    (Join-Path $serviceBoundSqlRoot 'supplement-service-bound-v4.sql'))
+  $serviceBoundParameters['SqlHashes']=@(
+    '2B83C9655784A2C27A36D4C2EC0FC0C341EB51F993CCFFB603B8A32762378809',
+    '130031A58E4C9FAD697DCFB74C6A35D83CEA012C051A1949DFEE269642618C3B')
+  $serviceBoundResult=MetadataExecution\Invoke-MetadataExecution @serviceBoundParameters
+  if ($serviceBoundResult.Stdout.Contains('CI_ONLY_PRIVATE_ROW_CANARY')) { throw 'SYNTHETIC_ROW_DISCLOSED' }
+  $serviceBoundOutput=Join-Path $root 'service-bound-metadata-output.txt'
+  New-CreateNewFile $serviceBoundOutput -ProtectAcl
+  [IO.File]::WriteAllText($serviceBoundOutput,$serviceBoundResult.Stdout,[Text.UTF8Encoding]::new($false))
+  [void](Assert-TqProtectedLocalFile $serviceBoundOutput 'service-bound synthetic output' $PSScriptRoot $sid)
+  $count++
+  Write-Output 'PASS: service-bound target SQL over TLS on disposable PostgreSQL 18; no backend IP pin'
+  function Expect([string]$Expected,[hashtable]$Changed,[hashtable]$Base) {
+    if ($null -eq $Base) { $Base=$parameters }
+    $copy=$Base.Clone()
     foreach($key in $Changed.Keys) { $copy[$key]=$Changed[$key] }
     try { [void](MetadataExecution\Invoke-MetadataExecution @copy); throw 'EXPECTED_REJECTION' }
     catch { if ($_.Exception.Message -cne $Expected) { throw "Expected $Expected; got $($_.Exception.Message)" } }
@@ -81,6 +100,10 @@ SELECT current_database() = :'database'
   New-CreateNewFile $badService -ProtectAcl
   [IO.File]::WriteAllText($badService,([IO.File]::ReadAllText($config.service).Replace('host=localhost','host=invalid.invalid')),[Text.UTF8Encoding]::new($false))
   Expect 'METADATA_SQL_FAILED' @{ServiceFile=$badService}
+  Expect 'METADATA_SQL_FAILED' @{Database='tq_wrong_database_test_ci'} $serviceBoundParameters
+  Expect 'METADATA_SQL_FAILED' @{Role='tq_wrong_role'} $serviceBoundParameters
+  Expect 'METADATA_SQL_FAILED' @{ServerPort=([int]$config.port+1)} $serviceBoundParameters
+  Expect 'METADATA_SQL_FAILED' @{ServiceFile=$badService} $serviceBoundParameters
   $first=Join-Path $root 'negative-first.sql'
   $second=Join-Path $root 'negative-second.sql'
   New-CreateNewFile $first -ProtectAcl
