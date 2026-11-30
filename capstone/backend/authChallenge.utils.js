@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { resolveJwtSecret } = require('./securitySecrets.utils');
 
 const OTP_LENGTH = 6;
 const DEFAULT_OTP_MAX_ATTEMPTS = 5;
@@ -21,7 +22,7 @@ const isOtpCodeFormatValid = (value) => /^\d{6}$/.test(normalizeOtpCode(value));
 
 const generateOtpCode = () => String(crypto.randomInt(0, 1_000_000)).padStart(OTP_LENGTH, '0');
 
-const hashOtpCode = (code, challengeId, secret = process.env.JWT_SECRET || 'change-this-in-production') => crypto
+const hashOtpCode = (code, challengeId, secret = resolveJwtSecret()) => crypto
   .createHmac('sha256', secret)
   .update(`${String(challengeId)}:${normalizeOtpCode(code)}`)
   .digest('hex');

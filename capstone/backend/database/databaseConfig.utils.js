@@ -1,8 +1,11 @@
+const { buildDatabaseTlsOptions } = require('./databaseTlsConfig.utils');
+
 const buildDatabaseConfig = (env = process.env) => {
+  const ssl = buildDatabaseTlsOptions(env, env.DATABASE_URL || '');
   if (env.DATABASE_URL) {
     return {
       connectionString: env.DATABASE_URL,
-      ssl: env.DB_SSL === "true" ? { rejectUnauthorized: false } : false,
+      ssl,
     };
   }
 
@@ -12,6 +15,7 @@ const buildDatabaseConfig = (env = process.env) => {
     password: env.PGPASSWORD || "",
     database: env.PGDATABASE || "Capstone",
     port: Number(env.PGPORT) || 5432,
+    ...(env.DB_SSL === 'true' ? { ssl } : {}),
   };
 };
 

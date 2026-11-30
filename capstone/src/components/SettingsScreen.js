@@ -18,9 +18,12 @@ import { buildAuthHeaders, clearStoredSession, getStoredUserSession, revokeCurre
 import PasswordStrengthFeedback from './PasswordStrengthFeedback';
 import { validateNewWebsitePassword, validatePhilippineMobile, validatePhilippineMobileUpdate } from '../utils/validation.utils';
 import '../styles/settings.css';
+import { useRecoveryMode } from './RecoveryModeContext';
 
 export default function SettingsScreen() {
   const navigate = useNavigate();
+  const { isLimitedMode, available } = useRecoveryMode();
+  const restrictWrites = !available || isLimitedMode;
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('profile');
@@ -559,12 +562,12 @@ export default function SettingsScreen() {
           >
             👤 My Profile
           </button>
-          <button
+          {(!restrictWrites || requiresInitialPassword) && <button
             className={`sidebar-btn ${activeTab === 'password' ? 'active' : ''}`}
             onClick={() => setActiveTab('password')}
           >
-            🔒 Change Password
-          </button>
+            🔒 {requiresInitialPassword ? 'Set Permanent Password' : 'Change Password'}
+          </button>}
           <button
             className={`sidebar-btn ${activeTab === 'appearance' ? 'active' : ''}`}
             onClick={() => setActiveTab('appearance')}
@@ -588,9 +591,9 @@ export default function SettingsScreen() {
                         <div className="info-text">{user?.email}</div>
                       </div>
                     </div>
-                    <div className="profile-actions">
+                    {!restrictWrites && <div className="profile-actions">
                       <button className="btn btn-primary" onClick={handleEditProfileClick}>Edit Profile</button>
-                    </div>
+                    </div>}
                   </div>
 
                   <div className="profile-details-grid">
@@ -626,7 +629,7 @@ export default function SettingsScreen() {
                     </div>
                   </div>
                 </div>
-              ) : (
+              ) : !restrictWrites ? (
                 <form onSubmit={handleUpdateProfile} className="profile-form" noValidate>
                   <div className="form-group">
                     <label>First Name *</label>
@@ -760,6 +763,8 @@ export default function SettingsScreen() {
                     </button>
                   </div>
                 </form>
+              ) : (
+                <p className="info-text" role="status">Profile editing is temporarily unavailable during recovery mode. Your profile remains viewable.</p>
               )}
             </div>
           )}
@@ -768,7 +773,9 @@ export default function SettingsScreen() {
               <div className="section-header">
                 <h2>Change Password</h2>
               </div>
-              {requiresInitialPassword ? (
+              {restrictWrites && !requiresInitialPassword ? (
+                <p className="info-text" role="status">Password changes are temporarily unavailable during recovery mode.</p>
+              ) : requiresInitialPassword ? (
                 <div className="password-view temporary-password-settings-view">
                   <div className="temporary-password-settings-warning" role="status">
                     <strong>Your account is still using a temporary password.</strong>

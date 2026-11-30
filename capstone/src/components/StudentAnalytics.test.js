@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import StudentAnalytics from './StudentAnalytics';
 import { clearPreparedReport } from './PrintReportPortal';
+import { RecoveryModeContext } from './RecoveryModeContext';
 
 jest.mock('recharts', () => ({
   Bar: () => <div>Bar</div>,
@@ -95,6 +96,30 @@ describe('StudentAnalytics defensive rendering', () => {
     await act(async () => root.render(<StudentAnalytics />));
     expect(container.querySelector('[data-testid="analytics-sidebar"]')).not.toBeNull();
     expect(container.textContent).toContain('Analytics currently unavailable');
+  });
+
+  test('does not offer AI generation when limited recovery mode is active', async () => {
+    global.fetch = jest.fn((url) => String(url).startsWith('/api/activity-logs?')
+      ? jsonResponse({ data: [] })
+      : jsonResponse({
+        progress: { student_id: 44, student_name: 'Synthetic Student' },
+        metrics: { totalQuestions: 5 },
+        aiInsight: { status: 'no_data', insight: null },
+      }));
+
+    await act(async () => root.render(
+      <RecoveryModeContext.Provider value={{
+        loaded: true,
+        available: true,
+        mode: 'pre-026-limited',
+        capabilities: { aiGeneration: false },
+        isLimitedMode: true,
+      }}>
+        <StudentAnalytics />
+      </RecoveryModeContext.Provider>
+    ));
+
+    expect(container.querySelector('.student-insight-action')).toBeNull();
   });
 
   test.each(['admin', 'teacher', 'parent_teacher'])('shows authoritative current difficulty for %s', async (role) => {

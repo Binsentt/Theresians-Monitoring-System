@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { buildDatabaseTlsOptions } = require('./database/databaseTlsConfig.utils');
 
 const RELEASE_MIGRATIONS = Object.freeze([
   { version: 18, file: '018_website_sessions_and_audit_metadata.sql' },
@@ -38,10 +39,11 @@ function readMigration(migrationDir, migration) {
 }
 
 function buildReleaseDatabaseConfig(env = process.env) {
+  const ssl = buildDatabaseTlsOptions(env, env.DATABASE_URL || '');
   if (env.DATABASE_URL) {
     return {
       connectionString: env.DATABASE_URL,
-      ssl: env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
+      ssl,
     };
   }
 
@@ -56,7 +58,7 @@ function buildReleaseDatabaseConfig(env = process.env) {
     user,
     password: env.PGPASSWORD || '',
     database,
-    ssl: env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
+    ...(env.DB_SSL === 'true' ? { ssl } : {}),
   };
 }
 

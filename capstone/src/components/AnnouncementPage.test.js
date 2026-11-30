@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import AnnouncementPage from './AnnouncementPage';
+import { RecoveryModeContext } from './RecoveryModeContext';
 
 const mockNavigate = jest.fn();
 
@@ -68,6 +69,65 @@ describe('AnnouncementPage load states', () => {
 
     expect(container.textContent).toContain('No teacher announcements posted yet');
     expect(container.textContent).not.toContain('Failed to load announcements.');
+  });
+
+  test('keeps announcement reads available while disabling mutations in limited recovery mode', async () => {
+    global.fetch = jest.fn(() => Promise.resolve({
+      ok: true,
+      status: 200,
+      json: async () => [{
+        id: 44,
+        title: 'Current teacher notice',
+        message: 'Review the updated schedule.',
+        created_by: 1,
+        created_by_role: 'admin',
+        created_at: '2026-11-29T00:00:00.000Z',
+      }],
+    }));
+
+    await act(async () => {
+      root.render(
+        <RecoveryModeContext.Provider value={{
+          loaded: true,
+          available: true,
+          mode: 'pre-026-limited',
+          capabilities: {},
+          isLimitedMode: true,
+        }}>
+          <AnnouncementPage mode="admin" />
+        </RecoveryModeContext.Provider>
+      );
+    });
+
+    expect(container.textContent).toContain('Current teacher notice');
+    expect(container.textContent).toContain('Posting, editing, and deleting announcements are temporarily unavailable during recovery mode.');
+    expect(container.querySelector('form.announcement-composer')).toBeNull();
+    expect(container.querySelector('.announcement-edit-action')).toBeNull();
+    expect(container.querySelector('.announcement-delete-action')).toBeNull();
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch.mock.calls.some(([, options = {}]) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(options.method))).toBe(false);
+  });
+
+  test('does not load announcements until recovery status is confirmed', async () => {
+    global.fetch = jest.fn();
+
+    await act(async () => {
+      root.render(
+        <RecoveryModeContext.Provider value={{
+          loaded: true,
+          available: false,
+          mode: 'unknown',
+          capabilities: null,
+          isLimitedMode: false,
+        }}>
+          <AnnouncementPage mode="admin" />
+        </RecoveryModeContext.Provider>
+      );
+    });
+
+    expect(container.textContent).toContain('This feature is unavailable until service status can be confirmed.');
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(container.querySelector('form.announcement-composer')).toBeNull();
   });
 
   test('uses same-origin announcement API paths when no API base URL is configured', async () => {

@@ -16,6 +16,7 @@ import {
 import { canAccessRole, normalizeRole } from './manageUsers.utils';
 import { apiUrl } from '../api';
 import { buildAuthHeaders, getStoredUserSession } from './session.utils';
+import { useRecoveryMode } from './RecoveryModeContext';
 
 const API_BASE = apiUrl('').replace(/\/$/, '');
 
@@ -69,6 +70,7 @@ const pageConfig = {
     portalLabel: 'Admin Portal',
     heading: 'Announcements',
     subheading: 'Create and manage announcements for teacher accounts.',
+    recoverySubheading: 'View teacher announcements. Posting, editing, and deleting announcements are temporarily unavailable during recovery mode.',
     targetRole: 'teacher',
     creatorRole: 'admin',
     formTitle: 'Teacher Announcement',
@@ -90,6 +92,7 @@ const pageConfig = {
     portalLabel: 'Teacher Portal',
     heading: 'Announcements',
     subheading: 'Review admin updates and post announcements for parent accounts.',
+    recoverySubheading: 'View admin and parent announcements. Posting, editing, and deleting announcements are temporarily unavailable during recovery mode.',
     targetRole: 'parent',
     creatorRole: 'teacher',
     formTitle: 'Parent Announcement',
@@ -133,6 +136,7 @@ const withTeacherScope = (url, useTeacherScope) => (
 
 export default function AnnouncementPage({ mode = 'parent' }) {
   const navigate = useNavigate();
+  const recovery = useRecoveryMode();
   const config = pageConfig[mode] || pageConfig.parent;
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -150,6 +154,8 @@ export default function AnnouncementPage({ mode = 'parent' }) {
   const sessionRole = normalizeRole(user?.role || getStoredUserSession()?.role);
   const sidebarRole = sessionRole === 'parent_teacher' ? 'parent_teacher' : config.sidebarRole;
   const useTeacherScope = sessionRole === 'parent_teacher' && mode === 'teacher';
+  const limitedMutationsBlocked = recovery.isLimitedMode && !config.readOnly;
+  const canManageAnnouncements = !config.readOnly && !recovery.isLimitedMode;
   const statusType = isAnnouncementStatusError(status) ? 'error' : 'success';
 
   const actorId = useMemo(() => getAnnouncementUserId(user), [user]);
@@ -189,6 +195,8 @@ export default function AnnouncementPage({ mode = 'parent' }) {
 
   useEffect(() => {
     const loadPage = async () => {
+      if (!recovery.loaded || !recovery.available) return;
+
       try {
         const savedTheme = localStorage.getItem('theme') || 'light';
         document.documentElement.setAttribute('data-theme', savedTheme);
@@ -212,7 +220,7 @@ export default function AnnouncementPage({ mode = 'parent' }) {
     };
 
     loadPage();
-  }, [config.requiredRole, navigate]);
+  }, [config.requiredRole, navigate, recovery.loaded, recovery.available]);
 
   const resetComposer = () => {
     setForm({ title: '', message: '' });
@@ -224,6 +232,7 @@ export default function AnnouncementPage({ mode = 'parent' }) {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    if (!canManageAnnouncements) return;
     const errors = {
       title: form.title.trim() ? '' : 'Please fill out this field.',
       message: form.message.trim() ? '' : 'Please fill out this field.',
@@ -279,6 +288,7 @@ export default function AnnouncementPage({ mode = 'parent' }) {
   };
 
   const handleEdit = (announcement) => {
+    if (!canManageAnnouncements) return;
     setEditingAnnouncement(announcement);
     setForm({ title: announcement.title || '', message: announcement.message || '' });
     setFieldErrors({ title: '', message: '' });
@@ -287,13 +297,13 @@ export default function AnnouncementPage({ mode = 'parent' }) {
   };
 
   const handleDelete = (announcement) => {
-    if (!actorId || !announcement?.id || saving) return;
+    if (!canManageAnnouncements || !actorId || !announcement?.id || saving) return;
     setAnnouncementToDelete(announcement);
   };
 
   const confirmDeleteAnnouncement = async () => {
     const announcement = announcementToDelete;
-    if (!actorId || !announcement?.id || saving) return;
+    if (!canManageAnnouncements || !actorId || !announcement?.id || saving) return;
 
     setSaving(true);
     setStatus('');
@@ -322,6 +332,14 @@ export default function AnnouncementPage({ mode = 'parent' }) {
       setSaving(false);
     }
   };
+
+  if (!recovery.loaded) {
+    return <main className="route-loading" role="status">Checking service availability...</main>;
+  }
+
+  if (!recovery.available) {
+    return <main className="route-loading" role="status">This feature is unavailable until service status can be confirmed.</main>;
+  }
 
   if (loading) {
     return (
@@ -352,7 +370,7 @@ export default function AnnouncementPage({ mode = 'parent' }) {
           <TopBar>
             <div className="header-info">
               <h1>{config.heading}</h1>
-              <p>{config.subheading}</p>
+              <p>{limitedMutationsBlocked ? config.recoverySubheading : config.subheading}</p>
             </div>
           </TopBar>
 
@@ -387,7 +405,7 @@ export default function AnnouncementPage({ mode = 'parent' }) {
               </ContentSection>
             )}
 
-            {!config.readOnly && (
+            {canManageAnnouncements && (
               <ContentSection title={config.formTitle}>
                 <form noValidate className="announcement-form announcement-composer" onSubmit={handleSubmit}>
                   <div className="announcement-composer-header">
@@ -462,8 +480,8 @@ export default function AnnouncementPage({ mode = 'parent' }) {
                       announcement={announcement}
                       fallbackAuthor={getAnnouncementUserName(user, config.fallbackAuthor)}
                       highlight={index === 0}
-                      onEdit={!config.readOnly ? handleEdit : undefined}
-                      onDelete={!config.readOnly ? handleDelete : undefined}
+                      onEdit={canManageAnnouncements ? handleEdit : undefined}
+                      onDelete={canManageAnnouncements ? handleDelete : undefined}
                       actionDisabled={saving}
                     />
                   ))}
@@ -475,7 +493,7 @@ export default function AnnouncementPage({ mode = 'parent' }) {
       }
       />
       <ConfirmModal
-        open={Boolean(announcementToDelete)}
+        open={canManageAnnouncements && Boolean(announcementToDelete)}
         title="Confirm Delete"
         message="Delete this announcement permanently?"
         confirmLabel="OK"

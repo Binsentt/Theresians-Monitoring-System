@@ -5,6 +5,7 @@ const dns = require('dns');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const crypto = require('crypto');
+const { resolveJwtSecret } = require('./securitySecrets.utils');
 const {
   inspectSaveCommitId,
   hashProgressSavePayload,
@@ -20,6 +21,11 @@ dns.setDefaultResultOrder('ipv4first');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 const pool = require('./database/db');
 const { assertStartupSchemaReady } = require('./database/startupSchemaReadiness');
+const { assertPre026LimitedSchemaReady, resolvePre026LimitedMode } = require('./database/pre026LimitedReadiness');
+const {
+  createPre026LimitedRequestGuard,
+  getRecoveryCapabilities,
+} = require('./pre026LimitedAccess');
 const { classifyMilestoneWeight } = require('./questMilestones.utils');
 const {
   TELEMETRY_CONTRACT_VERSION,
@@ -216,8 +222,9 @@ const {
 } = require('./websiteSession.service');
 
 const app = express();
+const pre026LimitedModeEnabled = resolvePre026LimitedMode(process.env);
 const port = process.env.PORT || 5000;
-const JWT_SECRET = process.env.JWT_SECRET || 'change-this-in-production';
+const JWT_SECRET = resolveJwtSecret();
 const CANONICAL_CAMPAIGN_WEIGHT = PLAYER_FACING_TASKS
   .reduce((total, taskId) => total + canonicalTaskWeight(taskId), 0) + MILESTONE_WEIGHTS.tutorial;
 const CANONICAL_CAMPAIGN_TASK_IDS = Object.freeze(['tutorial', ...PLAYER_FACING_TASKS]);
@@ -275,6 +282,8 @@ const getValidatedActiveParentAccount = async (parentCode) => {
 };
 
 app.use(cors());
+// The limited-mode deny-by-default gate runs before body parsing.
+app.use(createPre026LimitedRequestGuard({ enabled: pre026LimitedModeEnabled }));
 app.use(express.json());
 
 const uploadsDir = path.join(__dirname, 'uploads');
@@ -337,7 +346,9 @@ if (resendEmailConfig.enabled) {
   console.error('Email delivery disabled:', resendEmailConfig.reason, buildMailDiagnostics(process.env));
 }
 
-const schemaReady = assertStartupSchemaReady(pool);
+const schemaReady = pre026LimitedModeEnabled
+  ? assertPre026LimitedSchemaReady(pool)
+  : assertStartupSchemaReady(pool);
 
 // Destructive legacy account cleanup is available only through the separately approved migration 024.
 
@@ -3870,6 +3881,13 @@ app.use('/api', async (req, res, next) => {
   }
 });
 app.use('/api', attachAuthenticatedAccount);
+app.get('/api/recovery-status', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  return res.json({
+    mode: pre026LimitedModeEnabled ? 'pre-026-limited' : 'normal',
+    capabilities: getRecoveryCapabilities(pre026LimitedModeEnabled),
+  });
+});
 
 app.get('/api/test', async (req, res) => {
   try {
@@ -3978,6 +3996,9 @@ app.post('/api/login', async (req, res) => {
 
 app.post('/api/login/resend-otp', async (req, res) => {
   const { userId, email, challengeId } = req.body;
+  if (pre026LimitedModeEnabled && (typeof challengeId !== 'string' || !challengeId.trim())) {
+    return res.status(400).json({ error: 'A current OTP challenge is required.', code: 'OTP_CHALLENGE_REQUIRED' });
+  }
   try {
     let query;
     if (challengeId) {
@@ -4039,6 +4060,9 @@ app.post('/api/login/resend-otp', async (req, res) => {
 
 app.post('/api/login/verify-otp', async (req, res) => {
   const { userId, otp, email, deviceId, skipOtpFor30Days, challengeId } = req.body;
+  if (pre026LimitedModeEnabled && (typeof challengeId !== 'string' || !challengeId.trim())) {
+    return res.status(400).json({ error: 'A current OTP challenge is required.', code: 'OTP_CHALLENGE_REQUIRED' });
+  }
   const normalizedOtp = normalizeOtpCode(otp);
   if (!isOtpCodeFormatValid(normalizedOtp)) return res.status(400).json({ error: 'Verification code must be 6 digits.' });
 
@@ -6826,7 +6850,7 @@ app.get('/api/game/questions', async (req, res) => {
     const selectedScope = { ...scope, question_set_id: questionSet?.id || null };
     const learningFiles = await getGameFiles(selectedScope);
     const gameQuestions = await getGameQuestions(selectedScope);
-    if (gameQuestions.length > 0) {
+    if (gameQuestions.length > 0 && !pre026LimitedModeEnabled) {
       await markLearningFilesFetchedByGame(gameQuestions);
     }
     const availableQuestionCount = gameQuestions.length;
@@ -11348,6 +11372,7 @@ app.get('/api/student-progress/:studentId', requireAnalyticsAccess, verifyScoped
       activityLogs: evidence.activityLogs,
       quizSessions: evidence.quizSessions,
       completedMilestones: evidence.completedMilestones,
+      ...(pre026LimitedModeEnabled ? { aiGenerationEnabled: false } : {}),
       actorId: req.authenticatedUser.id,
       pool,
     });

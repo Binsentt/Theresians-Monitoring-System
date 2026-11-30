@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import ParentChildProgress, { buildScoreTimeline, formatLatestActivityScore, ScoreTimelineTooltip } from './ParentChildProgress';
+import { RecoveryModeContext } from './RecoveryModeContext';
 
 const mockNavigate = jest.fn();
 
@@ -166,6 +167,43 @@ describe('ParentChildProgress child selection and game warnings', () => {
     expect(global.fetch.mock.calls.every(([, options]) => (
       options?.headers?.Authorization === 'Bearer parent-analytics-token'
     ))).toBe(true);
+  });
+
+  test('does not offer AI generation when limited recovery mode is active', async () => {
+    global.fetch = jest.fn((url) => {
+      if (String(url).startsWith('/api/student-progress/44?')) {
+        return jsonResponse({
+          progress: { student_id: 44, student_name: 'Synthetic Student' },
+          metrics: { totalQuestions: 0 },
+          aiInsight: { status: 'no_data', insight: null },
+        });
+      }
+      return successPayloadForUrl(url, {
+        children: [{
+          id: 44,
+          game_student_id: '001234',
+          student_name: 'Synthetic Student',
+          grade_level: 'Grade 3',
+          section: 'Jade',
+          total_quizzes: 0,
+        }],
+        unlinked_count: 0,
+      });
+    });
+
+    await act(async () => root.render(
+      <RecoveryModeContext.Provider value={{
+        loaded: true,
+        available: true,
+        mode: 'pre-026-limited',
+        capabilities: { aiGeneration: false },
+        isLimitedMode: true,
+      }}>
+        <ParentChildProgress />
+      </RecoveryModeContext.Provider>
+    ));
+
+    expect(container.querySelector('.student-insight-action')).toBeNull();
   });
 
   test('shows Not assigned for a linked child whose canonical Section is null', async () => {
