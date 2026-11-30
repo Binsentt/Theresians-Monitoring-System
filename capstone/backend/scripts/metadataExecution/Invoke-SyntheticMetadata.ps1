@@ -52,7 +52,7 @@ SELECT current_database() = :'database'
     SqlFiles=@((Join-Path $sqlRoot 'owner-v2.sql'),(Join-Path $sqlRoot 'supplement-v3.sql'))
     SqlHashes=@('B2E6EF03A72843961FF66A3D977485512054C850F04419DAEF9C6429149780C1','BF8E2F282103454C4D8191616A8424D8356D4F450ED4BBB0613ADFE3F58677CD')
   }
-  $result=Invoke-MetadataExecution @parameters
+  $result=MetadataExecution\Invoke-MetadataExecution @parameters
   if ($result.Stdout.Contains('CI_ONLY_PRIVATE_ROW_CANARY')) { throw 'SYNTHETIC_ROW_DISCLOSED' }
   $output=Join-Path $root 'metadata-output.txt'
   New-CreateNewFile $output -ProtectAcl
@@ -63,7 +63,7 @@ SELECT current_database() = :'database'
   function Expect([string]$Expected,[hashtable]$Changed) {
     $copy=$parameters.Clone()
     foreach($key in $Changed.Keys) { $copy[$key]=$Changed[$key] }
-    try { [void](Invoke-MetadataExecution @copy); throw 'EXPECTED_REJECTION' }
+    try { [void](MetadataExecution\Invoke-MetadataExecution @copy); throw 'EXPECTED_REJECTION' }
     catch { if ($_.Exception.Message -cne $Expected) { throw "Expected $Expected; got $($_.Exception.Message)" } }
     $script:count++
     Write-Output "PASS: $Expected"
@@ -102,5 +102,8 @@ SELECT current_database() = :'database'
   Write-Output "METADATA_PG18_INTEGRATION=STOP; FAILURE=$safe"
   Write-Output "ERROR_LINE=$($_.InvocationInfo.ScriptLineNumber)"
   Write-Output ('ERROR_ID='+[regex]::Replace([string]$_.FullyQualifiedErrorId,'[^A-Za-z0-9_]','_'))
+  if ($_.Exception -is [Management.Automation.CommandNotFoundException]) {
+    Write-Output ('ERROR_COMMAND='+[regex]::Replace([string]$_.Exception.CommandName,'[^A-Za-z0-9_]','_'))
+  }
   exit 1
 }

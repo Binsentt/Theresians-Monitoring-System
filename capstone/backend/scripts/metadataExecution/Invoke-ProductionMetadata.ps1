@@ -230,7 +230,7 @@ try {
 
   $stage = 'metadata-sql'
   Write-JournalEvent -Writer $journal -Event 'psql-launch-requested' -Data @{ sessions=1; readOnly=$true }
-  $psqlResult = Invoke-MetadataExecution -PsqlPath $psqlExe -WorkingDirectory $package -ServiceFile $serviceFile -PassFile $passFile -ServiceName 'tq_admin_identity' -Database 'railway' -Role 'postgres' -ServerAddress $ExpectedServerAddress -ServerPort 5432 -RuntimeRole $ExpectedRuntimeRole -SqlFiles @($ownerSql,$supplementSql) -SqlHashes @($ownerSqlSha,$supplementSha)
+  $psqlResult = MetadataExecution\Invoke-MetadataExecution -PsqlPath $psqlExe -WorkingDirectory $package -ServiceFile $serviceFile -PassFile $passFile -ServiceName 'tq_admin_identity' -Database 'railway' -Role 'postgres' -ServerAddress $ExpectedServerAddress -ServerPort 5432 -RuntimeRole $ExpectedRuntimeRole -SqlFiles @($ownerSql,$supplementSql) -SqlHashes @($ownerSqlSha,$supplementSha)
   $psqlExit=$psqlResult.ExitCode
   $psqlStarted=[bool]$psqlResult.Started
   Write-JournalEvent -Writer $journal -Event 'metadata-complete' -Data @{ exitCode=$psqlExit; outputComplete=$true }
