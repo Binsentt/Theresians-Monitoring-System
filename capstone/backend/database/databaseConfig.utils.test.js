@@ -51,3 +51,15 @@ test('connection-string TLS options are rejected to avoid node-postgres SSL prec
     DB_SSL_SERVERNAME: 'localhost',
   }), /TLS options must not be embedded in DATABASE_URL/i);
 });
+
+test('connection-string ssl toggles cannot override the verified TLS object', () => {
+  for (const sslOption of ['ssl=false', 'ssl=0', 'ssl=true', 'ssl=no-verify']) {
+    assert.throws(() => buildDatabaseConfig({
+      DATABASE_URL: `postgres://example.invalid/theresian?${sslOption}`,
+      DB_SSL: 'true',
+      DB_SSL_CA_PATH: 'C:\\synthetic\\ca.pem',
+      DB_SSL_CA_SHA256: '9A84D18ED0BB44450D38DA6F35A3C4E22AD68192A0C91A2C96DD16E5C17C04DF',
+      DB_SSL_SERVERNAME: 'localhost',
+    }), /TLS options must not be embedded in DATABASE_URL/i, sslOption);
+  }
+});

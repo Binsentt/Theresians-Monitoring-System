@@ -7,7 +7,7 @@ const path = require('node:path');
 const { X509Certificate } = require('node:crypto');
 
 const TLS_URL_OPTIONS = new Set([
-  'sslmode', 'sslrootcert', 'sslcert', 'sslkey', 'sslpassword', 'sslcrl', 'sslcrldir',
+  'ssl', 'sslmode', 'sslrootcert', 'sslcert', 'sslkey', 'sslpassword', 'sslcrl', 'sslcrldir',
   'ssl_min_protocol_version', 'ssl_max_protocol_version', 'sslnegotiation',
 ]);
 // Pinned to the independently verified Railway PostgreSQL root certificate and
