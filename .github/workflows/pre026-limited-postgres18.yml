@@ -8,9 +8,15 @@ on:
       - '.github/workflows/pre026-limited-postgres18.yml'
       - 'capstone/backend/database/pre026LimitedReadiness.js'
       - 'capstone/backend/database/pre026LimitedReadiness.test.js'
+      - 'capstone/backend/database/databaseConfig.utils.js'
+      - 'capstone/backend/database/databaseConfig.utils.test.js'
+      - 'capstone/backend/database/databaseTlsConfig.utils.js'
+      - 'capstone/backend/database/databaseTlsConfig.utils.test.js'
       - 'capstone/backend/pre026LimitedAccess.js'
       - 'capstone/backend/pre026LimitedAccess.test.js'
       - 'capstone/backend/pre026LimitedMode.postgres.integration.test.js'
+      - 'capstone/backend/releaseMigrations.js'
+      - 'capstone/backend/releaseMigrations.test.js'
       - 'capstone/backend/server.js'
       - 'capstone/backend/testSupport/applySyntheticTestSchema.js'
       - 'capstone/backend/testSupport/applySyntheticTestSchema.test.js'
@@ -102,6 +108,9 @@ jobs:
         run: >-
           node --test
           database/pre026LimitedReadiness.test.js
+          database/databaseConfig.utils.test.js
+          database/databaseTlsConfig.utils.test.js
+          releaseMigrations.test.js
           pre026LimitedAccess.test.js
           pre026LimitedMode.postgres.integration.test.js
           testSupport/applySyntheticTestSchema.test.js

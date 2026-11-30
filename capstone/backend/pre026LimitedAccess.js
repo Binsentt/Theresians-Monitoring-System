@@ -27,9 +27,6 @@ const ALLOWED_EXACT_ROUTES = new Set([
   'GET /api/sections/registry',
   'GET /api/curriculum/registry',
   'GET /api/teacher-class-assignments',
-  'GET /api/game/questions',
-
-  'POST /api/game/parent/validate',
 ]);
 
 const DYNAMIC_ALLOWED_ROUTES = Object.freeze([
@@ -39,8 +36,6 @@ const DYNAMIC_ALLOWED_ROUTES = Object.freeze([
   { method: 'GET', expression: /^\/api\/parent\/children\/\d+\/quizzes$/ },
   { method: 'GET', expression: /^\/api\/parent\/children\/\d+\/topics$/ },
   { method: 'GET', expression: /^\/api\/playtime\/today\/\d+$/ },
-  { method: 'GET', expression: /^\/api\/game\/profile\/check\/(?:\d{6}|\d{8})$/ },
-  { method: 'GET', expression: /^\/api\/game\/learning-cycle\/(?:\d{6}|\d{8})$/ },
 ]);
 
 function normalizeLimitedPath(value) {
@@ -62,7 +57,7 @@ function getRecoveryCapabilities(pre026LimitedModeEnabled) {
   return {
     loginAndSessions: true,
     authenticatedMonitoring: true,
-    gameProfileAndQuestionReads: true,
+    gameProfileAndQuestionReads: normalMode,
     gameResultAndActivityWrites: normalMode,
     playtimeTracking: normalMode,
     progressSaving: normalMode,

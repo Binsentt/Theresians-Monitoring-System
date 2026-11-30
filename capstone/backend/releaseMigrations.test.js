@@ -3,8 +3,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const { applyReleaseMigrations } = require('./releaseMigrations');
+const { applyReleaseMigrations, buildReleaseDatabaseConfig } = require('./releaseMigrations');
 const { RELEASE_MIGRATIONS } = require('./releaseMigrations');
+
+test('release migration connection config requires verified TLS in production', () => {
+  assert.throws(() => buildReleaseDatabaseConfig({
+    NODE_ENV: 'production', DATABASE_URL: 'postgres://synthetic.invalid/db', DB_SSL: 'false',
+  }), /TLS is required in production/i);
+  assert.throws(() => buildReleaseDatabaseConfig({
+    NODE_ENV: 'test', DATABASE_URL: 'postgres://synthetic.invalid/db', DB_SSL: 'true',
+  }), /verified database TLS configuration is incomplete/i);
+});
 
 test('release manifest includes migration 026 for game progress save commit idempotency', () => {
   assert.deepEqual(RELEASE_MIGRATIONS.at(-1), { version: 26, file: '026_game_progress_save_commit_idempotency.sql' });

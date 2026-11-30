@@ -42,10 +42,6 @@ test('authenticated monitoring and session endpoints are explicitly allowed', ()
     ['GET', '/api/sections/registry'],
     ['GET', '/api/curriculum/registry'],
     ['GET', '/api/teacher-class-assignments?teacherId=24'],
-    ['GET', '/api/game/questions'],
-    ['GET', '/api/game/profile/check/123456'],
-    ['GET', '/api/game/learning-cycle/123456'],
-    ['POST', '/api/game/parent/validate'],
   ];
   for (const [method, route] of allowed) {
     assert.equal(isPre026LimitedRouteAllowed(method, route), true, method + ' ' + route);
@@ -78,6 +74,10 @@ test('progress, writes and unreviewed endpoints are denied by default', () => {
     ['GET', '/api/parent/children/42/quizzes/extra'],
     ['GET', '/api/announcements'],
     ['GET', '/api/announcements?target_role=admin'],
+    ['GET', '/api/game/questions?grade=Grade%204&difficulty=Normal'],
+    ['GET', '/api/game/profile/check/123456?parent_id=123456'],
+    ['GET', '/api/game/learning-cycle/123456?parent_id=123456'],
+    ['POST', '/api/game/parent/validate'],
   ];
   for (const [method, route] of denied) {
     assert.equal(isPre026LimitedRouteAllowed(method, route), false, method + ' ' + route);
@@ -89,7 +89,7 @@ test('recovery capabilities describe limited and normal mode behavior accurately
   assert.deepEqual(limited, {
     loginAndSessions: true,
     authenticatedMonitoring: true,
-    gameProfileAndQuestionReads: true,
+    gameProfileAndQuestionReads: false,
     gameResultAndActivityWrites: false,
     playtimeTracking: false,
     progressSaving: false,
