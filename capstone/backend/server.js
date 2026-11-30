@@ -3996,6 +3996,9 @@ app.post('/api/login', async (req, res) => {
 
 app.post('/api/login/resend-otp', async (req, res) => {
   const { userId, email, challengeId } = req.body;
+  if (pre026LimitedModeEnabled && (typeof challengeId !== 'string' || !challengeId.trim())) {
+    return res.status(400).json({ error: 'A current OTP challenge is required.', code: 'OTP_CHALLENGE_REQUIRED' });
+  }
   try {
     let query;
     if (challengeId) {
@@ -4057,6 +4060,9 @@ app.post('/api/login/resend-otp', async (req, res) => {
 
 app.post('/api/login/verify-otp', async (req, res) => {
   const { userId, otp, email, deviceId, skipOtpFor30Days, challengeId } = req.body;
+  if (pre026LimitedModeEnabled && (typeof challengeId !== 'string' || !challengeId.trim())) {
+    return res.status(400).json({ error: 'A current OTP challenge is required.', code: 'OTP_CHALLENGE_REQUIRED' });
+  }
   const normalizedOtp = normalizeOtpCode(otp);
   if (!isOtpCodeFormatValid(normalizedOtp)) return res.status(400).json({ error: 'Verification code must be 6 digits.' });
 

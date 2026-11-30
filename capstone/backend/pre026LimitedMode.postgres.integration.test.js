@@ -585,6 +585,30 @@ if (!databaseUrl) {
     assert.equal(otpLoginPayload.emailSent, true, 'synthetic OTP delivery is handled by the in-process test adapter');
     assert.equal(typeof otpLoginPayload.challengeId, 'string');
     assert.match(latestSyntheticOtpCode || '', /^\d{6}$/);
+
+    const legacyVerifyResponse = await fetch(origin + '/api/login/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: studentAccount.rows[0].id, otp: latestSyntheticOtpCode }),
+    });
+    assert.equal(legacyVerifyResponse.status, 400, 'limited mode rejects OTP verification without a challenge binding');
+    assert.equal((await legacyVerifyResponse.json()).code, 'OTP_CHALLENGE_REQUIRED');
+
+    const legacyResendResponse = await fetch(origin + '/api/login/resend-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: studentAccount.rows[0].id }),
+    });
+    assert.equal(legacyResendResponse.status, 400, 'limited mode rejects OTP resend without a challenge binding');
+    assert.equal((await legacyResendResponse.json()).code, 'OTP_CHALLENGE_REQUIRED');
+    const challengeAfterLegacyCalls = await admin.query(
+      'SELECT otp_attempts, otp_challenge_id FROM public.accounts WHERE id = $1',
+      [studentAccount.rows[0].id],
+    );
+    assert.equal(challengeAfterLegacyCalls.rows[0].otp_attempts, 0, 'unbound legacy attempts do not change OTP lock state');
+    assert.equal(challengeAfterLegacyCalls.rows[0].otp_challenge_id, otpLoginPayload.challengeId,
+      'unbound legacy resend cannot replace the current challenge');
+
     const wrongOtp = latestSyntheticOtpCode === '999999' ? '000000' : '999999';
     for (let attempt = 1; attempt <= maximumOtpAttempts; attempt += 1) {
       const invalidOtpResponse = await fetch(origin + '/api/login/verify-otp', {
