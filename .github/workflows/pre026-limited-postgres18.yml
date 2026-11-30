@@ -1,6 +1,12 @@
 name: Pre-026 limited mode PostgreSQL 18 integration
 
 on:
+  push:
+    branches:
+      - codex/pr50-metadata-runtime-ci-20261130
+    paths:
+      - '.github/workflows/pre026-limited-postgres18.yml'
+      - 'capstone/backend/testSupport/pr50MetadataSql/**'
   pull_request:
     branches:
       - main
@@ -105,3 +111,153 @@ jobs:
           pre026LimitedAccess.test.js
           pre026LimitedMode.postgres.integration.test.js
           testSupport/applySyntheticTestSchema.test.js
+
+      - name: Run pinned owner metadata SQL and PR50 supplement on disposable PostgreSQL 18
+        shell: bash
+        timeout-minutes: 8
+        env:
+          PG_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$CI" = true
+          test "$GITHUB_REPOSITORY" = Binsentt/Theresians-Monitoring-System
+          [[ "$PG_CONTAINER_ID" =~ ^[a-f0-9]{12,64}$ ]]
+          [[ "$TQ_DISPOSABLE_DB_SENTINEL" =~ ^[a-f0-9]{48}$ ]]
+          test "$(docker inspect --format '{{.Config.Image}}' "$PG_CONTAINER_ID")" = postgres:18-bookworm
+
+          owner_sql=capstone/backend/testSupport/pr50MetadataSql/owner-v2.sql
+          supplement_sql=capstone/backend/testSupport/pr50MetadataSql/supplement-v2.sql
+          test "$(sha256sum "$owner_sql" | cut -d' ' -f1)" = b2e6ef03a72843961ff66a3d977485512054c850f04419daef9c6429149780c1
+          test "$(sha256sum "$supplement_sql" | cut -d' ' -f1)" = 37984ca396eec5c173ead91128a9bc5b010d88398c14bdc2a6dca2f7281fa354
+
+          fixture_dir="$RUNNER_TEMP/tq-pr50-metadata-ci"
+          test ! -e "$fixture_dir"
+          mkdir -m 0700 "$fixture_dir"
+          cleanup() {
+            docker exec -u 0 "$PG_CONTAINER_ID" rm -f \
+              /tmp/tq-ci-server.key /tmp/tq-ci-server.crt \
+              /tmp/tq-owner-v2.sql /tmp/tq-supplement-v2.sql >/dev/null 2>&1 || true
+            rm -f "$fixture_dir/server.key" "$fixture_dir/server.crt" \
+              "$fixture_dir/metadata.out" "$fixture_dir/readonly-negative.out"
+            rmdir "$fixture_dir" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          pg_admin() {
+            docker exec -e PGPASSWORD=disposable-only-ci-password "$PG_CONTAINER_ID" \
+              psql --host=127.0.0.1 --username=postgres --dbname=postgres \
+              --no-psqlrc -w -q -At -v ON_ERROR_STOP=1 "$@"
+          }
+          marker="$(pg_admin -c "SELECT shobj_description(oid, 'pg_database') FROM pg_catalog.pg_database WHERE datname = 'tq_pre026_limited_test_ci'")"
+          test "$marker" = "tq-disposable-ci:$TQ_DISPOSABLE_DB_SENTINEL"
+          version="$(pg_admin -c "SHOW server_version_num")"
+          [[ "$version" =~ ^18[0-9]{4}$ ]]
+
+          openssl req -new -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
+            -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+            -keyout "$fixture_dir/server.key" -out "$fixture_dir/server.crt" \
+            > /dev/null 2>&1
+          chmod 0600 "$fixture_dir/server.key"
+          docker cp "$fixture_dir/server.key" "$PG_CONTAINER_ID:/tmp/tq-ci-server.key"
+          docker cp "$fixture_dir/server.crt" "$PG_CONTAINER_ID:/tmp/tq-ci-server.crt"
+          docker exec -u 0 "$PG_CONTAINER_ID" chown postgres:postgres \
+            /tmp/tq-ci-server.key /tmp/tq-ci-server.crt
+          docker exec -u 0 "$PG_CONTAINER_ID" chmod 0600 /tmp/tq-ci-server.key
+          pg_admin -c "ALTER SYSTEM SET ssl_cert_file = '/tmp/tq-ci-server.crt'"
+          pg_admin -c "ALTER SYSTEM SET ssl_key_file = '/tmp/tq-ci-server.key'"
+          pg_admin -c "ALTER SYSTEM SET ssl = on"
+          test "$(pg_admin -c 'SELECT pg_reload_conf()')" = t
+          ssl_state=off
+          for attempt in $(seq 1 10); do
+            ssl_state="$(pg_admin -c 'SHOW ssl')"
+            test "$ssl_state" = on && break
+            sleep 1
+          done
+          test "$ssl_state" = on
+
+          ci_connection="host=localhost hostaddr=127.0.0.1 port=5432 dbname=tq_pre026_limited_test_ci user=postgres sslmode=verify-full sslrootcert=/tmp/tq-ci-server.crt connect_timeout=5"
+          tls="$(docker exec -e PGPASSWORD=disposable-only-ci-password "$PG_CONTAINER_ID" \
+            psql "$ci_connection" --no-psqlrc -w -q -At -v ON_ERROR_STOP=1 \
+            -c 'SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid = pg_backend_pid()')"
+          test "$tls" = t
+
+          docker exec -i -e PGPASSWORD=disposable-only-ci-password "$PG_CONTAINER_ID" \
+            psql "$ci_connection" --no-psqlrc -w -q -v ON_ERROR_STOP=1 -f - <<'SQL'
+          CREATE ROLE tq_ci_metadata_group NOLOGIN;
+          CREATE ROLE tq_ci_runtime NOLOGIN;
+          GRANT tq_ci_metadata_group TO tq_ci_runtime;
+          GRANT SELECT ON public.accounts TO tq_ci_metadata_group;
+          GRANT UPDATE (name) ON public.accounts TO tq_ci_runtime;
+          CREATE SEQUENCE public.tq_ci_metadata_seq;
+          GRANT USAGE, SELECT ON SEQUENCE public.tq_ci_metadata_seq TO tq_ci_runtime;
+          CREATE TABLE public.tq_ci_canary (id integer, private_value text);
+          INSERT INTO public.tq_ci_canary VALUES (1, 'CI_ONLY_PRIVATE_ROW_CANARY');
+          ALTER TABLE public.tq_ci_canary ENABLE ROW LEVEL SECURITY;
+          CREATE POLICY tq_ci_read_scope ON public.tq_ci_canary
+            FOR SELECT TO tq_ci_runtime USING (id > 0);
+          CREATE FUNCTION public.tq_ci_secdef() RETURNS boolean
+            LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog
+            AS $$ SELECT true $$;
+          GRANT EXECUTE ON FUNCTION public.tq_ci_secdef() TO tq_ci_runtime;
+          CREATE FUNCTION public.tq_ci_trigger() RETURNS trigger
+            LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+            AS $$ BEGIN RETURN NEW; END $$;
+          CREATE TRIGGER tq_ci_canary_before
+            BEFORE INSERT ON public.tq_ci_canary
+            FOR EACH ROW EXECUTE FUNCTION public.tq_ci_trigger();
+          SQL
+
+          docker cp "$owner_sql" "$PG_CONTAINER_ID:/tmp/tq-owner-v2.sql"
+          docker cp "$supplement_sql" "$PG_CONTAINER_ID:/tmp/tq-supplement-v2.sql"
+          test "$(docker exec "$PG_CONTAINER_ID" sha256sum /tmp/tq-owner-v2.sql | cut -d' ' -f1)" = b2e6ef03a72843961ff66a3d977485512054c850f04419daef9c6429149780c1
+          test "$(docker exec "$PG_CONTAINER_ID" sha256sum /tmp/tq-supplement-v2.sql | cut -d' ' -f1)" = 37984ca396eec5c173ead91128a9bc5b010d88398c14bdc2a6dca2f7281fa354
+
+          set +e
+          docker exec \
+            -e PGPASSWORD=disposable-only-ci-password \
+            -e "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=10000 -c lock_timeout=2000" \
+            "$PG_CONTAINER_ID" psql "$ci_connection" \
+            --no-psqlrc -w -P pager=off -v ON_ERROR_STOP=1 \
+            -v expected_database=tq_pre026_limited_test_ci \
+            -v expected_role=postgres \
+            -v expected_server_address=127.0.0.1 \
+            -v expected_server_port=5432 \
+            -v expected_runtime_role=tq_ci_runtime \
+            -f /tmp/tq-owner-v2.sql -f /tmp/tq-supplement-v2.sql \
+            > "$fixture_dir/metadata.out" 2>&1
+          metadata_status=$?
+          set -e
+          if test "$metadata_status" -ne 0; then
+            echo "PR50_METADATA_SQL=FAIL exit_code=$metadata_status"
+            grep -E '(^psql:|STOP:|PR50_SUPPLEMENT_IDENTITY)' "$fixture_dir/metadata.out" | head -n 12 || true
+            exit 1
+          fi
+          grep -Fq 'PASS: pre-026 metadata prerequisites verified' "$fixture_dir/metadata.out"
+          grep -Fq 'PR50_SUPPLEMENT_V2=CATALOG_COLLECTED_REVIEW_REQUIRED' "$fixture_dir/metadata.out"
+          for expected in tq_ci_metadata_group tq_ci_runtime tq_ci_metadata_seq \
+            tq_ci_read_scope tq_ci_secdef tq_ci_canary_before; do
+            grep -Fq "$expected" "$fixture_dir/metadata.out"
+          done
+          test "$(grep -c '^ROLLBACK$' "$fixture_dir/metadata.out")" -ge 2
+          if grep -Fq 'CI_ONLY_PRIVATE_ROW_CANARY' "$fixture_dir/metadata.out"; then
+            echo 'PR50_METADATA_SQL=FAIL synthetic row value appeared in catalog output'
+            exit 1
+          fi
+
+          set +e
+          docker exec \
+            -e PGPASSWORD=disposable-only-ci-password \
+            -e "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=10000 -c lock_timeout=2000" \
+            "$PG_CONTAINER_ID" psql "$ci_connection" --no-psqlrc -w -v ON_ERROR_STOP=1 \
+            -c "INSERT INTO public.tq_ci_canary VALUES (2, 'must-not-write')" \
+            > "$fixture_dir/readonly-negative.out" 2>&1
+          readonly_status=$?
+          set -e
+          test "$readonly_status" -ne 0
+          grep -Fq 'read-only transaction' "$fixture_dir/readonly-negative.out"
+          canary_ok="$(docker exec -e PGPASSWORD=disposable-only-ci-password "$PG_CONTAINER_ID" \
+            psql "$ci_connection" --no-psqlrc -w -q -At -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) = 1 AND bool_and(private_value = 'CI_ONLY_PRIVATE_ROW_CANARY') FROM public.tq_ci_canary")"
+          test "$canary_ok" = t
+          echo 'PR50_METADATA_SQL=PASS; TLS_VERIFY_FULL=PASS; CATALOG_SECTIONS=PASS; READ_ONLY=PASS; SYNTHETIC_ROWS_UNCHANGED=PASS'
