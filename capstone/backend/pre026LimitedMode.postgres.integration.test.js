@@ -29,7 +29,6 @@ const limitedRuntimeReadTables = Object.freeze([
   'game_results',
   'login_otp_device_skips',
   'playtime_sessions',
-  'questions',
   'schema_migrations',
   'student_ai_insights',
   'student_game_progress',
@@ -369,6 +368,14 @@ if (!databaseUrl) {
         + `TO ${syntheticRuntimeRole}`,
     );
     await admin.query(
+      `GRANT SELECT (id, topic_id, grade_level, difficulty, math_topic) `
+        + `ON TABLE public.learning_files TO ${syntheticRuntimeRole}`,
+    );
+    await admin.query(
+      `GRANT SELECT (id, learning_file_id, topic_id, math_topic) `
+        + `ON TABLE public.questions TO ${syntheticRuntimeRole}`,
+    );
+    await admin.query(
       `GRANT UPDATE (
          password, must_change_password, temporary_password_issued_at, temporary_password_expires_at,
          otp_code, otp_code_hash, otp_purpose, otp_attempts, otp_sent_at, otp_challenge_id,
@@ -396,7 +403,22 @@ if (!databaseUrl) {
               has_table_privilege(role.rolname, 'public.announcements', 'SELECT') AS can_read_announcements,
               has_table_privilege(role.rolname, 'public.folders', 'SELECT') AS can_read_folders,
               has_table_privilege(role.rolname, 'public.learning_files', 'SELECT') AS can_read_learning_files,
+              has_table_privilege(role.rolname, 'public.questions', 'SELECT') AS can_read_questions,
               has_table_privilege(role.rolname, 'public.admin_audit_logs', 'SELECT') AS can_read_admin_audit_logs,
+              has_column_privilege(role.rolname, 'public.learning_files', 'id', 'SELECT') AS can_read_learning_file_id,
+              has_column_privilege(role.rolname, 'public.learning_files', 'topic_id', 'SELECT') AS can_read_learning_file_topic,
+              has_column_privilege(role.rolname, 'public.learning_files', 'grade_level', 'SELECT') AS can_read_learning_file_grade,
+              has_column_privilege(role.rolname, 'public.learning_files', 'difficulty', 'SELECT') AS can_read_learning_file_difficulty,
+              has_column_privilege(role.rolname, 'public.learning_files', 'math_topic', 'SELECT') AS can_read_learning_file_math_topic,
+              has_column_privilege(role.rolname, 'public.learning_files', 'file_url', 'SELECT') AS can_read_learning_file_url,
+              has_column_privilege(role.rolname, 'public.learning_files', 'source_file_bytes', 'SELECT') AS can_read_learning_file_bytes,
+              has_column_privilege(role.rolname, 'public.questions', 'id', 'SELECT') AS can_read_question_id,
+              has_column_privilege(role.rolname, 'public.questions', 'learning_file_id', 'SELECT') AS can_read_question_learning_file_id,
+              has_column_privilege(role.rolname, 'public.questions', 'topic_id', 'SELECT') AS can_read_question_topic,
+              has_column_privilege(role.rolname, 'public.questions', 'math_topic', 'SELECT') AS can_read_question_math_topic,
+              has_column_privilege(role.rolname, 'public.questions', 'question', 'SELECT') AS can_read_question_text,
+              has_column_privilege(role.rolname, 'public.questions', 'correct_answer', 'SELECT') AS can_read_question_answer,
+              has_column_privilege(role.rolname, 'public.questions', 'options', 'SELECT') AS can_read_question_options,
               has_table_privilege(role.rolname, 'public.accounts', 'INSERT') AS can_insert_accounts,
               has_table_privilege(role.rolname, 'public.accounts', 'DELETE') AS can_delete_accounts,
               has_column_privilege(role.rolname, 'public.accounts', 'otp_attempts', 'UPDATE') AS can_update_otp_state,
@@ -424,7 +446,22 @@ if (!databaseUrl) {
       can_read_announcements: false,
       can_read_folders: false,
       can_read_learning_files: false,
+      can_read_questions: false,
       can_read_admin_audit_logs: false,
+      can_read_learning_file_id: true,
+      can_read_learning_file_topic: true,
+      can_read_learning_file_grade: true,
+      can_read_learning_file_difficulty: true,
+      can_read_learning_file_math_topic: true,
+      can_read_learning_file_url: false,
+      can_read_learning_file_bytes: false,
+      can_read_question_id: true,
+      can_read_question_learning_file_id: true,
+      can_read_question_topic: true,
+      can_read_question_math_topic: true,
+      can_read_question_text: false,
+      can_read_question_answer: false,
+      can_read_question_options: false,
       can_insert_accounts: false,
       can_delete_accounts: false,
       can_update_otp_state: true,
@@ -437,7 +474,7 @@ if (!databaseUrl) {
       can_delete_otp_device_skips: true,
       can_insert_accounts_by_sequence: false,
       can_insert_sessions_by_sequence: true,
-    }, 'synthetic runtime role must have only authentication/session write grants and no elevated role attributes');
+    }, 'synthetic runtime role must have scoped monitoring reads, auth/session writes, and no elevated role attributes');
     const runtimeMemberships = await admin.query(
       `SELECT COUNT(*)::integer AS count FROM pg_catalog.pg_auth_members
        WHERE roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1)
