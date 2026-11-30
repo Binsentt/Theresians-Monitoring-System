@@ -702,6 +702,17 @@ if (!databaseUrl) {
     assert.equal(blockedProfileBody.includes('Synthetic Recovery Student'), false);
     assert.equal(blockedProfileBody.includes('91234567'), false);
 
+    const authenticatedGameProfileResponse = await fetch(
+      origin + '/api/game/profile/check/91234567?parent_id=864209',
+      { headers: parentHeaders },
+    );
+    assert.equal(authenticatedGameProfileResponse.status, 503,
+      'Limited mode denies mobile profile lookup even with an authenticated Parent Website session');
+    const authenticatedBlockedProfileBody = await authenticatedGameProfileResponse.text();
+    assert.match(authenticatedBlockedProfileBody, /PRE026_RECOVERY_MAINTENANCE/);
+    assert.equal(authenticatedBlockedProfileBody.includes('Synthetic Recovery Student'), false);
+    assert.equal(authenticatedBlockedProfileBody.includes('91234567'), false);
+
     const gameParentValidation = await fetch(origin + '/api/game/parent/validate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -713,9 +724,32 @@ if (!databaseUrl) {
     assert.equal(blockedParentBody.includes('Synthetic Recovery Parent'), false);
     assert.equal(blockedParentBody.includes('864209'), false);
 
+    const authenticatedParentValidation = await fetch(origin + '/api/game/parent/validate', {
+      method: 'POST',
+      headers: { ...parentHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parent_id: '864209' }),
+    });
+    assert.equal(authenticatedParentValidation.status, 503,
+      'Limited mode denies mobile Parent ID validation even with an authenticated Parent Website session');
+    const authenticatedBlockedParentBody = await authenticatedParentValidation.text();
+    assert.match(authenticatedBlockedParentBody, /PRE026_RECOVERY_MAINTENANCE/);
+    assert.equal(authenticatedBlockedParentBody.includes('Synthetic Recovery Parent'), false);
+    assert.equal(authenticatedBlockedParentBody.includes('864209'), false);
+
     const learningCycleResponse = await fetch(origin + '/api/game/learning-cycle/91234567?parent_id=864209');
     assert.equal(learningCycleResponse.status, 503, 'Limited mode denies unauthenticated learning-cycle lookup');
     assert.match(await learningCycleResponse.text(), /PRE026_RECOVERY_MAINTENANCE/);
+
+    const authenticatedLearningCycleResponse = await fetch(
+      origin + '/api/game/learning-cycle/91234567?parent_id=864209',
+      { headers: parentHeaders },
+    );
+    assert.equal(authenticatedLearningCycleResponse.status, 503,
+      'Limited mode denies mobile learning-cycle lookup even with an authenticated Parent Website session');
+    const authenticatedBlockedLearningCycleBody = await authenticatedLearningCycleResponse.text();
+    assert.match(authenticatedBlockedLearningCycleBody, /PRE026_RECOVERY_MAINTENANCE/);
+    assert.equal(authenticatedBlockedLearningCycleBody.includes('Synthetic Recovery Student'), false);
+    assert.equal(authenticatedBlockedLearningCycleBody.includes('91234567'), false);
 
     const gameQuestionsResponse = await fetch(origin + '/api/game/questions?grade=Grade%204&difficulty=Normal');
     assert.equal(gameQuestionsResponse.status, 503, 'Limited mode denies unrelated Mobile Game content routes');
@@ -958,6 +992,6 @@ if (!databaseUrl) {
     assert.equal((await logoutResponse.json()).current_session_revoked, true, 'logout revokes the active synthetic session');
     const revokedAdminSession = await fetch(origin + '/api/session/validate', { headers: adminHeaders });
     assert.equal(revokedAdminSession.status, 401, 'revoked Admin session cannot be reused');
-    console.log('PASS: authenticated Admin and Parent monitoring plus Parent-linked mobile profile and learning-cycle reads work against synthetic pre-026 PostgreSQL.');
+    console.log('PASS: authenticated Admin and Parent Website monitoring works; mobile profile, Parent validation, learning-cycle, and game-content routes remain blocked in synthetic pre-026 limited mode.');
   });
 }
