@@ -68,6 +68,12 @@ SELECT current_database() = :'database'
     $script:count++
     Write-Output "PASS: $Expected"
   }
+  function Get-SyntheticFileSha256([string]$Path) {
+    $stream=[IO.File]::OpenRead($Path)
+    $algorithm=[Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-','') }
+    finally { $stream.Dispose(); $algorithm.Dispose() }
+  }
   Expect 'METADATA_SQL_HASH_MISMATCH' @{SqlHashes=@(('0'*64),$parameters.SqlHashes[1])}
   Expect 'METADATA_SQL_FAILED' @{Database='tq_wrong_database_test_ci'}
   Expect 'METADATA_SQL_FAILED' @{Role='tq_wrong_role'}
@@ -90,7 +96,7 @@ SELECT current_database() = :'database'
     [IO.File]::WriteAllText($first,$case[0],[Text.UTF8Encoding]::new($false))
     Expect $case[1] @{
       SqlFiles=@($first,$second)
-      SqlHashes=@((Get-FileHash $first -Algorithm SHA256).Hash,(Get-FileHash $second -Algorithm SHA256).Hash)
+      SqlHashes=@((Get-SyntheticFileSha256 $first),(Get-SyntheticFileSha256 $second))
       TimeoutMilliseconds=$case[2]
     }
   }
