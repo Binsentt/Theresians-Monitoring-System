@@ -92,6 +92,15 @@ test('verified database TLS accepts the pinned CA and rejects untrusted CA and h
       assert.equal(trusted.servername, 'localhost');
       await connectTls(port, trusted);
 
+      const inlineEnv = tlsEnvironment(path.join(root, 'root.pem'));
+      delete inlineEnv.DB_SSL_CA_PATH;
+      inlineEnv.DB_SSL_CA_PEM_BASE64 = fs.readFileSync(path.join(root, 'root.pem')).toString('base64');
+      const inline = buildSyntheticTls(inlineEnv);
+      assert.equal(inline.ca, fs.readFileSync(path.join(root, 'root.pem'), 'utf8'));
+      assert.equal(inline.rejectUnauthorized, true);
+      assert.equal(inline.servername, 'localhost');
+      await connectTls(port, inline);
+
       const untrusted = buildSyntheticTls(tlsEnvironment(path.join(root, 'other-root.pem')));
       await assert.rejects(connectTls(port, untrusted));
 
@@ -118,6 +127,11 @@ test('verified database TLS builds pinned options and rejects invalid CA files a
     assert.equal(config.servername, 'localhost');
     assert.equal(config.minVersion, 'TLSv1.2');
     assert.equal(config.ca, fs.readFileSync(path.join(root, 'root.pem'), 'utf8'));
+    const encodedCa = fs.readFileSync(path.join(root, 'root.pem')).toString('base64');
+    const inlineConfig = buildSyntheticTls({ ...valid, DB_SSL_CA_PATH: '', DB_SSL_CA_PEM_BASE64: encodedCa });
+    assert.equal(inlineConfig.ca, config.ca);
+    assert.throws(() => buildSyntheticTls({ ...valid, DB_SSL_CA_PEM_BASE64: encodedCa }), /exactly one CA source/i);
+    assert.throws(() => buildSyntheticTls({ ...valid, DB_SSL_CA_PATH: '', DB_SSL_CA_PEM_BASE64: '%%%=' }), /invalid CA base64/i);
     assert.throws(() => buildDatabaseConfig(valid), /verified database TLS configuration is incomplete or invalid/i,
       'the production config must reject the synthetic CA pin');
     assert.throws(() => buildSyntheticTls({ ...valid, DB_SSL_CA_SHA256: '0'.repeat(64) }), /CA fingerprint mismatch/i);

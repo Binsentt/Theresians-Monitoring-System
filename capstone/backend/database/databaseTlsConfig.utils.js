@@ -43,30 +43,47 @@ function buildDatabaseTlsOptions(env = process.env, connectionString = '', trust
   if (flag !== 'true') return false;
 
   const caPath = String(env.DB_SSL_CA_PATH || '').trim();
+  const caPemBase64 = typeof env.DB_SSL_CA_PEM_BASE64 === 'string' ? env.DB_SSL_CA_PEM_BASE64 : '';
+  const hasCaPath = caPath.length > 0;
+  const hasEncodedCa = caPemBase64.length > 0;
   const configuredFingerprint = String(env.DB_SSL_CA_SHA256 || '').replace(/:/g, '').toUpperCase();
   const servername = String(env.DB_SSL_SERVERNAME || '').trim();
   const expectedFingerprint = String(trustedIdentity.caSha256 || '').replace(/:/g, '').toUpperCase();
-  if (!path.isAbsolute(caPath) || !/^[0-9A-F]{64}$/.test(expectedFingerprint) ||
+  if (hasCaPath === hasEncodedCa) {
+    throw new Error('exactly one CA source must be configured');
+  }
+  if ((hasCaPath && !path.isAbsolute(caPath)) || !/^[0-9A-F]{64}$/.test(expectedFingerprint) ||
       configuredFingerprint !== expectedFingerprint || servername !== trustedIdentity.servername ||
       !servername || servername.length > 253 || servername.includes('*') ||
       (!net.isIP(servername) && !/^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$/.test(servername))) {
     throw new Error('verified database TLS configuration is incomplete or invalid');
   }
 
-  let stat;
-  let lstat;
   let pemBytes;
-  try {
-    lstat = fs.lstatSync(caPath);
-    stat = fs.statSync(caPath);
-    if (!lstat.isFile() || lstat.isSymbolicLink() || !stat.isFile() || stat.size < 1 || stat.size > 1024 * 1024) {
-      throw new Error('not a bounded regular file');
+  if (hasEncodedCa) {
+    if (caPemBase64.length > 1400000 ||
+        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(caPemBase64)) {
+      throw new Error('invalid CA base64');
     }
-    pemBytes = fs.readFileSync(caPath);
-  } catch {
-    throw new Error('trusted database CA file is unavailable or unsafe');
+    pemBytes = Buffer.from(caPemBase64, 'base64');
+    if (pemBytes.length < 1 || pemBytes.length > 1024 * 1024 ||
+        pemBytes.toString('base64') !== caPemBase64) {
+      throw new Error('invalid CA base64');
+    }
+  } else {
+    let stat;
+    let lstat;
+    try {
+      lstat = fs.lstatSync(caPath);
+      stat = fs.statSync(caPath);
+      if (!lstat.isFile() || lstat.isSymbolicLink() || !stat.isFile() || stat.size < 1 || stat.size > 1024 * 1024) {
+        throw new Error('not a bounded regular file');
+      }
+      pemBytes = fs.readFileSync(caPath);
+    } catch {
+      throw new Error('trusted database CA file is unavailable or unsafe');
+    }
   }
-
   const pem = pemBytes.toString('utf8');
   if (!Buffer.from(pem, 'utf8').equals(pemBytes) || pem.startsWith('\uFEFF')) {
     throw new Error('trusted database CA file is not strict UTF-8 PEM');
