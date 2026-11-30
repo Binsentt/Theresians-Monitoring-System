@@ -127,9 +127,9 @@ jobs:
           test "$(docker inspect --format '{{.Config.Image}}' "$PG_CONTAINER_ID")" = postgres:18-bookworm
 
           owner_sql=capstone/backend/testSupport/pr50MetadataSql/owner-v2.sql
-          supplement_sql=capstone/backend/testSupport/pr50MetadataSql/supplement-v2.sql
+          supplement_sql=capstone/backend/testSupport/pr50MetadataSql/supplement-v3.sql
           test "$(sha256sum "$owner_sql" | cut -d' ' -f1)" = b2e6ef03a72843961ff66a3d977485512054c850f04419daef9c6429149780c1
-          test "$(sha256sum "$supplement_sql" | cut -d' ' -f1)" = 37984ca396eec5c173ead91128a9bc5b010d88398c14bdc2a6dca2f7281fa354
+          test "$(sha256sum "$supplement_sql" | cut -d' ' -f1)" = bf8e2f282103454c4d8191616a8424d8356d4f450ed4bbb0613adfe3f58677cd
 
           fixture_dir="$RUNNER_TEMP/tq-pr50-metadata-ci"
           test ! -e "$fixture_dir"
@@ -137,7 +137,7 @@ jobs:
           cleanup() {
             docker exec -u 0 "$PG_CONTAINER_ID" rm -f \
               /tmp/tq-ci-server.key /tmp/tq-ci-server.crt \
-              /tmp/tq-owner-v2.sql /tmp/tq-supplement-v2.sql >/dev/null 2>&1 || true
+              /tmp/tq-owner-v2.sql /tmp/tq-supplement-v3.sql >/dev/null 2>&1 || true
             rm -f "$fixture_dir/server.key" "$fixture_dir/server.crt" \
               "$fixture_dir/metadata.out" "$fixture_dir/readonly-negative.out"
             rmdir "$fixture_dir" 2>/dev/null || true
@@ -209,9 +209,9 @@ jobs:
           SQL
 
           docker cp "$owner_sql" "$PG_CONTAINER_ID:/tmp/tq-owner-v2.sql"
-          docker cp "$supplement_sql" "$PG_CONTAINER_ID:/tmp/tq-supplement-v2.sql"
+          docker cp "$supplement_sql" "$PG_CONTAINER_ID:/tmp/tq-supplement-v3.sql"
           test "$(docker exec "$PG_CONTAINER_ID" sha256sum /tmp/tq-owner-v2.sql | cut -d' ' -f1)" = b2e6ef03a72843961ff66a3d977485512054c850f04419daef9c6429149780c1
-          test "$(docker exec "$PG_CONTAINER_ID" sha256sum /tmp/tq-supplement-v2.sql | cut -d' ' -f1)" = 37984ca396eec5c173ead91128a9bc5b010d88398c14bdc2a6dca2f7281fa354
+          test "$(docker exec "$PG_CONTAINER_ID" sha256sum /tmp/tq-supplement-v3.sql | cut -d' ' -f1)" = bf8e2f282103454c4d8191616a8424d8356d4f450ed4bbb0613adfe3f58677cd
 
           set +e
           docker exec \
@@ -224,7 +224,7 @@ jobs:
             -v expected_server_address=127.0.0.1 \
             -v expected_server_port=5432 \
             -v expected_runtime_role=tq_ci_runtime \
-            -f /tmp/tq-owner-v2.sql -f /tmp/tq-supplement-v2.sql \
+            -f /tmp/tq-owner-v2.sql -f /tmp/tq-supplement-v3.sql \
             > "$fixture_dir/metadata.out" 2>&1
           metadata_status=$?
           set -e
@@ -234,7 +234,7 @@ jobs:
             exit 1
           fi
           grep -Fq 'PASS: pre-026 metadata prerequisites verified' "$fixture_dir/metadata.out"
-          grep -Fq 'PR50_SUPPLEMENT_V2=CATALOG_COLLECTED_REVIEW_REQUIRED' "$fixture_dir/metadata.out"
+          grep -Fq 'PR50_SUPPLEMENT_V3=CATALOG_COLLECTED_REVIEW_REQUIRED' "$fixture_dir/metadata.out"
           for expected in tq_ci_metadata_group tq_ci_runtime tq_ci_metadata_seq \
             tq_ci_read_scope tq_ci_secdef tq_ci_canary_before; do
             grep -Fq "$expected" "$fixture_dir/metadata.out"
