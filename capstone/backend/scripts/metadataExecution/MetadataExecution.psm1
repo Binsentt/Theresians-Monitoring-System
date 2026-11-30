@@ -1,0 +1,69 @@
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'BoundedChild.ps1')
+
+function Assert-MetadataResult($Result) {
+  if ($Result.TimedOut) { throw 'METADATA_TIMEOUT' }
+  if (-not $Result.Started -or -not $Result.Terminated) { throw 'METADATA_PROCESS_FAILED' }
+  if (-not $Result.OutputComplete) { throw 'METADATA_OUTPUT_INCOMPLETE' }
+  if ($Result.ExitCode -ne 0) { throw 'METADATA_SQL_FAILED' }
+  # Never publish diagnostic streams, control sequences, credential URLs or verifiers.
+  # Catalog evidence is retained only in a verified protected directory by the caller.
+  if ($Result.Stderr.Trim().Length -ne 0 -or
+      $Result.Stdout -match '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|postgres(?:ql)?://|SCRAM-SHA-256\$|-----BEGIN .*PRIVATE KEY|(?i:password)\s*=') {
+    throw 'METADATA_UNSAFE_OUTPUT'
+  }
+  if (@([regex]::Matches($Result.Stdout, '(?m)^ROLLBACK\r?$')).Count -ne 2 -or
+      @([regex]::Matches($Result.Stdout, '(?m)^PASS: pre-026 metadata prerequisites verified; no migration or application data query was executed\.\r?$')).Count -ne 1 -or
+      @([regex]::Matches($Result.Stdout, '(?m)^PR50_SUPPLEMENT_V3=CATALOG_COLLECTED_REVIEW_REQUIRED\r?$')).Count -ne 1) {
+    throw 'METADATA_COMPLETION_MISSING'
+  }
+}
+function Assert-SyntheticMetadataTarget([string]$Database,[string]$Address,[int]$Port,[string]$Sentinel) {
+  if ($env:CI -cne 'true' -or $env:GITHUB_ACTIONS -cne 'true' -or
+      $Database -cne 'tq_pre026_limited_test_ci' -or $Address -cne '127.0.0.1' -or
+      $Port -lt 1024 -or $Port -gt 65535 -or $Port -eq 55432 -or
+      $Sentinel -cnotmatch '^[a-f0-9]{48}$') { throw 'SYNTHETIC_TARGET_REJECTED' }
+}
+function Invoke-MetadataExecution {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory=$true)][string]$PsqlPath,
+    [Parameter(Mandatory=$true)][string]$WorkingDirectory,
+    [Parameter(Mandatory=$true)][string]$ServiceFile,
+    [Parameter(Mandatory=$true)][string]$PassFile,
+    [Parameter(Mandatory=$true)][string]$ServiceName,
+    [Parameter(Mandatory=$true)][string]$Database,
+    [Parameter(Mandatory=$true)][string]$Role,
+    [Parameter(Mandatory=$true)][string]$ServerAddress,
+    [Parameter(Mandatory=$true)][int]$ServerPort,
+    [Parameter(Mandatory=$true)][string]$RuntimeRole,
+    [Parameter(Mandatory=$true)][string[]]$SqlFiles,
+    [Parameter(Mandatory=$true)][string[]]$SqlHashes,
+    [ValidateRange(100,120000)][int]$TimeoutMilliseconds=120000
+  )
+  if ($SqlFiles.Count -ne 2 -or $SqlHashes.Count -ne 2) { throw 'METADATA_SQL_HASH_MISMATCH' }
+  foreach ($value in @($ServiceName,$Database,$Role,$RuntimeRole)) {
+    if ($value -cnotmatch '^[a-z][a-z0-9_]{0,62}$') { throw 'METADATA_INPUT_INVALID' }
+  }
+  $ip=$null
+  if (-not [Net.IPAddress]::TryParse($ServerAddress,[ref]$ip) -or $ServerPort -lt 1 -or $ServerPort -gt 65535) { throw 'METADATA_INPUT_INVALID' }
+  for($i=0;$i -lt 2;$i++) {
+    if ($SqlHashes[$i] -notmatch '^[A-Fa-f0-9]{64}$' -or
+        -not (Test-Path -LiteralPath $SqlFiles[$i] -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $SqlFiles[$i] -Algorithm SHA256).Hash -ine $SqlHashes[$i]) {
+      throw 'METADATA_SQL_HASH_MISMATCH'
+    }
+  }
+  $arguments=@('--no-psqlrc','--no-password','--set=ON_ERROR_STOP=1','--pset=pager=off',
+    "--dbname=service=$ServiceName","--set=expected_database=$Database","--set=expected_role=$Role",
+    "--set=expected_server_address=$ServerAddress","--set=expected_server_port=$ServerPort",
+    "--set=expected_runtime_role=$RuntimeRole","--file=$($SqlFiles[0])","--file=$($SqlFiles[1])")
+  $child=Start-BoundedChild -FilePath $PsqlPath -Arguments $arguments -WorkingDirectory $WorkingDirectory -MaxOutputChars 1048576 -EnvironmentOverrides @{
+    PGSERVICEFILE=$ServiceFile; PGPASSFILE=$PassFile; PGCONNECT_TIMEOUT='10'; PGCLIENTENCODING='UTF8'
+    PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=10000 -c lock_timeout=2000'
+  }
+  $result=Wait-BoundedChild -Child $child -TimeoutMilliseconds $TimeoutMilliseconds
+  Assert-MetadataResult $result
+  return $result
+}
+Export-ModuleMember -Function Invoke-MetadataExecution,Assert-MetadataResult,Assert-SyntheticMetadataTarget

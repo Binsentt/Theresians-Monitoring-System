@@ -1,0 +1,276 @@
+[CmdletBinding()]
+param(
+  [switch]$RunAuthorizedMetadata,
+  [string]$Confirmation,
+  [string]$ExpectedServerAddress,
+  [string]$ExpectedRuntimeRole,
+  [string]$TargetEvidencePath,
+  [string]$TargetEvidenceSha256,
+  [string]$RuntimeRoleEvidencePath,
+  [string]$RuntimeRoleEvidenceSha256,
+  [string]$ReviewRecordPath,
+  [string]$ReviewRecordSha256,
+  [string]$AuthorizationRecordPath,
+  [string]$AuthorizationRecordSha256
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$script:runnerPath = $PSCommandPath
+
+$package = 'C:\Users\vince\Documents\Theresians-Production-Backups\postgres-preflight\pr50-combined-metadata-runner-v2'
+$repo = "C:\Users\vince\Documents\Capstone-Project\Theresian's Quest- Web\.worktrees\emergency-pre026-current-main-20261129"
+$ca = 'C:\Users\vince\Documents\Theresians-Production-Backups\postgres-ca-trust\root.crt'
+$serviceFile = 'C:\Users\vince\Documents\Theresians-Production-Backups\postgres-preflight\pg_admin_service.conf'
+$passFile = 'C:\Users\vince\Documents\Theresians-Production-Backups\postgres-preflight\pg_admin_passfile.conf'
+$sourceSha = '72698104cc586995a49296db218ee4fd2d5390eb'
+$coreSha = 'D03F57426DB128899C0EF64389A1A4B497E5931FE37195713D8CC133F6242CAA'
+$ownerSqlSha = 'B2E6EF03A72843961FF66A3D977485512054C850F04419DAEF9C6429149780C1'
+$supplementSha = 'BF8E2F282103454C4D8191616A8424D8356D4F450ED4BBB0613ADFE3F58677CD'
+$moduleSha = 'BCC733DF006A93352D4066CEA17829C82E297B7C723482474BDD0AC6522C8145'
+$relaySha = '9F670556BFA89F12706C47CC84A01F9B7600B3C27CA0EBCFFF893D53CC26347E'
+$boundedSha = '6787FCD42ABAFA433967B028647CA45105933F1B4179CD31BA72A28A6C793442'
+$ownerSql = Join-Path $package 'owner-v2.sql'
+$supplementSql = Join-Path $package 'supplement-v3.sql'
+$modulePath = Join-Path $package 'validation.psm1'
+$relayPath = Join-Path $package 'relay.cjs'
+$relayLauncherPath = Join-Path $package 'Pr50RelayOnce-v1.cjs'
+$boundedPath = Join-Path $package 'BoundedChild.ps1'
+$psqlExe = 'C:\Program Files\PostgreSQL\18\bin\psql.exe'
+$nodeExe = 'C:\Program Files\nodejs\node.exe'
+$corePath = Join-Path $package 'MetadataExecution.psm1'
+$stage = 'package'
+$failureCode = 'METADATA_GATE_REJECTED'
+$psqlStarted = $false
+$psqlExit = $null
+$relayReady = $false
+$relayCleanup = $false
+$relaySessionCompleted = $false
+$journal = $null
+$relayChild = $null
+$attemptId = [Guid]::NewGuid().ToString('N')
+$attemptPath = Join-Path $package ("attempt-$attemptId")
+$result = 'STOP'
+
+function Assert-Hash {
+  param([string]$Path, [string]$Expected, [string]$Label)
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf) -or
+      (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -cne $Expected.ToUpperInvariant()) {
+    throw "STOP: $Label hash or file mismatch."
+  }
+}
+
+function Assert-PinnedEvidence {
+  param([string]$Path, [string]$Sha, [string]$Label, [string]$CurrentUserSid)
+  if ($Sha -notmatch '^[0-9A-Fa-f]{64}$') { throw "STOP: $Label independent hash missing." }
+  [void](Assert-TqProtectedLocalFile -PathValue $Path -Label $Label -RepositoryRoot $repo -CurrentUserSid $CurrentUserSid)
+  Assert-Hash -Path $Path -Expected $Sha -Label $Label
+  return [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true)) | ConvertFrom-Json -ErrorAction Stop
+}
+
+function Assert-ExactEvidence {
+  param($Target, $Runtime, $Review, $Authorization)
+  $ip = $null
+  if (-not [Net.IPAddress]::TryParse($ExpectedServerAddress, [ref]$ip) -or
+      $ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
+      $ExpectedServerAddress -cne $ip.ToString() -or
+      $ExpectedRuntimeRole -notmatch '^[a-z][a-z0-9_]{0,62}$') { throw 'STOP: independent identity inputs are invalid.' }
+  if ($Target.projectId -cne 'dd2c27df-22e4-4ee0-82dc-a1c510b07d0c' -or
+      $Target.environmentId -cne 'f451f63b-55ed-46f5-abe3-53a439ac1fec' -or
+      $Target.serviceId -cne '14626d99-748f-455c-ab2c-e5a66c00329a' -or
+      $Target.deploymentId -cne '49d9afe7-65a3-4b82-bfa3-2cf36a2fcb6d' -or
+      $Target.proxyHost -cne 'ballast.proxy.rlwy.net' -or [int]$Target.proxyPort -ne 33969 -or
+      $Target.serverAddress -cne $ExpectedServerAddress -or [int]$Target.serverPort -ne 5432 -or
+      $Target.sourceKind -cne 'railway-authoritative-independent') { throw 'STOP: production target binding is not independently established.' }
+  if ([string]$Target.verifiedUtc -notmatch 'Z$' -or
+      [DateTime]::Parse([string]$Target.verifiedUtc).ToUniversalTime() -gt [DateTime]::UtcNow -or
+      [DateTime]::Parse([string]$Target.verifiedUtc).ToUniversalTime() -lt [DateTime]::UtcNow.AddMinutes(-30)) {
+    throw 'STOP: independent production target evidence is stale or invalid.'
+  }
+  if ($Runtime.websiteServiceId -cne 'efe9f84c-7d05-4698-be00-452c22b47ec7' -or
+      $Runtime.runtimeRole -cne $ExpectedRuntimeRole -or
+      $Runtime.sourceKind -cne 'railway-dashboard-resolved-variable') { throw 'STOP: runtime role binding is not established.' }
+  if ($Review.status -cne 'approved' -or $Review.scope -cne 'PR50_METADATA_ONLY' -or
+      $Review.candidateSha -cne $sourceSha -or $Review.ownerSqlSha256 -cne $ownerSqlSha -or
+      $Review.supplementSqlSha256 -cne $supplementSha -or
+      $Review.runnerSha256 -cne (Get-FileHash -LiteralPath $script:runnerPath -Algorithm SHA256).Hash -or
+      $Review.validatorSha256 -cne $moduleSha -or $Review.relaySha256 -cne $relaySha -or
+      $Review.boundedHelperSha256 -cne $boundedSha -or
+      $Review.coreSha256 -cne $coreSha -or
+      $Review.relayLauncherSha256 -cne '9C1A4B7A5F82AE28C3E475BDA46998941390D62E903DD250CCC6151D446D544C' -or
+      $Review.targetEvidenceSha256 -cne $TargetEvidenceSha256.ToUpperInvariant() -or
+      $Review.runtimeRoleEvidenceSha256 -cne $RuntimeRoleEvidenceSha256.ToUpperInvariant() -or
+      [string]::IsNullOrWhiteSpace([string]$Review.independentReviewer)) { throw 'STOP: independent review record is missing or does not bind this package.' }
+  if ($Authorization.status -cne 'approved' -or $Authorization.scope -cne 'ONE_PR50_METADATA_SESSION' -or
+      $Authorization.reviewRecordSha256 -cne $ReviewRecordSha256.ToUpperInvariant() -or
+      [string]::IsNullOrWhiteSpace([string]$Authorization.owner) -or
+      $Authorization.attemptId -notmatch '^[A-Za-z0-9_-]{8,64}$' -or
+      [string]$Authorization.expiresUtc -notmatch 'Z$' -or
+      [DateTime]::Parse([string]$Authorization.expiresUtc).ToUniversalTime() -le [DateTime]::UtcNow) {
+    throw 'STOP: one-session owner authorization record is missing, expired, or mismatched.'
+  }
+}
+
+function Protect-LocalDirectoryAcl {
+  param([string]$PathValue)
+  $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  $acl = Get-Acl -LiteralPath $PathValue -ErrorAction Stop
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($rule in @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))) {
+    [void]$acl.RemoveAccessRuleSpecific($rule)
+  }
+  $acl.SetOwner($userSid)
+  foreach ($sid in @($userSid, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+      [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))) {
+    $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid,
+      [Security.AccessControl.FileSystemRights]::FullControl,
+      [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit,
+      [Security.AccessControl.PropagationFlags]::None,
+      [Security.AccessControl.AccessControlType]::Allow)
+    [void]$acl.AddAccessRule($rule)
+  }
+  Set-Acl -LiteralPath $PathValue -AclObject $acl -ErrorAction Stop
+}
+
+try {
+  if (-not $RunAuthorizedMetadata -or $Confirmation -cne 'RUN-ONE-REVIEWED-PR50-METADATA-SESSION') {
+    throw 'STOP: explicit session confirmation is required.'
+  }
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  if (-not $AuthorizationRecordPath -or -not $ReviewRecordPath -or -not $TargetEvidencePath -or -not $RuntimeRoleEvidencePath) { throw 'METADATA_AUTHORIZATION_MISSING' }
+  Assert-Hash -Path $modulePath -Expected $moduleSha -Label 'connection validator'
+  Assert-Hash -Path $boundedPath -Expected $boundedSha -Label 'bounded process helper'
+  Import-Module -Name $modulePath -Force -ErrorAction Stop
+  . $boundedPath
+  Assert-Hash -Path $corePath -Expected $coreSha -Label 'shared execution core'
+  Import-Module $corePath -Force -ErrorAction Stop
+  Assert-PreflightDirectory -PathValue $package -CurrentUserSid $sid
+  foreach ($binding in @(
+    @($ownerSql, $ownerSqlSha, 'owner V2 SQL'),
+    @($supplementSql, $supplementSha, 'supplement V3 SQL'),
+    @($modulePath, $moduleSha, 'connection validator'),
+    @($relayPath, $relaySha, 'loopback relay'),
+    @($boundedPath, $boundedSha, 'bounded process helper'),
+    @($corePath, $coreSha, 'shared execution core')
+  )) {
+    [void](Assert-TqProtectedLocalFile -PathValue $binding[0] -Label $binding[2] -RepositoryRoot $repo -CurrentUserSid $sid)
+    Assert-Hash -Path $binding[0] -Expected $binding[1] -Label $binding[2]
+  }
+  [void](Assert-TqProtectedLocalFile -PathValue $relayLauncherPath -Label 'single-session launcher' -RepositoryRoot $repo -CurrentUserSid $sid)
+  Assert-Hash -Path $relayLauncherPath -Expected '9C1A4B7A5F82AE28C3E475BDA46998941390D62E903DD250CCC6151D446D544C' -Label 'single-session launcher'
+  Assert-TqNoAmbientPgOverrides
+  $head = (& git -C $repo rev-parse HEAD 2>$null | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or $head -cne $sourceSha) { throw 'STOP: PR50 candidate source pin mismatch.' }
+  & git -C $repo diff --quiet HEAD --
+  if ($LASTEXITCODE -ne 0) { throw 'STOP: PR50 tracked working tree is dirty.' }
+  & git -C $repo diff --cached --quiet
+  if ($LASTEXITCODE -ne 0) { throw 'STOP: PR50 index is dirty.' }
+  [void](Assert-TqProtectedLocalFile -PathValue $serviceFile -Label 'administrator service file' -RepositoryRoot $repo -CurrentUserSid $sid)
+  [void](Assert-TqProtectedLocalFile -PathValue $passFile -Label 'administrator passfile' -RepositoryRoot $repo -CurrentUserSid $sid)
+  [void](Assert-TqProtectedLocalFile -PathValue $ca -Label 'production root CA' -RepositoryRoot $repo -CurrentUserSid $sid)
+  $service = ConvertFrom-TqPgServiceFileText -Text ([IO.File]::ReadAllText($serviceFile, [Text.UTF8Encoding]::new($false, $true)))
+  Assert-TqPgServiceSettings -Service $service -ExpectedServiceName 'tq_admin_identity' -ExpectedDatabase 'railway' -ExpectedRole 'postgres' -ExpectedTunnelPort 55432 -ExpectedCaPath $ca
+  [void](Assert-TqPgPassfileContentMatchesService -Text ([IO.File]::ReadAllText($passFile, [Text.UTF8Encoding]::new($false, $true))) -Service $service)
+  Assert-TqPinnedPostgresRootCertificate -Metadata (Get-TqRootCertificateMetadata -CertificatePath $ca)
+  if (-not (Test-Path -LiteralPath $psqlExe -PathType Leaf) -or -not (Test-Path -LiteralPath $nodeExe -PathType Leaf)) { throw 'STOP: pinned native client missing.' }
+  foreach ($exe in @($psqlExe, $nodeExe)) {
+    if (((Get-Item -LiteralPath $exe -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+      throw 'STOP: native client path is a reparse point.'
+    }
+  }
+  $psqlVersion = (& $psqlExe --version 2>$null | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or $psqlVersion -notmatch '^psql \(PostgreSQL\) 18\.') { throw 'STOP: PostgreSQL 18 psql client is required.' }
+  $nodeVersion = (& $nodeExe --version 2>$null | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v\d+\.') { throw 'STOP: Node runtime check failed.' }
+  if (-not $RunAuthorizedMetadata) {
+    Write-Output 'PR50_RUNNER_PACKAGE=PASS'
+    Write-Output 'PRODUCTION_CONNECTION=NOT_ATTEMPTED'
+    exit 0
+  }
+
+  $stage = 'execution-gates'
+  $volume = Get-BitLockerVolume -MountPoint 'C:' -ErrorAction Stop
+  if ($volume.VolumeStatus -ne 'FullyEncrypted' -or $volume.ProtectionStatus -ne 'On' -or $volume.EncryptionPercentage -ne 100) {
+    throw 'STOP: protected volume is not fully encrypted.'
+  }
+  $target = Assert-PinnedEvidence -Path $TargetEvidencePath -Sha $TargetEvidenceSha256 -Label 'target evidence' -CurrentUserSid $sid
+  $runtime = Assert-PinnedEvidence -Path $RuntimeRoleEvidencePath -Sha $RuntimeRoleEvidenceSha256 -Label 'runtime role evidence' -CurrentUserSid $sid
+  $review = Assert-PinnedEvidence -Path $ReviewRecordPath -Sha $ReviewRecordSha256 -Label 'independent review record' -CurrentUserSid $sid
+  $authorization = Assert-PinnedEvidence -Path $AuthorizationRecordPath -Sha $AuthorizationRecordSha256 -Label 'owner authorization record' -CurrentUserSid $sid
+  Assert-ExactEvidence -Target $target -Runtime $runtime -Review $review -Authorization $authorization
+  if (-not (Test-LoopbackPortAvailable -Port 55432)) { throw 'STOP: exclusive loopback port unavailable.' }
+  $attemptMarker = Join-Path $package ("$($authorization.attemptId).consumed")
+  if (Test-Path -LiteralPath $attemptMarker) { throw 'STOP: authorization attempt is already consumed.' }
+  New-Item -ItemType Directory -Path $attemptPath -ErrorAction Stop | Out-Null
+  # Inherit then immediately replace; no content is written before the DACL is verified.
+  Protect-LocalDirectoryAcl -PathValue $attemptPath
+  Assert-PreflightDirectory -PathValue $attemptPath -CurrentUserSid $sid
+  $journalPath = Join-Path $attemptPath 'journal.jsonl'
+  New-CreateNewFile -PathValue $journalPath -ProtectAcl
+  $stream = [IO.File]::Open($journalPath, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+  $journal = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($false))
+  $journal.AutoFlush = $true
+  Write-JournalEvent -Writer $journal -Event 'validated' -Data @{ sourceSha=$sourceSha; ownerSqlSha=$ownerSqlSha; supplementSha=$supplementSha; tls='verify-full'; readOnly=$true; targetEvidenceSha=$TargetEvidenceSha256; runtimeRoleEvidenceSha=$RuntimeRoleEvidenceSha256 }
+
+  $stage = 'attempt-consumption'
+  New-CreateNewFile -PathValue $attemptMarker -ProtectAcl
+  [IO.File]::WriteAllText($attemptMarker, "attempt=$($authorization.attemptId)`n", [Text.UTF8Encoding]::new($false))
+  Write-JournalEvent -Writer $journal -Event 'authorization-consumed' -Data @{ attemptId=$authorization.attemptId; psqlStarted=$false }
+
+  $stage = 'relay-start'
+  $relayChild = Start-BoundedChild -FilePath $nodeExe -Arguments @($relayLauncherPath) -WorkingDirectory $package -RedirectStandardInput
+  if (-not $relayChild.Started) { throw 'STOP: relay process start failed.' }
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  while ($watch.ElapsedMilliseconds -lt 15000 -and -not $relayChild.HasExited) {
+    if ($relayChild.GetStdoutSnapshot().Contains('RELAY_READY')) { $relayReady = $true; break }
+    Start-Sleep -Milliseconds 100
+  }
+  if (-not $relayReady) { throw 'STOP: relay readiness was not established.' }
+  Write-JournalEvent -Writer $journal -Event 'relay-ready' -Data @{ bind='127.0.0.1:55432'; maxSessions=1 }
+
+  $stage = 'metadata-sql'
+  Write-JournalEvent -Writer $journal -Event 'psql-launch-requested' -Data @{ sessions=1; readOnly=$true }
+  $psqlStarted=$true # launch boundary is conservatively consumed even if Start fails
+  $psqlResult = Invoke-MetadataExecution -PsqlPath $psqlExe -WorkingDirectory $package -ServiceFile $serviceFile -PassFile $passFile -ServiceName 'tq_admin_identity' -Database 'railway' -Role 'postgres' -ServerAddress $ExpectedServerAddress -ServerPort 5432 -RuntimeRole $ExpectedRuntimeRole -SqlFiles @($ownerSql,$supplementSql) -SqlHashes @($ownerSqlSha,$supplementSha)
+  $psqlExit=$psqlResult.ExitCode
+  Write-JournalEvent -Writer $journal -Event 'metadata-complete' -Data @{ exitCode=$psqlExit; outputComplete=$true }
+  $outputPath=Join-Path $attemptPath 'stdout.txt'
+  New-CreateNewFile -PathValue $outputPath -ProtectAcl
+  [IO.File]::WriteAllText($outputPath,$psqlResult.Stdout,[Text.UTF8Encoding]::new($false))
+  $result = 'PASS'
+} catch {
+  if ($_.Exception.Message -cmatch '^METADATA_[A-Z_]+$') { $failureCode=$_.Exception.Message }
+  if ($journal) { try { Write-JournalEvent -Writer $journal -Event 'stop' -Data @{ stage=$stage; psqlStarted=$psqlStarted } } catch {} }
+} finally {
+  if ($relayChild -and $relayChild.Started) {
+    if (-not $relayChild.WaitForExit(1000)) {
+      if ($relayChild.SendInputLine('STOP')) { [void]$relayChild.CloseInput() }
+    }
+    $relayResult = Wait-BoundedChild -Child $relayChild -TimeoutMilliseconds 12000
+    $relayCleanup = $relayResult.Terminated -and $relayResult.OutputComplete -and
+      $relayResult.Stdout.Contains('CLEANUP_COMPLETE') -and
+      (Test-LoopbackPortAvailable -Port 55432)
+    $relaySessionCompleted = $relayResult.Stdout.Contains('RELAY_RESULT=completed:1')
+    if ($journal) {
+      try { Write-JournalEvent -Writer $journal -Event 'relay-cleanup' -Data @{ exited=$relayResult.Terminated; outputComplete=$relayResult.OutputComplete; cleanup=$relayCleanup; sessionCompleted=$relaySessionCompleted } } catch { $relayCleanup=$false }
+    }
+  }
+  if ($journal) {
+    try { Write-JournalEvent -Writer $journal -Event 'final' -Data @{ result=$result; relayCleanup=$relayCleanup; sessionCompleted=$relaySessionCompleted } }
+    catch { $result='STOP' }
+    try { $journal.Dispose() } catch { $result='STOP' }
+  }
+}
+if ($result -eq 'PASS' -and $relayCleanup -and $relaySessionCompleted) {
+  Write-Output 'PR50_METADATA_SESSION=PASS'
+  Write-Output 'CATALOG_OUTPUT=PROTECTED_REVIEW_REQUIRED'
+  Write-Output 'RELAY_CLEANUP=PASS'
+  exit 0
+}
+Write-Output 'PR50_METADATA_SESSION=STOP'
+Write-Output "FAILURE_CODE=$failureCode"
+Write-Output "STAGE=$stage"
+Write-Output "PSQL_STARTED=$($psqlStarted.ToString().ToUpperInvariant())"
+if ($null -ne $psqlExit) { Write-Output "PSQL_EXIT_CODE=$psqlExit" }
+Write-Output "RELAY_CLEANUP=$($relayCleanup.ToString().ToUpperInvariant())"
+exit 1

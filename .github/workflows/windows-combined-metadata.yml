@@ -1,0 +1,75 @@
+name: Windows combined metadata PostgreSQL 18
+on:
+  push:
+    branches: [codex/pr50-metadata-runtime-ci-20261130]
+    paths:
+      - '.github/workflows/windows-combined-metadata.yml'
+      - 'capstone/backend/scripts/metadataExecution/**'
+      - 'capstone/backend/testSupport/pr50MetadataSql/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  metadata:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      CI: 'true'
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Verify existing PostgreSQL 18.6 distribution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP ('tq-metadata-tools-'+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT)
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          $archive=Join-Path $root 'postgresql.zip'
+          Invoke-WebRequest 'https://get.enterprisedb.com/postgresql/postgresql-18.6-5-windows-x64-binaries.zip' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine 'e2246ba91d22345bc3d017586c09ede52d9df180b1eeb480f050445f1cad84e2') { throw 'Distribution hash mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $root 'distribution')
+          $bin=Join-Path $root 'distribution/pgsql/bin'
+          if ((& (Join-Path $bin 'psql.exe') --version).Trim() -cne 'psql (PostgreSQL) 18.6' -or $LASTEXITCODE -ne 0) { throw 'Version mismatch' }
+          "TQ_PG18_BIN=$bin" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Install committed synthetic fixture dependencies
+        run: npm ci --prefix capstone/backend --no-audit --no-fund
+      - name: PowerShell 5.1 contracts and real native lifecycle
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($file in Get-ChildItem 'capstone/backend/scripts/metadataExecution' -Include *.ps1,*.psm1 -Recurse) {
+            $tokens=$null; $errors=$null
+            [Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$errors) | Out-Null
+            if($errors.Count) { throw 'PS51 syntax failure' }
+          }
+          & powershell -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/MetadataExecution.test.ps1
+          if($LASTEXITCODE -ne 0) { throw 'Metadata contracts failed' }
+          & powershell -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/ProductionGates.test.ps1
+          if($LASTEXITCODE -ne 0) { throw 'Production rejection tests failed' }
+      - name: PowerShell 7 contracts and real native lifecycle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($file in Get-ChildItem 'capstone/backend/scripts/metadataExecution' -Include *.ps1,*.psm1 -Recurse) {
+            $tokens=$null; $errors=$null
+            [Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$errors) | Out-Null
+            if($errors.Count) { throw 'PS7 syntax failure' }
+          }
+          & pwsh -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/MetadataExecution.test.ps1
+          if($LASTEXITCODE -ne 0) { throw 'Metadata contracts failed' }
+          & pwsh -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/ProductionGates.test.ps1
+          if($LASTEXITCODE -ne 0) { throw 'Production rejection tests failed' }
+      - name: Real Windows PostgreSQL 18 TLS combined execution and failure paths
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference='Stop'
+          node --check capstone/backend/scripts/metadataExecution/windowsMetadata.integration.cjs
+          if($LASTEXITCODE -ne 0) { throw 'Node syntax failure' }
+          node capstone/backend/scripts/metadataExecution/windowsMetadata.integration.cjs
+          if($LASTEXITCODE -ne 0) { throw 'Real combined metadata integration failed' }

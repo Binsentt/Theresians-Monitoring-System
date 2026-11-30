@@ -1,0 +1,121 @@
+# Combined metadata runner and emergency Website handoff
+
+This separate candidate does not change PR #50. Its Website source binding is
+72698104cc586995a49296db218ee4fd2d5390eb. The restricted-reader preflight remains
+separately pinned to 57908cba66e39a187caa290b2bd1eb0a776f7d26.
+
+## Execution boundary
+
+The protected V1 package is preserved. Stage this candidate into a new protected
+pr50-combined-metadata-runner-v2 directory only after independent review. Do not
+invoke it during staging. The new production entrypoint retains the exact fixed
+target, protected credentials, root CA, source-cleanliness, review-record,
+one-use owner authorization, BitLocker, bounded one-session relay and journal
+requirements. Review must bind the new runner and MetadataExecution.psm1 hashes.
+Old review records cannot authorize this candidate.
+
+Owner V2 and supplement V3 bytes/checksums are unchanged. Production uses one psql
+connection with two sequential read-only SQL files and requires both completion
+records plus exactly two ROLLBACK records. It is an owner-account inspection, not
+proof of restricted-reader authentication or least privilege. Catalog findings
+still require independent review; collected findings do not certify compatibility.
+
+MetadataExecution.psm1 owns SQL hash checks, argument construction, ambient PG
+environment removal, read-only PGOPTIONS, 120-second execution bound, bounded
+output collection, completion validation and unsafe-output rejection. Failed
+results do not publish stdout/stderr. Successful catalog output remains protected.
+The separate synthetic entrypoint has no production switch: GitHub CI, exact
+disposable database, loopback, non-production port, fresh cluster PID/data-dir/
+executable identity, random database sentinel, TLS and protected files are required.
+It cannot invoke the production entrypoint or create production review evidence.
+
+ProductionGates tests exercise the exact evidence function extracted by the
+PowerShell parser, and execute the real wrapper's missing-authorization exits.
+They are boundary tests, not an approved live production execution.
+Windows integration creates its own PostgreSQL 18 cluster with synthetic data,
+starts pg_ctl with explicit server-log redirection, checks real SQL/TLS results,
+and verifies server/PID/listener shutdown before removing only its own directory.
+The proven EDB 18.6 archive and SHA256 match the existing Windows transport workflow.
+
+## Minimum proposed Railway Website configuration
+
+Do not apply these settings until the separate deployment is authorized.
+Keep the existing database route and credentials private; use a reviewed dedicated
+runtime account rather than the reported postgres account.
+
+- NODE_ENV=production
+- TQ_PRE026_LIMITED_MODE=enable-pre-026-readonly-monitoring
+- DB_SSL=true
+- DB_SSL_SERVERNAME=localhost
+- DB_SSL_CA_SHA256=9A84D18ED0BB44450D38DA6F35A3C4E22AD68192A0C91A2C96DD16E5C17C04DF
+- Exactly one of DB_SSL_CA_PEM_BASE64 (canonical base64 of the verified clean
+  public PEM) or DB_SSL_CA_PATH (absolute regular non-symlink file already
+  provisioned inside the deployment). A Windows local path is not a container path.
+  The base64 variable is the smallest delivery option when no mounted file exists.
+- DATABASE_URL must carry only the approved endpoint/database/runtime credential
+  and no SSL query settings: ssl, sslmode, sslrootcert, sslcert, sslkey, sslpassword,
+  sslcrl, sslcrldir, protocol-version or sslnegotiation options are rejected.
+  Percent-encode credential URI characters using the approved private mechanism.
+- Preserve existing JWT/session/email configuration. The verified TLS servername
+  controls certificate identity; it does not change the route in DATABASE_URL.
+  Node TLS uses the pinned CA and rejects untrusted chain/hostname mismatches.
+  Confirm the deployed target still serves that independently verified identity.
+
+No new infrastructure, extra subscription or permanent Migration 026 is required
+solely to set this Website candidate's mode. Actual production schema/runtime
+compatibility and independent target evidence remain mandatory.
+
+## Proposed emergency runtime role (not production SQL authorization)
+
+Use a new reviewed LOGIN role with NOSUPERUSER, NOCREATEDB, NOCREATEROLE,
+NOINHERIT, NOREPLICATION, NOBYPASSRLS, no memberships or object ownership,
+CONNECT only to the intended database and USAGE on public, no schema CREATE.
+Use connection limit 4 as proven by the fixture, subject to the deployment pool
+review. Do not grant ALL TABLES/SEQUENCES, pg_read_all_data, predefined broad roles,
+default future-object grants, or business-data writes.
+
+Proven explicit SELECT table set: accounts, activity_logs, game_results,
+login_otp_device_skips, playtime_sessions, schema_migrations, student_ai_insights,
+student_game_progress, student_quest_milestones, teacher_class_assignments,
+teacher_student_relationships, website_sessions.
+learning_files SELECT columns: id, topic_id, grade_level, difficulty, math_topic.
+questions SELECT columns: id, learning_file_id, topic_id, math_topic.
+
+accounts UPDATE columns only: password, must_change_password,
+temporary_password_issued_at, temporary_password_expires_at, otp_code,
+otp_code_hash, otp_purpose, otp_attempts, otp_sent_at, otp_challenge_id,
+otp_expires_at, status, session_version.
+login_otp_device_skips: SELECT/INSERT/UPDATE/DELETE.
+website_sessions: SELECT/INSERT/UPDATE.
+Only login_otp_device_skips_id_seq and website_sessions_id_seq: USAGE/SELECT.
+
+These auth/session changes are intentional; the Website is not globally read-only.
+No business-data UPDATE/INSERT/DELETE, learning-file URL/content or question
+text/answer/option reads are granted by this fixture. The SELECT set includes
+private account/auth data needed by server-side authentication and is not a final
+independent least-privilege approval. Review actual PUBLIC privileges, routines,
+triggers, row scope, teacher assignments and Parent linkage before provisioning.
+No assumption of RLS enforcement by the reported superuser is acceptable.
+
+## Short execution sequence after external gates
+
+1. Incorporate Railway Support's authoritative target evidence; obtain qualified
+   independent code/SQL/runtime-role review for exact artifacts and source.
+2. Separately authorize one combined owner metadata session. No password change,
+   restricted-reader substitution, backup or deployment is implied.
+3. Review its protected schema/role/routine findings. If compatible, authorize
+   only the required dedicated Website role/configuration and exact candidate
+   deployment. Do not require Migration 026 solely for Website monitoring.
+4. Live acceptance: HTTPS assets/health, approved Admin/Teacher/Student/Parent
+   sign-in/session/logout, assigned/linked monitoring scope, disabled mobile
+   endpoints and denied business writes, no unexpected mutations or privacy leak.
+5. If authenticated deployment remains externally blocked, separately authorize
+   a static availability page with no database or authentication. Label it as
+   availability-only; it does not restore monitoring or Mobile Game service.
+
+Permanent recovery remains separate: preserve the backup hard-stop, reviewed
+backup-role/routine evidence, writer/sequence consistency, encrypted manual
+pg_dump archive, isolated PostgreSQL 18 restore acceptance and separately approved
+Migration 026/postflight/deployment. Railway Pro is excluded. The failed
+ALLOW_CONNECTIONS=false plus new pg_dump-connection combination is not approved.
+No synthetic test supplies human approval or production quiescence evidence.
