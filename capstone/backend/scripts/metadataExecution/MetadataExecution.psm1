@@ -72,6 +72,10 @@ function Invoke-MetadataExecution {
   catch {
     $_.Exception.Data['PsqlStarted']=[bool]$result.Started
     $_.Exception.Data['PsqlExitCode']=$result.ExitCode
+    $_.Exception.Data['RollbackCount']=@([regex]::Matches([string]$result.Stdout,'(?m)^ROLLBACK\r?$')).Count
+    $_.Exception.Data['OwnerCompletionCount']=@([regex]::Matches([string]$result.Stdout,'(?m)^PASS: pre-026 metadata prerequisites verified; no migration or application data query was executed\.\r?$')).Count
+    $_.Exception.Data['SupplementCompletionCount']=@([regex]::Matches([string]$result.Stdout,'(?m)^PR50_SUPPLEMENT_V3=CATALOG_COLLECTED_REVIEW_REQUIRED\r?$')).Count
+    $_.Exception.Data['CapturedOutputLength']=([string]$result.Stdout).Length
     $evidence=[string]$result.Stdout+"`n"+[string]$result.Stderr
     $gate='UNCLASSIFIED'
     foreach($binding in @(
