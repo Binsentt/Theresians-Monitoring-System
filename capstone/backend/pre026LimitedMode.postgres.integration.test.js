@@ -430,6 +430,7 @@ if (!databaseUrl) {
     assert.equal(statusResponse.status, 200);
     const status = await statusResponse.json();
     assert.equal(status.mode, 'pre-026-limited');
+    assert.equal(status.capabilities.mobileGameOnline, false);
     assert.equal(status.capabilities.progressSaving, false);
     assert.equal(status.capabilities.aiGeneration, false);
     assert.equal(status.capabilities.aiCacheWrites, false);

@@ -19,9 +19,9 @@ export default function RecoveryModeBanner() {
       }}
     >
       <strong>Temporary recovery mode.</strong>{' '}
-      Account sign-in and supported monitoring remain available. Game progress saves, results, activity submissions,
-      playtime tracking, new AI insights, and the game leaderboard are paused. Existing game saves remain queued on
-      the device until sync resumes; cached insights and recorded monitoring history remain viewable.
+      Website sign-in and supported monitoring remain available. Mobile Game sign-in, Parent ID validation, Student
+      profile and learning-cycle lookups, gameplay, progress saves, results, activity submissions, and playtime tracking
+      are paused. Existing game saves remain queued on the device until sync resumes; cached insights and recorded monitoring history remain viewable.
     </aside>
   );
 }

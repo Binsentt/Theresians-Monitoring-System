@@ -89,6 +89,7 @@ test('recovery capabilities describe limited and normal mode behavior accurately
   assert.deepEqual(limited, {
     loginAndSessions: true,
     authenticatedMonitoring: true,
+    mobileGameOnline: false,
     gameProfileAndQuestionReads: false,
     gameResultAndActivityWrites: false,
     playtimeTracking: false,
@@ -102,6 +103,7 @@ test('recovery capabilities describe limited and normal mode behavior accurately
   assert.deepEqual(normal, {
     loginAndSessions: true,
     authenticatedMonitoring: true,
+    mobileGameOnline: true,
     gameProfileAndQuestionReads: true,
     gameResultAndActivityWrites: true,
     playtimeTracking: true,

@@ -30,6 +30,7 @@ describe('RecoveryModeBanner', () => {
     });
 
     expect(container.textContent).toContain('Temporary recovery mode');
+    expect(container.textContent).toContain('Mobile Game sign-in, Parent ID validation, Student profile and learning-cycle lookups');
     expect(container.textContent).toContain('Game progress saves, results, activity submissions');
     expect(container.textContent).toContain('cached insights and recorded monitoring history remain viewable');
   });
@@ -75,6 +76,7 @@ describe('RecoveryModeBanner', () => {
     ));
 
     expect(container.textContent).toContain('pre-026-limited');
+    expect(container.textContent).toContain('Mobile Game sign-in, Parent ID validation, Student profile and learning-cycle lookups');
     expect(container.textContent).toContain('Game progress saves, results, activity submissions');
   });
 

@@ -57,6 +57,7 @@ function getRecoveryCapabilities(pre026LimitedModeEnabled) {
   return {
     loginAndSessions: true,
     authenticatedMonitoring: true,
+    mobileGameOnline: normalMode,
     gameProfileAndQuestionReads: normalMode,
     gameResultAndActivityWrites: normalMode,
     playtimeTracking: normalMode,
