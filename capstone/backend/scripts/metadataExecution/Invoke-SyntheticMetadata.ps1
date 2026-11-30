@@ -6,6 +6,7 @@ Import-Module (Join-Path $PSScriptRoot 'MetadataExecution.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'validation.psm1') -Force
 . (Join-Path $PSScriptRoot 'BoundedChild.ps1')
 try {
+  Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security') -ErrorAction Stop
   $config=[IO.File]::ReadAllText($FixturePath) | ConvertFrom-Json
   Assert-SyntheticMetadataTarget $config.database $config.address $config.port $config.sentinel
   $root=[IO.Path]::GetFullPath([IO.Path]::GetDirectoryName($FixturePath))
@@ -100,5 +101,6 @@ SELECT current_database() = :'database'
   if ($safe -notmatch '^[A-Z][A-Z0-9_ :;=-]{0,150}$') { $safe='SYNTHETIC_INTERNAL_FAILURE' }
   Write-Output "METADATA_PG18_INTEGRATION=STOP; FAILURE=$safe"
   Write-Output "ERROR_LINE=$($_.InvocationInfo.ScriptLineNumber)"
+  Write-Output ('ERROR_ID='+[regex]::Replace([string]$_.FullyQualifiedErrorId,'[^A-Za-z0-9_]','_'))
   exit 1
 }
