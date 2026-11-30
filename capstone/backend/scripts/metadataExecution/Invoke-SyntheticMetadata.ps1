@@ -106,6 +106,7 @@ SELECT current_database() = :'database'
   if ($_.Exception.Data.Contains('RollbackCount')) {
     Write-Output ('COMPLETION_MARKERS=ROLLBACK_'+[string]$_.Exception.Data['RollbackCount']+
       '_OWNER_'+[string]$_.Exception.Data['OwnerCompletionCount']+
+      '_SUPPLEMENT_CATALOG_'+[string]$_.Exception.Data['SupplementCatalogCount']+
       '_SUPPLEMENT_'+[string]$_.Exception.Data['SupplementCompletionCount']+
       '_CHARS_'+[string]$_.Exception.Data['CapturedOutputLength'])
   }

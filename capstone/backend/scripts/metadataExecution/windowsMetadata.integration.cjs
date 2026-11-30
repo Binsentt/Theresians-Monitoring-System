@@ -42,7 +42,7 @@ const run = (file, args, extra = {}) => {
     const safeId=(r.stdout || '').match(/ERROR_ID=([A-Za-z0-9_]+)/);
     const safeCommand=(r.stdout || '').match(/ERROR_COMMAND=([A-Za-z0-9_]+)/);
     const safeGate=(r.stdout || '').match(/SQL_GATE=([A-Z_]+)/);
-    const safeMarkers=(r.stdout || '').match(/COMPLETION_MARKERS=(ROLLBACK_\d+_OWNER_\d+_SUPPLEMENT_\d+_CHARS_\d+)/);
+    const safeMarkers=(r.stdout || '').match(/COMPLETION_MARKERS=(ROLLBACK_\d+_OWNER_\d+_SUPPLEMENT_CATALOG_\d+_SUPPLEMENT_\d+_CHARS_\d+)/);
     const safeStages=[...(r.stdout || '').matchAll(/ACL_STAGE=([A-Z_]+)/g)];
     throw new Error('BOUNDED_COMMAND_FAILED_'+stage.replace(/-/g,'_').toUpperCase()+
       '_EXIT_'+(r.status===null?'NULL':r.status)+'_ERROR_'+(r.error?.code||'NONE')+

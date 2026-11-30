@@ -12,7 +12,7 @@ function Reject([string]$Expected,[scriptblock]$Action) {
   catch { if ($_.Exception.Message -cne $Expected) { throw "Wrong failure: expected $Expected; got $($_.Exception.Message)" } }
 }
 $nl=[Environment]::NewLine
-$valid=[pscustomobject]@{Started=$true;TimedOut=$false;Terminated=$true;OutputComplete=$true;ExitCode=0;Stdout=("ROLLBACK"+$nl+"PASS: pre-026 metadata prerequisites verified; no migration or application data query was executed."+$nl+"ROLLBACK"+$nl+"PR50_SUPPLEMENT_V3=CATALOG_COLLECTED_REVIEW_REQUIRED"+$nl);Stderr=''}
+$valid=[pscustomobject]@{Started=$true;TimedOut=$false;Terminated=$true;OutputComplete=$true;ExitCode=0;Stdout=("ROLLBACK"+$nl+"PASS: pre-026 metadata prerequisites verified; no migration or application data query was executed."+$nl+"ROLLBACK"+$nl+"PR50_SUPPLEMENT=CATALOG_PASSED_RUNTIME_REVIEW_REQUIRED"+$nl+"ROLLBACK"+$nl+"PR50_SUPPLEMENT_V3=CATALOG_COLLECTED_REVIEW_REQUIRED"+$nl);Stderr=''}
 Check 'complete metadata result' { Assert-MetadataResult $valid }
 foreach ($entry in @(
   @('Started',$false,'METADATA_PROCESS_FAILED'),
@@ -22,6 +22,10 @@ foreach ($entry in @(
   @('ExitCode',3,'METADATA_SQL_FAILED'),
   @('Stdout',("ROLLBACK"+$nl),'METADATA_COMPLETION_MISSING'),
   @('Stdout',$valid.Stdout.Replace('ROLLBACK','COMMIT'),'METADATA_COMPLETION_MISSING'),
+  @('Stdout',([regex]::new('(?m)^ROLLBACK\r?\n')).Replace($valid.Stdout,'',1),'METADATA_COMPLETION_MISSING'),
+  @('Stdout',$valid.Stdout.Replace('PASS: pre-026 metadata prerequisites verified; no migration or application data query was executed.',''),'METADATA_COMPLETION_MISSING'),
+  @('Stdout',$valid.Stdout.Replace('PR50_SUPPLEMENT=CATALOG_PASSED_RUNTIME_REVIEW_REQUIRED',''),'METADATA_COMPLETION_MISSING'),
+  @('Stdout',$valid.Stdout.Replace('PR50_SUPPLEMENT_V3=CATALOG_COLLECTED_REVIEW_REQUIRED',''),'METADATA_COMPLETION_MISSING'),
   @('Stderr','unexpected diagnostic','METADATA_UNSAFE_OUTPUT'),
   @('Stdout',($valid.Stdout+[char]27+'[31m'),'METADATA_UNSAFE_OUTPUT'),
   @('Stdout',($valid.Stdout+'postgresql://secret@host'),'METADATA_UNSAFE_OUTPUT'),

@@ -15,8 +15,9 @@ requirements. Review must bind the new runner and MetadataExecution.psm1 hashes.
 Old review records cannot authorize this candidate.
 
 Owner V2 and supplement V3 bytes/checksums are unchanged. Production uses one psql
-connection with two sequential read-only SQL files and requires both completion
-records plus exactly two ROLLBACK records. It is an owner-account inspection, not
+connection with two sequential read-only SQL files and requires the owner marker,
+both supplement markers, and exactly three ROLLBACK records (one owner transaction
+and two supplement transactions). It is an owner-account inspection, not
 proof of restricted-reader authentication or least privilege. Catalog findings
 still require independent review; collected findings do not certify compatibility.
 

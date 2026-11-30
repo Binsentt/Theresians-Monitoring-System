@@ -12,8 +12,9 @@ function Assert-MetadataResult($Result) {
       $Result.Stdout -match '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|postgres(?:ql)?://|SCRAM-SHA-256\$|-----BEGIN .*PRIVATE KEY|(?i:password)\s*=') {
     throw 'METADATA_UNSAFE_OUTPUT'
   }
-  if (@([regex]::Matches($Result.Stdout, '(?m)^ROLLBACK\r?$')).Count -ne 2 -or
+  if (@([regex]::Matches($Result.Stdout, '(?m)^ROLLBACK\r?$')).Count -ne 3 -or
       @([regex]::Matches($Result.Stdout, '(?m)^PASS: pre-026 metadata prerequisites verified; no migration or application data query was executed\.\r?$')).Count -ne 1 -or
+      @([regex]::Matches($Result.Stdout, '(?m)^PR50_SUPPLEMENT=CATALOG_PASSED_RUNTIME_REVIEW_REQUIRED\r?$')).Count -ne 1 -or
       @([regex]::Matches($Result.Stdout, '(?m)^PR50_SUPPLEMENT_V3=CATALOG_COLLECTED_REVIEW_REQUIRED\r?$')).Count -ne 1) {
     throw 'METADATA_COMPLETION_MISSING'
   }
@@ -74,6 +75,7 @@ function Invoke-MetadataExecution {
     $_.Exception.Data['PsqlExitCode']=$result.ExitCode
     $_.Exception.Data['RollbackCount']=@([regex]::Matches([string]$result.Stdout,'(?m)^ROLLBACK\r?$')).Count
     $_.Exception.Data['OwnerCompletionCount']=@([regex]::Matches([string]$result.Stdout,'(?m)^PASS: pre-026 metadata prerequisites verified; no migration or application data query was executed\.\r?$')).Count
+    $_.Exception.Data['SupplementCatalogCount']=@([regex]::Matches([string]$result.Stdout,'(?m)^PR50_SUPPLEMENT=CATALOG_PASSED_RUNTIME_REVIEW_REQUIRED\r?$')).Count
     $_.Exception.Data['SupplementCompletionCount']=@([regex]::Matches([string]$result.Stdout,'(?m)^PR50_SUPPLEMENT_V3=CATALOG_COLLECTED_REVIEW_REQUIRED\r?$')).Count
     $_.Exception.Data['CapturedOutputLength']=([string]$result.Stdout).Length
     $evidence=[string]$result.Stdout+"`n"+[string]$result.Stderr
