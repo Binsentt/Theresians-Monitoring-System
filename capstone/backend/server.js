@@ -5,6 +5,7 @@ const dns = require('dns');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const crypto = require('crypto');
+const { resolveJwtSecret } = require('./securitySecrets.utils');
 const {
   inspectSaveCommitId,
   hashProgressSavePayload,
@@ -223,7 +224,7 @@ const {
 const app = express();
 const pre026LimitedModeEnabled = resolvePre026LimitedMode(process.env);
 const port = process.env.PORT || 5000;
-const JWT_SECRET = process.env.JWT_SECRET || 'change-this-in-production';
+const JWT_SECRET = resolveJwtSecret();
 const CANONICAL_CAMPAIGN_WEIGHT = PLAYER_FACING_TASKS
   .reduce((total, taskId) => total + canonicalTaskWeight(taskId), 0) + MILESTONE_WEIGHTS.tutorial;
 const CANONICAL_CAMPAIGN_TASK_IDS = Object.freeze(['tutorial', ...PLAYER_FACING_TASKS]);
