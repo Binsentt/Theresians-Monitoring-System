@@ -72,6 +72,24 @@ function Invoke-MetadataExecution {
   catch {
     $_.Exception.Data['PsqlStarted']=[bool]$result.Started
     $_.Exception.Data['PsqlExitCode']=$result.ExitCode
+    $evidence=[string]$result.Stdout+"`n"+[string]$result.Stderr
+    $gate='UNCLASSIFIED'
+    foreach($binding in @(
+      @('migration checksum mismatch','LEDGER_CHECKSUM'),
+      @('migration ledger structure mismatch','LEDGER_STRUCTURE'),
+      @('schema_migrations is missing','LEDGER_STRUCTURE'),
+      @('target identity mismatch','IDENTITY'),
+      @('target identity or read-only limits do not match','IDENTITY'),
+      @('partial or incompatible migration 026 objects','PARTIAL_MIGRATION_OBJECTS'),
+      @('receipt objects are present or partial','PARTIAL_MIGRATION_OBJECTS'),
+      @('PR50_CATALOG_CONTRACT=STOP','CATALOG_CONTRACT'),
+      @('PR50_SUPPLEMENT_IDENTITY=STOP','SUPPLEMENT_IDENTITY'),
+      @('PR50_SUPPLEMENT_V3_IDENTITY=STOP','SUPPLEMENT_IDENTITY'),
+      @('cannot execute INSERT in a read-only transaction','READ_ONLY_WRITE_REJECTION')
+    )) {
+      if ($evidence.IndexOf($binding[0],[StringComparison]::OrdinalIgnoreCase) -ge 0) { $gate=$binding[1]; break }
+    }
+    $_.Exception.Data['SqlGate']=$gate
     throw
   }
   return $result

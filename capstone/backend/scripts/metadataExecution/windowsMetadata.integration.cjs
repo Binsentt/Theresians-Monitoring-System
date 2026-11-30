@@ -41,11 +41,13 @@ const run = (file, args, extra = {}) => {
     const safeLine=(r.stdout || '').match(/ERROR_LINE=(\d+)/);
     const safeId=(r.stdout || '').match(/ERROR_ID=([A-Za-z0-9_]+)/);
     const safeCommand=(r.stdout || '').match(/ERROR_COMMAND=([A-Za-z0-9_]+)/);
+    const safeGate=(r.stdout || '').match(/SQL_GATE=([A-Z_]+)/);
     const safeStages=[...(r.stdout || '').matchAll(/ACL_STAGE=([A-Z_]+)/g)];
     throw new Error('BOUNDED_COMMAND_FAILED_'+stage.replace(/-/g,'_').toUpperCase()+
       '_EXIT_'+(r.status===null?'NULL':r.status)+'_ERROR_'+(r.error?.code||'NONE')+
       (safeFailure?'_'+safeFailure[1]:'')+(safeLine?'_LINE_'+safeLine[1]:'')+
       (safeStages.length?'_LAST_'+safeStages[safeStages.length-1][1]:'')+
+      (safeGate?'_SQL_GATE_'+safeGate[1]:'')+
       (safeId?'_ID_'+safeId[1].toUpperCase():'')+(safeCommand?'_COMMAND_'+safeCommand[1].toUpperCase():''));
   }
   assert.ok(!(r.stdout || '').includes(secret) && !(r.stderr || '').includes(secret), 'SECRET_OUTPUT');
@@ -119,8 +121,14 @@ async function main() {
     await applySyntheticTestSchema(pool, 'postgresql://127.0.0.1:'+port+'/'+database, {includeMigration026:false});
     await pool.query('CREATE TABLE public.schema_migrations (version integer PRIMARY KEY, filename varchar(255) NOT NULL, checksum char(64) NOT NULL, applied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP)');
     for(const m of RELEASE_MIGRATIONS.filter(m => m.version>=18 && m.version<=25)) {
+      const repoRoot=path.resolve(__dirname,'../../../..');
+      const blob=spawnSync('git.exe',['-C',repoRoot,'show','HEAD:capstone/backend/migrations/'+m.file],
+        {cwd:repoRoot,env,encoding:'buffer',windowsHide:true,timeout:10000,maxBuffer:2*1024*1024});
+      if(blob.error || blob.signal || blob.status!==0 || !Buffer.isBuffer(blob.stdout)) throw new Error('CANONICAL_MIGRATION_BLOB_UNAVAILABLE');
+      const source=blob.stdout.toString('utf8');
+      if(!Buffer.from(source,'utf8').equals(blob.stdout)) throw new Error('CANONICAL_MIGRATION_BLOB_ENCODING_INVALID');
       await pool.query('INSERT INTO public.schema_migrations(version,filename,checksum) VALUES($1,$2,$3)',
-        [m.version,m.file,migrationChecksum(fs.readFileSync(path.join(__dirname,'../../migrations',m.file),'utf8'))]);
+        [m.version,m.file,migrationChecksum(source)]);
     }
     await pool.query("CREATE ROLE tq_ci_runtime NOLOGIN; CREATE TABLE public.tq_ci_canary(id int, private_value text); INSERT INTO public.tq_ci_canary VALUES(1,'CI_ONLY_PRIVATE_ROW_CANARY')");
     write('service.conf','[tq_synthetic_metadata]\nhost=localhost\nhostaddr=127.0.0.1\nport='+port+

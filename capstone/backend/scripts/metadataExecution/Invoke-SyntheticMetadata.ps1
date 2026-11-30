@@ -102,6 +102,7 @@ SELECT current_database() = :'database'
   Write-Output "METADATA_PG18_INTEGRATION=STOP; FAILURE=$safe"
   Write-Output "ERROR_LINE=$($_.InvocationInfo.ScriptLineNumber)"
   Write-Output ('ERROR_ID='+[regex]::Replace([string]$_.FullyQualifiedErrorId,'[^A-Za-z0-9_]','_'))
+  if ($_.Exception.Data.Contains('SqlGate')) { Write-Output ('SQL_GATE='+[string]$_.Exception.Data['SqlGate']) }
   if ($_.Exception -is [Management.Automation.CommandNotFoundException]) {
     Write-Output ('ERROR_COMMAND='+[regex]::Replace([string]$_.Exception.CommandName,'[^A-Za-z0-9_]','_'))
   }
