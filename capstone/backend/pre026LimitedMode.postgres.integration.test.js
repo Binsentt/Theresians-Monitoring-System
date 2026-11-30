@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
@@ -21,6 +22,7 @@ const {
 } = require('./testSupport/applySyntheticTestSchema');
 
 const databaseUrl = process.env.PRE026_LIMITED_TEST_DATABASE_URL || '';
+const syntheticRuntimeRole = 'tq_pre026_limited_runtime_test_ci';
 const isSafeDatabaseUrl = (value) => {
   try {
     const parsed = new URL(value);
@@ -81,6 +83,7 @@ if (!databaseUrl) {
     const serverModulePath = require.resolve('./server');
     let listener = null;
     let appPool = null;
+    let syntheticRuntimeRoleCreated = false;
     let emailDeliveryModule = null;
     let originalSendEmailWithProviders = null;
 
@@ -95,6 +98,11 @@ if (!databaseUrl) {
       const cachedPool = require.cache[dbModulePath]?.exports;
       await appPool?.end().catch(() => {});
       if (cachedPool && cachedPool !== appPool) await cachedPool.end().catch(() => {});
+      if (syntheticRuntimeRoleCreated) {
+        await admin.query(`DROP OWNED BY ${syntheticRuntimeRole}`);
+        await admin.query(`DROP ROLE ${syntheticRuntimeRole}`);
+        syntheticRuntimeRoleCreated = false;
+      }
       delete require.cache[serverModulePath];
       delete require.cache[dbModulePath];
       await admin.end().catch(() => {});
@@ -328,9 +336,88 @@ if (!databaseUrl) {
       { ready: true, mode: 'pre-026-limited' },
     );
 
+    const roleCollision = await admin.query(
+      'SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1',
+      [syntheticRuntimeRole],
+    );
+    assert.equal(roleCollision.rowCount, 0, 'synthetic runtime role name must be unused in this disposable cluster');
+    const syntheticRuntimePassword = crypto.randomBytes(32).toString('hex');
+    await admin.query(
+      `CREATE ROLE ${syntheticRuntimeRole} LOGIN PASSWORD '${syntheticRuntimePassword}' `
+        + 'NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4',
+    );
+    syntheticRuntimeRoleCreated = true;
+    await admin.query(`GRANT CONNECT ON DATABASE tq_pre026_limited_test_ci TO ${syntheticRuntimeRole}`);
+    await admin.query(`GRANT USAGE ON SCHEMA public TO ${syntheticRuntimeRole}`);
+    await admin.query(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${syntheticRuntimeRole}`);
+    await admin.query(
+      `GRANT UPDATE (
+         password, must_change_password, temporary_password_issued_at, temporary_password_expires_at,
+         otp_code, otp_code_hash, otp_purpose, otp_attempts, otp_sent_at, otp_challenge_id,
+         otp_expires_at, status, session_version
+       ) ON TABLE public.accounts TO ${syntheticRuntimeRole}`,
+    );
+    await admin.query(
+      `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.login_otp_device_skips TO ${syntheticRuntimeRole}`,
+    );
+    await admin.query(
+      `GRANT SELECT, INSERT, UPDATE ON TABLE public.website_sessions TO ${syntheticRuntimeRole}`,
+    );
+    await admin.query(
+      `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${syntheticRuntimeRole}`,
+    );
+
+    const runtimeDatabaseUrl = new URL(databaseUrl);
+    runtimeDatabaseUrl.username = syntheticRuntimeRole;
+    runtimeDatabaseUrl.password = syntheticRuntimePassword;
+    const runtimePrivileges = await admin.query(
+      `SELECT role.rolsuper, role.rolcreatedb, role.rolcreaterole, role.rolreplication,
+              role.rolbypassrls, role.rolinherit,
+              has_schema_privilege(role.rolname, 'public', 'CREATE') AS can_create_in_public,
+              has_table_privilege(role.rolname, 'public.accounts', 'INSERT') AS can_insert_accounts,
+              has_table_privilege(role.rolname, 'public.accounts', 'DELETE') AS can_delete_accounts,
+              has_column_privilege(role.rolname, 'public.accounts', 'otp_attempts', 'UPDATE') AS can_update_otp_state,
+              has_column_privilege(role.rolname, 'public.accounts', 'role', 'UPDATE') AS can_update_account_role,
+              has_table_privilege(role.rolname, 'public.student_game_progress', 'INSERT') AS can_insert_progress,
+              has_table_privilege(role.rolname, 'public.student_game_progress', 'UPDATE') AS can_update_progress,
+              has_table_privilege(role.rolname, 'public.student_game_progress', 'DELETE') AS can_delete_progress,
+              has_table_privilege(role.rolname, 'public.website_sessions', 'INSERT') AS can_insert_sessions,
+              has_table_privilege(role.rolname, 'public.website_sessions', 'UPDATE') AS can_update_sessions,
+              has_table_privilege(role.rolname, 'public.login_otp_device_skips', 'DELETE') AS can_delete_otp_device_skips
+       FROM pg_catalog.pg_roles role WHERE role.rolname = $1`,
+      [syntheticRuntimeRole],
+    );
+    assert.equal(runtimePrivileges.rowCount, 1);
+    assert.deepEqual(runtimePrivileges.rows[0], {
+      rolsuper: false,
+      rolcreatedb: false,
+      rolcreaterole: false,
+      rolreplication: false,
+      rolbypassrls: false,
+      rolinherit: false,
+      can_create_in_public: false,
+      can_insert_accounts: false,
+      can_delete_accounts: false,
+      can_update_otp_state: true,
+      can_update_account_role: false,
+      can_insert_progress: false,
+      can_update_progress: false,
+      can_delete_progress: false,
+      can_insert_sessions: true,
+      can_update_sessions: true,
+      can_delete_otp_device_skips: true,
+    }, 'synthetic runtime role must have only authentication/session write grants and no elevated role attributes');
+    const runtimeMemberships = await admin.query(
+      `SELECT COUNT(*)::integer AS count FROM pg_catalog.pg_auth_members
+       WHERE roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1)
+          OR member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1)`,
+      [syntheticRuntimeRole],
+    );
+    assert.equal(runtimeMemberships.rows[0].count, 0, 'synthetic runtime role must have no role memberships');
+
     process.env.NODE_ENV = 'test';
     process.env.CI = 'true';
-    process.env.DATABASE_URL = databaseUrl;
+    process.env.DATABASE_URL = runtimeDatabaseUrl.toString();
     process.env.DB_SSL = 'false';
     process.env.TQ_PRE026_LIMITED_MODE = PRE026_LIMITED_MODE_SENTINEL;
     const syntheticJwtSecret = 'synthetic-limited-mode-test-only';
@@ -353,6 +440,20 @@ if (!databaseUrl) {
     const application = require('./server');
     appPool = require('./database/db');
     await application.schemaReady;
+    const appIdentity = await appPool.query(
+      'SELECT current_user AS role_name, current_database() AS database_name, '
+        + "inet_server_addr()::text AS server_address, inet_server_port() AS server_port, "
+        + "current_setting('is_superuser') AS is_superuser",
+    );
+    assert.equal(appIdentity.rows[0].role_name, syntheticRuntimeRole);
+    assert.equal(appIdentity.rows[0].database_name, 'tq_pre026_limited_test_ci');
+    assert.ok(appIdentity.rows[0].server_address, 'synthetic PostgreSQL identity probe returns its server address');
+    assert.equal(
+      appIdentity.rows[0].server_port,
+      Number(new URL(databaseUrl).port || 5432),
+      'synthetic PostgreSQL identity reports the expected server port',
+    );
+    assert.equal(appIdentity.rows[0].is_superuser, 'off');
 
     listener = application.app.listen(0, '127.0.0.1');
     await new Promise((resolve, reject) => {
