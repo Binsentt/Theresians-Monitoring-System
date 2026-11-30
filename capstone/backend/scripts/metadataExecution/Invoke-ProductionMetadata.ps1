@@ -24,7 +24,7 @@ $ca = 'C:\Users\vince\Documents\Theresians-Production-Backups\postgres-ca-trust\
 $serviceFile = 'C:\Users\vince\Documents\Theresians-Production-Backups\postgres-preflight\pg_admin_service.conf'
 $passFile = 'C:\Users\vince\Documents\Theresians-Production-Backups\postgres-preflight\pg_admin_passfile.conf'
 $sourceSha = '72698104cc586995a49296db218ee4fd2d5390eb'
-$coreSha = 'D03F57426DB128899C0EF64389A1A4B497E5931FE37195713D8CC133F6242CAA'
+$coreSha = '6F9D87594058067D4ECF469412E931E1737A456ED09FDDCFFE04576FFA255987'
 $ownerSqlSha = 'B2E6EF03A72843961FF66A3D977485512054C850F04419DAEF9C6429149780C1'
 $supplementSha = 'BF8E2F282103454C4D8191616A8424D8356D4F450ED4BBB0613ADFE3F58677CD'
 $moduleSha = 'BCC733DF006A93352D4066CEA17829C82E297B7C723482474BDD0AC6522C8145'
@@ -230,15 +230,17 @@ try {
 
   $stage = 'metadata-sql'
   Write-JournalEvent -Writer $journal -Event 'psql-launch-requested' -Data @{ sessions=1; readOnly=$true }
-  $psqlStarted=$true # launch boundary is conservatively consumed even if Start fails
   $psqlResult = Invoke-MetadataExecution -PsqlPath $psqlExe -WorkingDirectory $package -ServiceFile $serviceFile -PassFile $passFile -ServiceName 'tq_admin_identity' -Database 'railway' -Role 'postgres' -ServerAddress $ExpectedServerAddress -ServerPort 5432 -RuntimeRole $ExpectedRuntimeRole -SqlFiles @($ownerSql,$supplementSql) -SqlHashes @($ownerSqlSha,$supplementSha)
   $psqlExit=$psqlResult.ExitCode
+  $psqlStarted=[bool]$psqlResult.Started
   Write-JournalEvent -Writer $journal -Event 'metadata-complete' -Data @{ exitCode=$psqlExit; outputComplete=$true }
   $outputPath=Join-Path $attemptPath 'stdout.txt'
   New-CreateNewFile -PathValue $outputPath -ProtectAcl
   [IO.File]::WriteAllText($outputPath,$psqlResult.Stdout,[Text.UTF8Encoding]::new($false))
   $result = 'PASS'
 } catch {
+  if ($_.Exception.Data.Contains('PsqlStarted')) { $psqlStarted=[bool]$_.Exception.Data['PsqlStarted'] }
+  if ($_.Exception.Data.Contains('PsqlExitCode')) { $psqlExit=$_.Exception.Data['PsqlExitCode'] }
   if ($_.Exception.Message -cmatch '^METADATA_[A-Z_]+$') { $failureCode=$_.Exception.Message }
   if ($journal) { try { Write-JournalEvent -Writer $journal -Event 'stop' -Data @{ stage=$stage; psqlStarted=$psqlStarted } } catch {} }
 } finally {

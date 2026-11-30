@@ -20,6 +20,9 @@ for (const key of ['SystemRoot','WINDIR','PATH','PATHEXT','TEMP','TMP','USERPROF
   if (process.env[key]) env[key] = process.env[key];
 }
 env.CI = 'true'; env.GITHUB_ACTIONS = 'true'; env.NODE_ENV = 'test';
+// The hosted PowerShell 7 job's module path is not a Windows PowerShell 5.1
+// dependency contract. Supply only the installed Windows system module directory.
+env.PSModulePath=path.join(env.SystemRoot,'System32','WindowsPowerShell','v1.0','Modules');
 const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'tq-metadata-ci-'));
 const finalRoot = path.join(path.dirname(root), 'tq-metadata-ci-' + crypto.randomBytes(8).toString('hex'));
 fs.renameSync(root, finalRoot);
@@ -35,8 +38,10 @@ const run = (file, args, extra = {}) => {
   if(r.error || r.signal || r.status !== 0) {
     const safeFailure=(r.stdout || '').match(/FAILURE=([A-Z_]+)/);
     const safeLine=(r.stdout || '').match(/ERROR_LINE=(\d+)/);
+    const safeStages=[...(r.stdout || '').matchAll(/ACL_STAGE=([A-Z_]+)/g)];
     throw new Error('BOUNDED_COMMAND_FAILED_'+stage.replace(/-/g,'_').toUpperCase()+
-      (safeFailure?'_'+safeFailure[1]:'')+(safeLine?'_LINE_'+safeLine[1]:''));
+      (safeFailure?'_'+safeFailure[1]:'')+(safeLine?'_LINE_'+safeLine[1]:'')+
+      (safeStages.length?'_LAST_'+safeStages[safeStages.length-1][1]:''));
   }
   assert.ok(!(r.stdout || '').includes(secret) && !(r.stderr || '').includes(secret), 'SECRET_OUTPUT');
   return r.stdout;
@@ -44,11 +49,16 @@ const run = (file, args, extra = {}) => {
 const protect = (files = false) => {
   const code = [
     "$ErrorActionPreference='Stop'",
+    '[Console]::Out.WriteLine("ACL_STAGE=SCRIPT_START")',
+    'Import-Module (Join-Path $env:PSModulePath "Microsoft.PowerShell.Security") -ErrorAction Stop',
+    '[Console]::Out.WriteLine("ACL_STAGE=SECURITY_IMPORTED")',
     "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User",
     "$targets=@(Get-Item -LiteralPath $env:TQ_FIXTURE_ROOT)",
     files ? "$targets=@(Get-ChildItem -LiteralPath $env:TQ_FIXTURE_ROOT -File)" : '',
     'foreach($item in $targets) {',
+    '[Console]::Out.WriteLine("ACL_STAGE=GET_ACL_BEGIN")',
     '$a=Get-Acl -LiteralPath $item.FullName',
+    '[Console]::Out.WriteLine("ACL_STAGE=GET_ACL_COMPLETE")',
     '$a.SetAccessRuleProtection($true,$false)',
     'foreach($r in @($a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))) { [void]$a.RemoveAccessRuleSpecific($r) }',
     '$a.SetOwner($sid)',
@@ -57,6 +67,7 @@ const protect = (files = false) => {
     '$a.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($s,[Security.AccessControl.FileSystemRights]::FullControl,$flags,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow))',
     '}',
     'Set-Acl -LiteralPath $item.FullName -AclObject $a',
+    '[Console]::Out.WriteLine("ACL_STAGE=SET_ACL_COMPLETE")',
     '}'
   ].join('\n');
   run(ps, ['-NoLogo','-NoProfile','-NonInteractive','-Command',code],

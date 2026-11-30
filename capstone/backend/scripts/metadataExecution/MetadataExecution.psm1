@@ -63,7 +63,12 @@ function Invoke-MetadataExecution {
     PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=10000 -c lock_timeout=2000'
   }
   $result=Wait-BoundedChild -Child $child -TimeoutMilliseconds $TimeoutMilliseconds
-  Assert-MetadataResult $result
+  try { Assert-MetadataResult $result }
+  catch {
+    $_.Exception.Data['PsqlStarted']=[bool]$result.Started
+    $_.Exception.Data['PsqlExitCode']=$result.ExitCode
+    throw
+  }
   return $result
 }
 Export-ModuleMember -Function Invoke-MetadataExecution,Assert-MetadataResult,Assert-SyntheticMetadataTarget
