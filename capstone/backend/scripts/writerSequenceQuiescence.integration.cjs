@@ -19,6 +19,7 @@ let control = null;
 let createdDatabase = false;
 const createdRoles = [];
 let stage = 'ci-target-validation';
+let cleanupAction = 'not-started';
 let passCount = 0;
 
 function passed(message) {
@@ -321,10 +322,13 @@ async function main() {
   } finally {
     stage = 'synthetic-cleanup';
     for (const client of [...liveClients]) {
+      cleanupAction = 'rollback-open-session';
       try { await client.query('ROLLBACK'); } catch {}
+      cleanupAction = 'close-open-session';
       await end(client);
     }
     if (createdDatabase) {
+      cleanupAction = 'verify-database-sentinel';
       const identity = await control.query(
         `SELECT shobj_description(oid, 'pg_database') AS comment
            FROM pg_catalog.pg_database WHERE datname = $1`, [DATABASE],
@@ -332,16 +336,25 @@ async function main() {
       assert.equal(identity.rowCount, 1);
       assert.equal(identity.rows[0].comment, `tq-disposable-ci:${process.env.TQ_DISPOSABLE_DB_SENTINEL}`,
         'cleanup requires the exact run-specific synthetic database sentinel');
+      cleanupAction = 'drop-synthetic-database';
       await control.query(`DROP DATABASE "${DATABASE}"`);
     }
-    for (const role of createdRoles.reverse()) await control.query(`DROP ROLE "${role}"`);
+    for (const role of createdRoles.reverse()) {
+      cleanupAction = `drop-role-${role}`;
+      await control.query(`DROP ROLE "${role}"`);
+    }
+    cleanupAction = 'close-control-session';
     await end(control);
   }
 }
 
 main().catch((error) => {
   const safeStage = /^[a-z0-9-]+$/.test(stage) ? stage : 'unknown';
+  const safeCleanup = /^[a-z0-9-]+$/.test(cleanupAction) ? cleanupAction : 'unknown';
   const safeCode = typeof error?.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? error.code : 'NONE';
-  console.error(`FAIL: synthetic sequence quiescence experiment (stage=${safeStage}, name=${error?.name || 'Error'}, sqlstate=${safeCode}).`);
+  const safeMessage = typeof error?.message === 'string'
+    ? error.message.split(/\r?\n/, 1)[0].replace(/[^A-Za-z0-9 _.,:;()/#-]/g, '?').slice(0, 140)
+    : 'none';
+  console.error(`FAIL: synthetic sequence quiescence experiment (stage=${safeStage}, cleanup_action=${safeCleanup}, name=${error?.name || 'Error'}, sqlstate=${safeCode}, message=${safeMessage}).`);
   process.exitCode = 1;
 });
