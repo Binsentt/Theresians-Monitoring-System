@@ -389,6 +389,53 @@ async function main() {
     assert.equal(Number(tableStateWhileLocked.rows[0].min_value), 1);
     console.log('PASS: row writes stay blocked, but cached nextval, fresh nextval, and setval mutate sequence state under the barrier');
 
+    markStage('sequence-acl-revocation-probe');
+    await admin.query(`REVOKE USAGE, UPDATE ON SEQUENCE ${quoteIdent(SCHEMA)}."progress_seq" FROM ${quoteIdent(WRITER_A)}, ${quoteIdent(WRITER_B)}`);
+    try {
+      const grants = await admin.query(`
+        SELECT role_name,
+               has_sequence_privilege(role_name, $1::regclass, 'SELECT') AS can_read,
+               has_sequence_privilege(role_name, $1::regclass, 'USAGE') AS can_nextval,
+               has_sequence_privilege(role_name, $1::regclass, 'UPDATE') AS can_setval
+          FROM unnest($2::text[]) AS role_name
+         ORDER BY role_name COLLATE "C"
+      `, [`${SCHEMA}.progress_seq`, [WRITER_A, WRITER_B]]);
+      assert.deepEqual(grants.rows, [
+        { role_name: WRITER_A, can_read: true, can_nextval: false, can_setval: false },
+        { role_name: WRITER_B, can_read: true, can_nextval: false, can_setval: false },
+      ], 'sequence readback remains available while direct sequence mutation grants are revoked');
+
+      const readableState = await sequenceWriter.query(`SELECT last_value, is_called FROM ${quoteIdent(SCHEMA)}."progress_seq"`);
+      assert.equal(readableState.rowCount, 1, 'the connected sequence reader can still inspect sequence state');
+      await assert.rejects(
+        sequenceWriter.query(`SELECT nextval('${SCHEMA}.progress_seq')`),
+        (error) => error.code === '42501',
+        'revocation must block cached nextval values in an already-connected writer session',
+      );
+      await assert.rejects(
+        sequenceWriter.query(`SELECT setval('${SCHEMA}.progress_seq', 901, true)`),
+        (error) => error.code === '42501',
+        'revocation must block setval from an already-connected writer session',
+      );
+
+      const freshWriter = newClient(DATABASE, WRITER_A);
+      try {
+        await connect(freshWriter);
+        await assert.rejects(
+          freshWriter.query(`SELECT nextval('${SCHEMA}.progress_seq')`),
+          (error) => error.code === '42501',
+          'revocation must block fresh nextval calls from a new writer session',
+        );
+      } finally {
+        try { await freshWriter.end(); } catch {}
+        liveClients.delete(freshWriter);
+      }
+
+      console.log('PASS: revoking USAGE/UPDATE blocks cached and fresh nextval plus setval while SELECT sequence-state readback remains available');
+    } finally {
+      await admin.query(`GRANT USAGE, UPDATE ON SEQUENCE ${quoteIdent(SCHEMA)}."progress_seq" TO ${quoteIdent(WRITER_A)}, ${quoteIdent(WRITER_B)}`);
+    }
+
     markStage('block-ddl-and-truncate');
     await assertLockTimeoutInTransaction(
       admin,
@@ -461,8 +508,8 @@ async function main() {
     await verifyAndCleanup(admin);
     fixtureCleaned = true;
     console.log('PASS: synthetic schema and roles cleaned up');
-    console.log(`Writer-barrier feasibility limits: PostgreSQL ${process.env.TQ_EXPECTED_POSTGRES_MAJOR}, 11/11 test cases passed.`);
-    console.log('PRODUCTION_QUIESCENCE=NO_GO: relation locks block table/catalog writes but do not freeze non-MVCC sequence state or cached nextval values. External services, other databases, foreign data sources, and privileged control-plane activity are also outside this synthetic lock domain.');
+    console.log(`Writer-barrier feasibility limits: PostgreSQL ${process.env.TQ_EXPECTED_POSTGRES_MAJOR}, 12/12 test cases passed.`);
+    console.log('PRODUCTION_QUIESCENCE=NO_GO: synthetic ACL revocation covered only the exact direct writer grants in this fixture. Production sequence ownership, inherited grants, SECURITY DEFINER paths, privileged actors, external writers, other databases, and freeze-window enforcement remain unverified.');
   } finally {
     if (blocker) {
       try { await blocker.query('ROLLBACK'); } catch {}
@@ -515,3 +562,4 @@ main().catch((error) => {
   console.error(`FAIL: synthetic writer-quiescence integration failed (stage=${safeStage}, detail=${safeDetail}, cleanup=${safeCleanup}, name=${error?.name || 'Error'}, sqlstate=${safeCode}).`);
   process.exitCode = 1;
 });
+
