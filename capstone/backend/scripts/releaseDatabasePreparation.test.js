@@ -28,6 +28,9 @@ const PREFLIGHT_DIAGNOSTIC_OPERATIONS = new Set([
   'restricted-acl-owner-retrieval', 'restricted-acl-rule-enumeration',
   'restricted-acl-grant-verification',
 ]);
+const PREFLIGHT_DIAGNOSTIC_DETAILS = new Set([
+  'backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine',
+]);
 const parsePreflightDiagnosticTrace = (output = '') => {
   const stack = [];
   let markerCount = 0;
@@ -60,7 +63,45 @@ const parsePreflightDiagnosticTrace = (output = '') => {
     invalidReason: invalidReason || (markerCount === 0 ? 'missing' : 'none'),
   };
 };
+const parsePreflightDiagnosticDetailTrace = (output = '') => {
+  const stack = [];
+  let markerCount = 0;
+  let lastCompletedDetail = 'none';
+  let invalidReason = null;
+  for (const line of String(output).split(/\r?\n/)) {
+    if (!line.includes('TQ_PREFLIGHT_DETAIL:')) continue;
+    const match = line.match(/^TQ_PREFLIGHT_DETAIL:(begin|complete):([a-z0-9-]+)$/);
+    if (!match) { invalidReason = 'malformed'; break; }
+    const [, phase, operation] = match;
+    if (!PREFLIGHT_DIAGNOSTIC_DETAILS.has(operation)) { invalidReason = 'unknown-operation'; break; }
+    markerCount += 1;
+    if (phase === 'begin') stack.push(operation);
+    else if (stack.at(-1) !== operation) { invalidReason = 'out-of-order'; break; }
+    else { stack.pop(); lastCompletedDetail = operation; }
+  }
+  const detailTraceValid = markerCount > 0 && invalidReason === null;
+  return { markerCount, lastCompletedDetail, currentDetail: detailTraceValid ? (stack.at(-1) || 'none') : 'none', detailTraceValid, traceComplete: detailTraceValid && stack.length === 0, invalidReason: invalidReason || (markerCount === 0 ? 'missing' : 'none') };
+};
 
+test('preflight diagnostic detail parser validates fixed sub-operations and partial traces', () => {
+  const complete = parsePreflightDiagnosticDetailTrace([
+    'TQ_PREFLIGHT_DETAIL:begin:backend-root-path-normalization',
+    'TQ_PREFLIGHT_DETAIL:complete:backend-root-path-normalization',
+    'TQ_PREFLIGHT_DETAIL:begin:backend-root-directory-check',
+    'TQ_PREFLIGHT_DETAIL:complete:backend-root-directory-check',
+    'TQ_PREFLIGHT_DETAIL:begin:validator-module-path-combine',
+    'TQ_PREFLIGHT_DETAIL:complete:validator-module-path-combine',
+  ].join('\n'));
+  assert.equal(complete.detailTraceValid, true);
+  assert.equal(complete.traceComplete, true);
+  assert.equal(complete.lastCompletedDetail, 'validator-module-path-combine');
+  const partial = parsePreflightDiagnosticDetailTrace('TQ_PREFLIGHT_DETAIL:begin:backend-root-path-normalization\r\n');
+  assert.equal(partial.detailTraceValid, true);
+  assert.equal(partial.traceComplete, false);
+  assert.equal(partial.currentDetail, 'backend-root-path-normalization');
+  for (const invalid of ['TQ_PREFLIGHT_DETAIL:begin:unknown-operation','TQ_PREFLIGHT_DETAIL:complete:backend-root-path-normalization','TQ_PREFLIGHT_DETAIL:begin:backend-root-directory-check extra=value']) assert.equal(parsePreflightDiagnosticDetailTrace(invalid).detailTraceValid, false);
+  assert.doesNotMatch(JSON.stringify(parsePreflightDiagnosticDetailTrace('credential=hidden')), /credential|hidden/i);
+});
 test('preflight diagnostic parser accepts complete and partial fixed-stage traces', () => {
   const complete = parsePreflightDiagnosticTrace([
     'TQ_PREFLIGHT_STAGE:begin:preflight-entry',
@@ -124,6 +165,11 @@ test('preflight diagnostic markers are opt-in, fixed-label, and cover the guarde
     assert.match(source, /\[Console\]::Error\.WriteLine\(/);
     assert.match(source, /\[Console\]::Error\.Flush\(\)/);
   }
+  assert.match(script, /function Write-PreflightDiagnosticDetail/);
+  assert.match(script, /\[System\.IO\.Path\]::GetFullPath\(\$PSScriptRoot\)/);
+  assert.match(script, /\[System\.IO\.Directory\]::GetParent\(\$scriptDirectory\)/);
+  assert.match(script, /\[System\.IO\.Directory\]::Exists\(\$backendRoot\)/);
+  for (const detail of ['backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine']) assert.ok(script.includes(detail));
   for (const operation of [
     'security-module-import', 'get-acl-command-resolution', 'validator-module-import',
     'repository-root-lookup', 'ambient-libpq-check', 'psql-path-check',
@@ -365,6 +411,7 @@ test('PowerShell preflight accepts only an explicit matching source SHA before t
     const elapsedMs = Date.now() - startedAt;
     const timedOut = result.error?.code === 'ETIMEDOUT';
     const trace = parsePreflightDiagnosticTrace(result.stderr || '');
+    const detailTrace = parsePreflightDiagnosticDetailTrace(result.stderr || '');
     return {
       ...result,
       elapsedMs,
@@ -372,6 +419,7 @@ test('PowerShell preflight accepts only an explicit matching source SHA before t
       exitCode: result.status,
       outputComplete: !timedOut && !result.error,
       trace,
+      detailTrace,
     };
   };
   const outputOf = (result) => `${result.stdout || ''}\n${result.stderr || ''}`;
@@ -387,6 +435,10 @@ test('PowerShell preflight accepts only an explicit matching source SHA before t
     `signal=${result.signal || 'none'}`,
     `outputComplete=${result.outputComplete}`,
     `errorCode=${result.error?.code || 'none'}`,
+    `lastCompletedDetail=${result.detailTrace.lastCompletedDetail}`,
+    `currentDetail=${result.detailTrace.currentDetail}`,
+    `detailMarkerCount=${result.detailTrace.markerCount}`,
+    `detailTraceValid=${result.detailTrace.detailTraceValid}`,
   ].join('; ');
 
   const missingSha = invoke(undefined);
@@ -412,6 +464,9 @@ test('PowerShell preflight accepts only an explicit matching source SHA before t
   assert.equal(mismatchedSha.trace.traceComplete, false,
     'the failing source comparison should remain the current incomplete operation');
   assert.equal(mismatchedSha.trace.currentOperation, 'source-head-comparison', diagnosticSummary(mismatchedSha));
+  assert.equal(mismatchedSha.detailTrace.detailTraceValid, true, diagnosticSummary(mismatchedSha));
+  assert.equal(mismatchedSha.detailTrace.traceComplete, true, diagnosticSummary(mismatchedSha));
+  assert.equal(mismatchedSha.detailTrace.lastCompletedDetail, 'validator-module-path-combine', diagnosticSummary(mismatchedSha));
   assert.equal(mismatchedSha.trace.lastCompletedOperation, 'source-head-lookup', diagnosticSummary(mismatchedSha));
   assert.equal(fs.existsSync(callMarker), false, 'a SHA mismatch must stop before invoking psql');
 

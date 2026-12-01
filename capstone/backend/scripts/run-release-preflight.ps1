@@ -52,14 +52,38 @@ function Write-PreflightDiagnosticStage {
   }
 }
 
+function Write-PreflightDiagnosticDetail {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory=$true)][ValidateSet('begin','complete')][string]$Phase,
+    [Parameter(Mandatory=$true)][ValidateSet(
+      'backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine'
+    )][string]$Operation
+  )
+  if ($env:TQ_RELEASE_PREFLIGHT_DIAGNOSTICS -ceq '1') {
+    [Console]::Error.WriteLine("TQ_PREFLIGHT_DETAIL:$Phase`:$Operation")
+    [Console]::Error.Flush()
+  }
+}
+
 Write-PreflightDiagnosticStage -Phase 'begin' -Operation 'preflight-entry'
 $ErrorActionPreference = 'Stop'
 $expectedRole = 'tq_release_preflight_reader'
 Write-PreflightDiagnosticStage -Phase 'complete' -Operation 'preflight-entry'
 
 Write-PreflightDiagnosticStage -Phase 'begin' -Operation 'backend-root-resolution'
-$backendRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$validationModule = Join-Path $PSScriptRoot 'backupRestoreRehearsal.validation.psm1'
+Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'backend-root-path-normalization'
+$scriptDirectory = [System.IO.Path]::GetFullPath($PSScriptRoot)
+$backendRootInfo = [System.IO.Directory]::GetParent($scriptDirectory)
+if ($null -eq $backendRootInfo) { throw 'STOP: backend root directory could not be resolved.' }
+$backendRoot = $backendRootInfo.FullName
+Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'backend-root-path-normalization'
+Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'backend-root-directory-check'
+if (-not [System.IO.Directory]::Exists($backendRoot)) { throw 'STOP: backend root directory could not be resolved.' }
+Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'backend-root-directory-check'
+Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'validator-module-path-combine'
+$validationModule = [System.IO.Path]::Combine($scriptDirectory, 'backupRestoreRehearsal.validation.psm1')
+Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'validator-module-path-combine'
 Write-PreflightDiagnosticStage -Phase 'complete' -Operation 'backend-root-resolution'
 
 Write-PreflightDiagnosticStage -Phase 'begin' -Operation 'validator-module-path-check'
