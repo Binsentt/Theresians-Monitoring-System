@@ -108,11 +108,95 @@ independent least-privilege approval. Review actual PUBLIC privileges, routines,
 triggers, row scope, teacher assignments and Parent linkage before provisioning.
 No assumption of RLS enforcement by the reported superuser is acceptable.
 
+## Separate Owner/Team emergency metadata mode (development candidate)
+
+`Invoke-OwnerTeamProductionMetadata.ps1` and `OwnerTeamAuthorization.psm1` are a
+separate authority path. The original `Invoke-ProductionMetadata.ps1` and its
+independent-review record format remain unchanged. The Owner/Team runner does not
+write to, synthesize, or accept an `independentReviewer` field. Its exact scope is
+one read-only service-bound metadata inspection; it cannot authorize role changes,
+Railway configuration changes, deployment, backups, or migrations.
+
+The Owner/Team authority record must identify Vincent Angelo Tafalla as the
+Capstone Owner, bind the exact Website source, runner, module, SQL, relay, target,
+and runtime evidence hashes, identify the authority basis, acknowledge that
+independent technical approval has not been authenticated, and accept that
+residual risk. A separate one-use session record must bind the authority-record
+hash, exact operation scope, unique attempt ID, and expiry. Both records and the
+authority-basis evidence file must be protected outside the repository. The
+validator rejects repository ownership as the authority basis, self-asserted or
+unverified authority, mismatched evidence, stale verification, expired records,
+non-`verify-full` TLS, non-read-only scope, and reused attempt markers.
+
+For this mode, the allowed authority basis is the service owner's authenticated
+Railway account and access to the exact personal-workspace project. Railway MCP
+`whoami` matched the account previously confirmed by the owner, the
+`overflowing-insight` project was listed as accessible, and its workspace was
+identified as personal. This supports account control for the requested service
+operation. It does not establish an institutional mandate, and the authority
+record must keep `institutionalMandateClaimed` false. GitHub repository ownership
+alone is insufficient. The operator must retain the actual Railway identity and
+project evidence and verify that authority basis before recording it. No
+production authority or one-use execution records are created by this code task.
+
+The authority JSON has exactly these fields: `schemaVersion`, `authorityMode`,
+`status`, `scope`, `operation`, `authorizerIdentity`, `authorizerRole`,
+`authorityBasisKind`, `authorityBasisEvidenceSha256`, `authorityBasisVerified`,
+`authorityBasisVerificationMethod`, `authorityBasisVerifiedUtc`,
+`authorityBasisExpiresUtc`, `institutionalMandateClaimed`,
+`independentTechnicalApprovalAuthenticated`,
+`independentTechnicalApprovalAcknowledgement`, `residualRiskAccepted`,
+`createdUtc`, `expiresUtc`, `attemptId`, and all artifact-binding fields below.
+The separate session JSON has exactly `schemaVersion`, `authorityMode`,
+`status`, `scope`, `authorityRecordSha256`, `authorizerIdentity`, `attemptId`,
+and `expiresUtc`. Runtime-role evidence has exactly `schemaVersion`,
+`websiteServiceId`, `runtimeRole`, `sourceKind`, and `verifiedUtc`; it contains
+the username only, never a URL or password. Timestamps are UTC ISO-8601 values.
+
+The artifact-binding fields are `candidateSha`, `runnerSha256`, `coreSha256`,
+`ownerSqlSha256`, `supplementSqlSha256`, `validatorSha256`, `relaySha256`,
+`relayLauncherSha256`, `boundedHelperSha256`,
+`ownerTeamAuthorizationValidatorSha256`, `targetBindingScheme`,
+`targetEvidenceSha256`, `runtimeRoleEvidenceSha256`, `runtimeRole`, `tlsMode`,
+and `readOnly`. The one-use scope is exactly
+`ONE_SERVICE_BOUND_PR50_METADATA_SESSION_V1` and permits only the combined
+read-only metadata inspection.
+
+The runner verifies protected-file ACLs, hashes, exact fields and freshness; it
+does not cryptographically authenticate a Railway MCP response. The owner must
+personally verify fresh authenticated Railway identity/project-access evidence
+before binding its hash. That supports service-account control for this service,
+not an institutional mandate or authority over other systems. Do not describe
+the Owner/Team route as independent review or institutional delegation.
+
+Authority and one-use session records expire within 30 minutes and bind fresh
+Railway target and Website runtime-role evidence. Runtime evidence has exactly
+`schemaVersion`, `websiteServiceId`, `runtimeRole`, `sourceKind`, and `verifiedUtc`;
+the runner rejects a missing/extra field, wrong service or username, non-dashboard
+source, malformed timestamp, future timestamp, or evidence older than 30 minutes.
+Collect those short-lived records together only when execution is ready. The
+previously reported runtime username `postgres` is not presumed current; refresh
+username-only evidence then.
+The `pg_catalog.pg_roles` existence check inspects the currently configured role.
+It does not require provisioning the future dedicated Website runtime role before
+metadata inspection, and `postgres` must never be deployed as the Website runtime
+role. Role provisioning, TLS/limited-mode configuration, and deployment each
+require their own explicit operation authorization.
+
+The current Owner/Team request authorizes engineering and synthetic validation
+only. It does not authorize a production connection. This runner still uses the
+pinned source and native-tool hashes, exact service-bound target, protected
+certificate and credentials, read-only SQL transaction, bounded execution,
+completion/rollback checks, protected journal, one-use attempt marker, and relay
+cleanup verification. Synthetic tests establish neither production compatibility
+nor institutional authority.
+
 ## Short execution sequence after external gates
 
-1. Incorporate Railway Support's authoritative target evidence; obtain qualified
-   independent code/SQL/runtime-role review for exact artifacts and source.
-2. Separately authorize one combined owner metadata session. No password change,
+1. Use one truthfully named authority path: the existing artifact-bound
+   independent-review record, or the separate Owner/Team record with verified
+   owner-account authority evidence. Do not claim an institutional mandate.
+2. Separately authorize one combined owner metadata session through that path. No password change,
    restricted-reader substitution, backup or deployment is implied.
 3. Review its protected schema/role/routine findings. If compatible, authorize
    only the required dedicated Website role/configuration and exact candidate

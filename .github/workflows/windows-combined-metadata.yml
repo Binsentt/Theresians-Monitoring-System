@@ -1,7 +1,9 @@
 name: Windows combined metadata PostgreSQL 18
 on:
   push:
-    branches: [codex/pr50-metadata-runtime-ci-20261130]
+    branches:
+      - codex/pr50-metadata-runtime-ci-20261130
+      - codex/owner-team-authority-mode-20261201
     paths:
       - '.github/workflows/windows-combined-metadata.yml'
       - 'capstone/backend/scripts/metadataExecution/**'
@@ -53,6 +55,10 @@ jobs:
           if($LASTEXITCODE -ne 0) { throw 'Production rejection tests failed' }
           & powershell -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/ServiceBoundTargetEvidence.test.ps1
           if($LASTEXITCODE -ne 0) { throw 'Service-bound target tests failed' }
+          & powershell -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/OwnerTeamAuthorization.test.ps1
+          if($LASTEXITCODE -ne 0) { throw 'Owner/Team authorization contract tests failed' }
+          & powershell -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/OwnerTeamProductionGates.test.ps1
+          if($LASTEXITCODE -ne 0) { throw 'Owner/Team production gate tests failed' }
       - name: PowerShell 7 contracts and real native lifecycle
         shell: pwsh
         run: |
@@ -68,6 +74,10 @@ jobs:
           if($LASTEXITCODE -ne 0) { throw 'Production rejection tests failed' }
           & pwsh -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/ServiceBoundTargetEvidence.test.ps1
           if($LASTEXITCODE -ne 0) { throw 'Service-bound target tests failed' }
+          & pwsh -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/OwnerTeamAuthorization.test.ps1
+          if($LASTEXITCODE -ne 0) { throw 'Owner/Team authorization contract tests failed' }
+          & pwsh -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/OwnerTeamProductionGates.test.ps1
+          if($LASTEXITCODE -ne 0) { throw 'Owner/Team production gate tests failed' }
       - name: Real Windows PostgreSQL 18 TLS combined execution and failure paths
         shell: pwsh
         timeout-minutes: 8
