@@ -57,7 +57,16 @@ function Write-PreflightDiagnosticDetail {
   param(
     [Parameter(Mandatory=$true)][ValidateSet('begin','complete')][string]$Phase,
     [Parameter(Mandatory=$true)][ValidateSet(
-      'backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine'
+      'backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine',
+      'connection-environment-capture',
+      'connection-environment-apply',
+      'psql-helper-definition',
+      'preflight-status-output',
+      'psql-argument-preparation',
+      'psql-native-invocation',
+      'role-audit-session',
+      'pre-migration-026-session',
+      'post-migration-session'
     )][string]$Operation
   )
   if ($env:TQ_RELEASE_PREFLIGHT_DIAGNOSTICS -ceq '1') {
@@ -185,15 +194,21 @@ if ($LASTEXITCODE -ne 0 -or $sourceStatus.Count -gt 0) {
 }
 Write-PreflightDiagnosticStage -Phase 'complete' -Operation 'reviewed-input-cleanliness'
 
+Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'connection-environment-capture'
 $previousServiceFile = $env:PGSERVICEFILE
 $previousPassfile = $env:PGPASSFILE
 $previousPgOptions = $env:PGOPTIONS
+Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'connection-environment-capture'
 try {
+  Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'connection-environment-apply'
   $env:PGSERVICEFILE = $serviceFile
   $env:PGPASSFILE = $passfile
   $env:PGOPTIONS = '-c default_transaction_read_only=on -c statement_timeout=10000 -c lock_timeout=2000'
+  Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'connection-environment-apply'
 
+  Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-helper-definition'
   function Invoke-ReviewedPsqlFile([string]$FileName) {
+    Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-argument-preparation'
     $file = Join-Path $PSScriptRoot $FileName
     if (-not [System.IO.File]::Exists($file)) { throw "STOP: reviewed SQL file is missing: $FileName" }
     $arguments = @(
@@ -205,22 +220,34 @@ try {
       '-v', "expected_server_port=$ExpectedServerPort",
       '-f', $file
     )
+    Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-argument-preparation'
+    Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-native-invocation'
     $output = & $PsqlPath @arguments 2>&1
     $exitCode = $LASTEXITCODE
+    Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-native-invocation'
     foreach ($line in $output) { Write-Output $line }
     if ($exitCode -ne 0) { throw "STOP: $FileName returned psql exit code $exitCode." }
   }
+  Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-helper-definition'
 
+  Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'preflight-status-output'
   Write-Output "Reviewed release source: $sourceHead"
   Write-Output 'Verified reviewed SQL and migration inputs are tracked and clean.'
   Write-Output 'Running catalog-only least-privilege role audit.'
+  Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'preflight-status-output'
+  Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'role-audit-session'
   Invoke-ReviewedPsqlFile 'release-preflight-role-audit.sql'
+  Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'role-audit-session'
   if ($Stage -eq 'PreMigration026') {
     Write-Output 'Running the read-only migration-026 prerequisite preflight.'
+    Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'pre-migration-026-session'
     Invoke-ReviewedPsqlFile 'release-migration-026-prerequisite-preflight.sql'
+    Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'pre-migration-026-session'
   } else {
     Write-Output 'Running the current-main post-migration schema preflight.'
+    Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'post-migration-session'
     Invoke-ReviewedPsqlFile 'release-migration-preflight.sql'
+    Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'post-migration-session'
   }
   Write-Output 'PASS: both read-only preflight scripts completed successfully.'
 }

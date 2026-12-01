@@ -30,6 +30,15 @@ const PREFLIGHT_DIAGNOSTIC_OPERATIONS = new Set([
 ]);
 const PREFLIGHT_DIAGNOSTIC_DETAILS = new Set([
   'backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine',
+  'connection-environment-capture',
+  'connection-environment-apply',
+  'psql-helper-definition',
+  'preflight-status-output',
+  'psql-argument-preparation',
+  'psql-native-invocation',
+  'role-audit-session',
+  'pre-migration-026-session',
+  'post-migration-session',
 ]);
 const parsePreflightDiagnosticTrace = (output = '') => {
   const stack = [];
@@ -195,7 +204,12 @@ test('preflight diagnostic markers are opt-in, fixed-label, and cover the guarde
   const ambientBlock = script.slice(ambientBlockStart, ambientBlockEnd);
   assert.match(ambientBlock, /\[System\.Environment\]::GetEnvironmentVariables\(\)/);
   assert.doesNotMatch(ambientBlock, /Test-Path\s+\$environmentPath/);
-  for (const detail of ['backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine']) assert.ok(script.includes(detail));
+  for (const detail of ['backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine', 'connection-environment-capture', 'connection-environment-apply', 'psql-helper-definition', 'preflight-status-output', 'psql-argument-preparation', 'psql-native-invocation', 'role-audit-session', 'pre-migration-026-session', 'post-migration-session']) assert.ok(script.includes(detail));
+  const nativeBegin = script.indexOf("Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-native-invocation'");
+  const nativeCall = script.indexOf('$output = & $PsqlPath');
+  const nativeComplete = script.indexOf("Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-native-invocation'");
+  assert.ok(nativeBegin >= 0 && nativeBegin < nativeCall && nativeCall < nativeComplete,
+    'native psql invocation must be bounded by fixed diagnostic markers');
   for (const operation of [
     'security-module-import', 'get-acl-command-resolution', 'validator-module-import',
     'repository-root-lookup', 'ambient-libpq-check', 'psql-path-check',
@@ -452,7 +466,7 @@ test('PowerShell preflight accepts only an explicit matching source SHA before t
   const outputOf = (result) => `${result.stdout || ''}\n${result.stderr || ''}`;
   const diagnosticSummary = (result) => {
     const callText = fs.existsSync(callMarker) ? fs.readFileSync(callMarker, 'utf8') : '';
-    const psqlStubCallCount = callText.split(/\\r?\\n/).filter((line) => line === 'invoked').length;
+    const psqlStubCallCount = callText.split(/\r?\n/).filter((line) => line === 'invoked').length;
     const capturedOutput = String(result.stdout || '');
     return [
       `lastCompletedOperation=${result.trace.lastCompletedOperation}`,
@@ -470,8 +484,8 @@ test('PowerShell preflight accepts only an explicit matching source SHA before t
       `currentDetail=${result.detailTrace.currentDetail}`,
       `detailMarkerCount=${result.detailTrace.markerCount}`,
       `detailTraceValid=${result.detailTrace.detailTraceValid}`,
-      `roleAuditOutputSeen=${/Running catalog-only least-privilege role audit\\./.test(capturedOutput)}`,
-      `preflightOutputSeen=${/Running the read-only migration-026 prerequisite preflight\\./.test(capturedOutput)}`,
+      `roleAuditOutputSeen=${/Running catalog-only least-privilege role audit\./.test(capturedOutput)}`,
+      `preflightOutputSeen=${/Running the read-only migration-026 prerequisite preflight\./.test(capturedOutput)}`,
       `psqlStubCallCount=${psqlStubCallCount}`,
     ].join('; ');
   };
@@ -570,6 +584,8 @@ test('PowerShell preflight accepts only an explicit matching source SHA before t
     assert.equal(fs.existsSync(callMarker), false);
   } else {
     assert.equal(matchingSha.status, 0, diagnosticSummary(matchingSha));
+    assert.equal(matchingSha.detailTrace.traceComplete, true, diagnosticSummary(matchingSha));
+    assert.equal(matchingSha.detailTrace.lastCompletedDetail, 'pre-migration-026-session', diagnosticSummary(matchingSha));
     assert.equal(fs.readFileSync(callMarker, 'utf8').trim().split(/\r?\n/).length, 2,
       'the matching SHA path should invoke only the harmless psql stub twice');
   }
