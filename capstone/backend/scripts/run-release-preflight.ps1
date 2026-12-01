@@ -273,7 +273,8 @@ try {
     Invoke-ReviewedPsqlFile 'release-migration-preflight.sql'
     Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'post-migration-session'
   }
-  Write-Output 'PASS: both read-only preflight scripts completed successfully.'
+  [Console]::Out.WriteLine('PASS: both read-only preflight scripts completed successfully.')
+  [Console]::Out.Flush()
 }
 finally {
   if ($null -eq $previousServiceFile) { Remove-Item Env:PGSERVICEFILE -ErrorAction SilentlyContinue } else { $env:PGSERVICEFILE = $previousServiceFile }
