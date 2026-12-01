@@ -174,6 +174,17 @@ test('preflight diagnostic markers are opt-in, fixed-label, and cover the guarde
   assert.match(script, /\[System\.IO\.File\]::Exists\(\$PsqlPath\)/);
   assert.match(script, /\[System\.IO\.File\]::Exists\(\$file\)/);
   assert.doesNotMatch(script, /Test-Path\s+-LiteralPath\s+\$(?:validationModule|PsqlPath|file)/);
+  const reparseStart = validation.indexOf('function Assert-NoReparsePointPath');
+  const reparseEnd = validation.indexOf('\nfunction ', reparseStart + 10);
+  const reparseCheck = validation.slice(reparseStart, reparseEnd);
+  assert.match(reparseCheck, /\[System\.IO\.File\]::GetAttributes\(\$current\)/);
+  assert.doesNotMatch(reparseCheck, /Test-Path|Get-Item/);
+  const credentialStart = validation.indexOf('function Assert-ReviewedPreflightCredentialFiles');
+  const credentialEnd = validation.indexOf('\nfunction ', credentialStart + 10);
+  const credentialCheck = validation.slice(credentialStart, credentialEnd);
+  assert.match(credentialCheck, /\[System\.IO\.Directory\]::Exists\(\$RepositoryRoot\)/);
+  assert.match(credentialCheck, /\[System\.IO\.File\]::GetAttributes\(\$fullPath\)/);
+  assert.doesNotMatch(credentialCheck, /Test-Path|Resolve-Path|Get-Item/);
   const validatorModuleFileCheck = script.indexOf('[System.IO.File]::Exists($validationModule)');
   const validatorModuleImport = script.indexOf('Import-Module $validationModule -Force');
   assert.ok(validatorModuleFileCheck >= 0 && validatorModuleImport > validatorModuleFileCheck,

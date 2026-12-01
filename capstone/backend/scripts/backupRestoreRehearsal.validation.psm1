@@ -407,11 +407,17 @@ function Assert-NoReparsePointPath {
   $relative = $full.Substring($root.Length)
   $separators = [char[]]@([System.IO.Path]::DirectorySeparatorChar,[System.IO.Path]::AltDirectorySeparatorChar)
   foreach ($part in $relative.Split($separators,[System.StringSplitOptions]::RemoveEmptyEntries)) {
-    $current = Join-Path $current $part
-    if (Test-Path -LiteralPath $current) {
-      $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
-      Assert-NoReparsePointAttributes -Attributes $item.Attributes
-    } else { break }
+    $current = [System.IO.Path]::Combine($current, $part)
+    try {
+      $attributes = [System.IO.File]::GetAttributes($current)
+    } catch [System.IO.FileNotFoundException] {
+      break
+    } catch [System.IO.DirectoryNotFoundException] {
+      break
+    } catch {
+      throw 'STOP: a storage path component cannot be inspected for reparse points.'
+    }
+    Assert-NoReparsePointAttributes -Attributes $attributes
   }
   return $full
 }
@@ -487,10 +493,11 @@ function Assert-ReviewedPreflightCredentialFiles {
   )
 
   Write-PreflightDiagnosticStage -Phase 'begin' -Operation 'credential-repository-root-validation'
-  if (-not (Test-Path -LiteralPath $RepositoryRoot -PathType Container)) {
+  if (-not [System.IO.Directory]::Exists($RepositoryRoot)) {
     throw 'STOP: reviewed repository root is missing or is not a directory.'
   }
-  $repositoryFullPath = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $RepositoryRoot -ErrorAction Stop).Path).TrimEnd('\')
+  [void](Assert-NoReparsePointPath -Path $RepositoryRoot)
+  $repositoryFullPath = [System.IO.Path]::GetFullPath($RepositoryRoot).TrimEnd('\')
   Write-PreflightDiagnosticStage -Phase 'complete' -Operation 'credential-repository-root-validation'
   $validatedPaths = [ordered]@{}
   foreach ($entry in @(
@@ -503,11 +510,15 @@ function Assert-ReviewedPreflightCredentialFiles {
     $fullPath = Assert-NoReparsePointPath -Path $entry.Path
     Write-PreflightDiagnosticStage -Phase 'complete' -Operation ($operationPrefix + '-path-reparse-validation')
     Write-PreflightDiagnosticStage -Phase 'begin' -Operation ($operationPrefix + '-existence-validation')
-    if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) { throw "STOP: required $($entry.Name) file is missing or is not a regular file." }
+    try {
+      $attributes = [System.IO.File]::GetAttributes($fullPath)
+    } catch {
+      throw "STOP: required $($entry.Name) file is missing or cannot be inspected."
+    }
     Write-PreflightDiagnosticStage -Phase 'complete' -Operation ($operationPrefix + '-existence-validation')
     Write-PreflightDiagnosticStage -Phase 'begin' -Operation ($operationPrefix + '-attributes-validation')
-    $item = Get-Item -LiteralPath $fullPath -Force -ErrorAction Stop
-    if ($item.PSIsContainer -or (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+    if ((($attributes -band [System.IO.FileAttributes]::Directory) -ne 0) -or
+        (($attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
       throw "STOP: $($entry.Name) must be a regular file without reparse attributes."
     }
     Write-PreflightDiagnosticStage -Phase 'complete' -Operation ($operationPrefix + '-attributes-validation')
@@ -524,7 +535,7 @@ function Assert-ReviewedPreflightCredentialFiles {
     Write-PreflightDiagnosticStage -Phase 'complete' -Operation ($operationPrefix + '-file-acl-validation')
 
     Write-PreflightDiagnosticStage -Phase 'begin' -Operation ($operationPrefix + '-resolved-path-validation')
-    $resolvedPath = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $fullPath -ErrorAction Stop).Path)
+    $resolvedPath = [System.IO.Path]::GetFullPath($fullPath)
     Write-PreflightDiagnosticStage -Phase 'complete' -Operation ($operationPrefix + '-resolved-path-validation')
     $repositoryPrefix = $repositoryFullPath + [System.IO.Path]::DirectorySeparatorChar
     if ($resolvedPath.Equals($repositoryFullPath, [System.StringComparison]::OrdinalIgnoreCase) -or
