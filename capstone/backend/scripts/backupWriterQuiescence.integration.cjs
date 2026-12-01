@@ -384,9 +384,8 @@ async function main() {
     assert.equal(Number(sequenceStateAfterSetval.rows[0].last_value), 900,
       'setval must mutate non-MVCC sequence state while the table/catalog barrier is held');
     assert.equal(sequenceStateAfterSetval.rows[0].is_called, true);
-    await sequenceMutator.end();
-    liveClients.delete(sequenceMutator);
-    sequenceMutator = null;
+    // Keep this session connected but idle so the post-REVOKE check covers
+    // an already-open client with no active transaction.
     const tableStateWhileLocked = await admin.query(`SELECT count(*)::integer AS rows, min(value)::integer AS min_value FROM ${quoteIdent(SCHEMA)}."progress"`);
     assert.equal(Number(tableStateWhileLocked.rows[0].rows), 1);
     assert.equal(Number(tableStateWhileLocked.rows[0].min_value), 1);
