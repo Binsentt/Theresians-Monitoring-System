@@ -217,8 +217,13 @@ async function main() {
       'the exact-session inventory must include the inherited writer identity');
     assert.ok(inheritedSession.xact_start, 'the session inventory must identify an open transaction');
     assert.ok(Object.hasOwn(inheritedSession, 'leader_pid'), 'the session inventory must expose the parallel-worker leader relation');
-    assert.ok(assessmentRows[7]?.some((row) => row.pid === settableIdentity.pid && row.backend_start === settableIdentity.backendStart && row.login_role === SET_MEMBER && row.login_role_can_write === true),
-      'the exact-session inventory must account for a session that can SET ROLE to a writer');
+    const settableSession = assessmentRows[7]?.find((row) => row.pid === settableIdentity.pid && row.backend_start === settableIdentity.backendStart);
+    assert.ok(settableSession,
+      'the exact-session inventory must include the SET ROLE writer PID and backend start');
+    assert.equal(settableSession.login_role, SET_MEMBER,
+      `the SET ROLE session must retain its login identity; observed=${settableSession.login_role}`);
+    assert.equal(settableSession.login_role_can_write, true,
+      `the SET ROLE session must be classified as a writer; observed=${settableSession.login_role_can_write}`);
     const parallelSession = assessmentRows[7]?.find((row) => row.pid === parallelWorker.pid);
     assert.ok(parallelSession,
       'the exact-session inventory must include a parallel worker observed in the target database');
