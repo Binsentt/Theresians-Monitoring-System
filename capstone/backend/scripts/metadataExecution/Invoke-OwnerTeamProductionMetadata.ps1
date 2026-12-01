@@ -31,7 +31,7 @@ $supplementSha = '130031A58E4C9FAD697DCFB74C6A35D83CEA012C051A1949DFEE269642618C
 $moduleSha = 'BCC733DF006A93352D4066CEA17829C82E297B7C723482474BDD0AC6522C8145'
 $relaySha = '9F670556BFA89F12706C47CC84A01F9B7600B3C27CA0EBCFFF893D53CC26347E'
 $boundedSha = '6787FCD42ABAFA433967B028647CA45105933F1B4179CD31BA72A28A6C793442'
-$ownerTeamAuthorizationModuleSha = 'CE300784EB298336C4D2E4AA11DE904197224DD0EB1A69530D027D19DBD73B60'
+$ownerTeamAuthorizationModuleSha = 'D8432E59051D03B1DB0AB1947D3ADB15E776EFB90185943B18644B44EB0B3262'
 $nativeClientModuleSha = '5015FB2EAB0F9CBEB573AF2DC94BC6EA3D96BD0E591C47B51311D887AA27A8EB'
 $nativeArchiveSha256 = 'E2246BA91D22345BC3D017586C09EDE52D9DF180B1EEB480F050445F1CAD84E2'
 $nativeManifestSha256 = 'A67C9811F6C42F2BD34C662C9BBD86709D64692EE0711C44A5500BE6B857B5C9'
@@ -79,7 +79,8 @@ function Assert-PinnedEvidence {
   if ($Sha -notmatch '^[0-9A-Fa-f]{64}$') { throw "STOP: $Label independent hash missing." }
   [void](Assert-TqProtectedLocalFile -PathValue $Path -Label $Label -RepositoryRoot $repo -CurrentUserSid $CurrentUserSid)
   Assert-Hash -Path $Path -Expected $Sha -Label $Label
-  return [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true)) | ConvertFrom-Json -ErrorAction Stop
+  $json = [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true))
+  return OwnerTeamAuthorization\ConvertFrom-TqOwnerEvidenceJson -Json $json
 }
 
 function Assert-ServiceBoundTargetEvidence {

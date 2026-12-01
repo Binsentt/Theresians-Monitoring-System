@@ -58,6 +58,8 @@ jobs:
           if($LASTEXITCODE -ne 0) { throw 'Service-bound target tests failed' }
           & powershell -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/OwnerTeamAuthorization.test.ps1
           if($LASTEXITCODE -ne 0) { throw 'Owner/Team authorization contract tests failed' }
+          & powershell -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/OwnerTeamEvidenceJson.test.ps1
+          if($LASTEXITCODE -ne 0) { throw 'Owner/Team JSON evidence tests failed' }
           & powershell -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/OwnerTeamProductionGates.test.ps1
           if($LASTEXITCODE -ne 0) { throw 'Owner/Team production gate tests failed' }
           & powershell -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/NativePostgresClient.test.ps1
@@ -79,6 +81,8 @@ jobs:
           if($LASTEXITCODE -ne 0) { throw 'Service-bound target tests failed' }
           & pwsh -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/OwnerTeamAuthorization.test.ps1
           if($LASTEXITCODE -ne 0) { throw 'Owner/Team authorization contract tests failed' }
+          & pwsh -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/OwnerTeamEvidenceJson.test.ps1
+          if($LASTEXITCODE -ne 0) { throw 'Owner/Team JSON evidence tests failed' }
           & pwsh -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/OwnerTeamProductionGates.test.ps1
           if($LASTEXITCODE -ne 0) { throw 'Owner/Team production gate tests failed' }
           & pwsh -NoLogo -NoProfile -NonInteractive -File capstone/backend/scripts/metadataExecution/NativePostgresClient.test.ps1

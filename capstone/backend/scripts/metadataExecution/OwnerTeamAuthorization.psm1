@@ -8,12 +8,87 @@ function Test-TqPinnedDigest([object]$Value, [int]$Length) {
   return ([string]$Value -match "^[0-9A-Fa-f]{$Length}$")
 }
 
+function ConvertFrom-TqOwnerJsonValue([object]$Value) {
+  if ($null -eq $Value) { return $null }
+  if ($Value -is [System.Collections.IDictionary]) {
+    $properties = [ordered]@{}
+    foreach ($key in $Value.Keys) {
+      $properties[[string]$key] = ConvertFrom-TqOwnerJsonValue $Value[$key]
+    }
+    return [pscustomobject]$properties
+  }
+  if ($Value -is [Array]) {
+    $items = New-Object 'object[]' $Value.Length
+    for ($index = 0; $index -lt $Value.Length; $index++) {
+      $items[$index] = ConvertFrom-TqOwnerJsonValue $Value[$index]
+    }
+    return ,$items
+  }
+  return $Value
+}
+
+function ConvertFrom-TqOwnerJsonElement([object]$Element) {
+  switch ($Element.ValueKind.ToString()) {
+    'Object' {
+      $properties = [ordered]@{}
+      foreach ($property in $Element.EnumerateObject()) {
+        $properties[$property.Name] = ConvertFrom-TqOwnerJsonElement $property.Value
+      }
+      return [pscustomobject]$properties
+    }
+    'Array' {
+      $items = New-Object 'System.Collections.Generic.List[object]'
+      foreach ($item in $Element.EnumerateArray()) {
+        $items.Add((ConvertFrom-TqOwnerJsonElement $item))
+      }
+      return ,$items.ToArray()
+    }
+    'String' { return $Element.GetString() }
+    'Number' {
+      [long]$integer = 0
+      if ($Element.TryGetInt64([ref]$integer)) { return $integer }
+      [decimal]$decimal = 0
+      if ($Element.TryGetDecimal([ref]$decimal)) { return $decimal }
+      return $Element.GetDouble()
+    }
+    'True' { return $true }
+    'False' { return $false }
+    'Null' { return $null }
+    default { throw 'OWNER_EVIDENCE_JSON_INVALID' }
+  }
+}
+
+function ConvertFrom-TqOwnerEvidenceJson([string]$Json) {
+  if ([string]::IsNullOrWhiteSpace($Json)) { throw 'OWNER_EVIDENCE_JSON_INVALID' }
+  try {
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+      Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
+      $serializer = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
+      $serializer.MaxJsonLength = 1048576
+      $serializer.RecursionLimit = 32
+      $parsed = $serializer.DeserializeObject($Json)
+      if ($parsed -isnot [System.Collections.IDictionary]) { throw 'OWNER_EVIDENCE_JSON_INVALID' }
+      return ConvertFrom-TqOwnerJsonValue $parsed
+    }
+
+    $document = [System.Text.Json.JsonDocument]::Parse($Json)
+    try {
+      if ($document.RootElement.ValueKind.ToString() -cne 'Object') { throw 'OWNER_EVIDENCE_JSON_INVALID' }
+      return ConvertFrom-TqOwnerJsonElement $document.RootElement
+    } finally {
+      $document.Dispose()
+    }
+  } catch {
+    throw 'OWNER_EVIDENCE_JSON_INVALID'
+  }
+}
+
 function ConvertTo-TqOwnerUtc([object]$Value, [string]$Code) {
-  if ([string]$Value -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z$') {
+  if ($Value -isnot [string] -or $Value -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z$') {
     Stop-TqOwnerAuthority $Code
   }
   try {
-    return [DateTimeOffset]::Parse([string]$Value,
+    return [DateTimeOffset]::Parse($Value,
       [Globalization.CultureInfo]::InvariantCulture,
       [Globalization.DateTimeStyles]::AssumeUniversal)
   } catch {
@@ -195,4 +270,4 @@ function Assert-TqOwnerTeamAuthorization {
   }
 }
 
-Export-ModuleMember -Function Assert-TqOwnerTeamAuthorization, Assert-TqRuntimeRoleEvidence
+Export-ModuleMember -Function Assert-TqOwnerTeamAuthorization, Assert-TqRuntimeRoleEvidence, ConvertFrom-TqOwnerEvidenceJson
