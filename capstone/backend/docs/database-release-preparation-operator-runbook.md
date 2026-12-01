@@ -6,7 +6,9 @@ migration, restart, deployment, or merge. Never place credentials, application
 rows, backup bytes, or routine definitions in GitHub, CI artifacts, chat, or
 ordinary logs.
 
-## Recovery status and source boundaries — 2026-11-28
+## Historical recovery snapshot — 2026-11-28
+
+The following status is historical and is not a current provider snapshot.
 
 - Production Website service `efe9f84c-7d05-4698-be00-452c22b47ec7` in
   `overflowing-insight/production` is **CRASHED** at deployment
@@ -41,6 +43,32 @@ ordinary logs.
   reports that database tools are not enabled for this account.
   Therefore managed backup and PITR availability are **unknown**. Do not enable
   PITR or change Railway settings under this runbook.
+
+## Current read-only Railway evidence — 2026-12-01
+
+The Railway control-plane snapshot for `overflowing-insight/production` reports
+the Website and PostgreSQL services **ONLINE**, each with one running replica,
+and no staged or applying environment changes. The current Website deployment
+is successful. PostgreSQL is online with an active public TCP proxy for its
+database port and a project/environment private endpoint. PostgreSQL also has
+a provider issue flag; its details were not inspected. No database connection,
+variable value, service log, or backup setting was read for this snapshot.
+
+The effective Railway Website `startCommand` currently reports
+`npm --prefix backend start`, while the repository's PR #51 maintenance
+configuration specifies `npm --prefix maintenance start`. Treat this as live
+configuration drift. Do not reconcile it, restart the service, or disable the
+TCP proxy during the temporary recovery operation. An online deployment does
+not establish which application behavior is being served, successful
+authentication, or absence of writers.
+
+The connected Railway account exposes a **personal workspace** but no
+subscription-plan field. The actual plan remains unknown. The current
+read-only metadata does not establish that a plan or service control can deny
+all private, public, privileged, background, and external writer paths while
+admitting only the approved backup connection. The Website and TCP proxy are
+live, so no permanent freeze or provider isolation step may begin until the
+temporary operator confirms its session and monitoring work are complete.
 
 The failed reader authentication must not be retried automatically. The PR #46
 change after the failure fixed local passfile matching guidance and added
@@ -231,7 +259,8 @@ The production backup script retains an unconditional hard-stop for
 remove this stop until a separate implementation and operational review prove
 an externally enforced writer freeze and before/after sequence evidence.
 
-The Website being crashed does not prove writes have stopped. Known potential
+The Website being crashed or online does not prove writes have stopped. The
+current Railway snapshot reports one running Website replica. Known potential
 writers in the checked-in application include:
 
 - Website account/session/OTP, parent-child, teacher assignment, content,
@@ -445,23 +474,26 @@ not occurred.
 
 ## 7. Railway backup/PITR and next gates
 
-Read-only service metadata currently confirms PostgreSQL online and Website
-crashed. It does not establish Railway backup/PITR configuration. The
+The current read-only snapshot above does not establish Railway backup/PITR
+configuration. The
 documented `railway postgres pitr status` command is read-only, but the last
 Codex CLI attempt could not reach Railway because of DNS/network failure. The
 owner may inspect the current Backups/PITR status in Railway dashboard or run
 the documented status command from their authenticated normal shell; do not
 enable PITR or change settings. Preserve sanitized status and timestamps only.
 
-The next smallest safe actions are:
+The next smallest safe actions, after the temporary metadata operation has
+finished and all its monitoring and sessions are confirmed stopped, are:
 
-1. Owner/DBA resolves the secure administrative connection prerequisite and,
-   under fresh explicit authorization, performs at most one password-only
-   synchronization followed by one restricted-reader authentication and
-   metadata-preflight attempt. The tested stdin `\\password` method avoids
-   browser clipboard ambiguity but requires a verified administrative
-   TLS-verified route and its already protected credential. No such route is
-   currently verified; no retry/reset is authorized now.
+1. Independently review the final protected `TQ_OPERATOR` executable, native
+   library manifest, supervisor and exact source pins. If the existing
+   one-use authorization is confirmed unused and still applies, the reviewed
+   `productionReaderPasswordOperator.cjs` path uses the Windows PostgreSQL 18
+   `PQchangePassword` worker over the already verified TLS route. Do not use
+   the historical stdin `\\password` wrapper. Do not create another password,
+   retry a failed authentication, or fall back to an administrator session.
+   Only after the synchronization completes with verified cleanup may the two
+   exact restricted-reader sessions in section 1 run once, in order.
 2. If preflight passes, produce the exact metadata-only database-size and
    migration/schema results. Have the owner verify current encrypted disk
    capacity and the backup destination checks.

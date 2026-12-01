@@ -327,7 +327,21 @@ the provider boundary or production role inventory.
    stop all its sessions before the permanent snapshot. Do not start a duplicate
    production metadata session. Its result is not restricted-reader
    authentication, a role/routine review, writer inventory, sequence proof or
-   migration eligibility.
+   migration eligibility. The sanitized handoff must reference the exact
+   execution source/artifact set and target-evidence record and include:
+   `operationOutcome`, `startedUtc`, `completedUtc`, `psqlStarted`,
+   `psqlExitCode`, `outputComplete`, `relayCleanup`,
+   `catalogOutput=PROTECTED_REVIEW_REQUIRED`, and a reference to the protected
+   catalog output. Preserve the runner's exact safe status fields
+   (`PR50_OWNER_TEAM_METADATA_SESSION`, `CATALOG_OUTPUT`, and
+   `RELAY_CLEANUP`). Include only source-defined Owner/Team metadata result
+   labels with sanitized pass/fail/count/fingerprint values; do not invent
+   fields or copy SQL stdout, raw identifiers, routine definitions, grants,
+   application rows, credentials, or connection material. Bind this to the
+   database target fingerprint and server version in the restricted record.
+   Add `temporaryMonitoringStoppedUtc` and `allTemporarySessionsClosed` only
+   after the temporary operator verifies them. Relay cleanup alone is not proof
+   that monitoring or every database session has stopped.
 2. **Authenticate the actual restricted reader once under the existing
    separately approved source/transport procedure.** The historical exact source
    pin remains `57908cba66e39a187caa290b2bd1eb0a776f7d26` until an independent
@@ -347,18 +361,44 @@ the provider boundary or production role inventory.
    the repository. Supply absolute paths for `psql`, `pg_dump`, `pg_restore` and
    `pg_config` from that same bundle; the existing script checks all four report
    major version 18. Record the approved package/file hashes and exact versions
-   in restricted evidence. No compatible protected bundle is available in this
-   workspace (the four tools are not on `PATH`), so this binding remains open.
-   Approve the destination and verify its fixed NTFS volume, BitLocker status,
+   in restricted evidence. A protected portable PostgreSQL 18.6 distribution
+   already present from the temporary recovery track was checked read-only:
+   `psql`, `pg_dump`, `pg_restore` and `pg_config` each report 18.6 and exit
+   successfully; `postgres.exe`, `pg_ctl.exe` and `initdb.exe` are present in
+   the same distribution. Reuse this exact distribution; do not reinstall
+   PostgreSQL. This version/start check does not establish its current ACL,
+   encryption, package provenance, approved hash binding or backup-destination
+   suitability. Bind its exact paths and file hashes in restricted evidence
+   after the required independent package review. Approve the archive/evidence
+   destination separately and verify its fixed NTFS volume, BitLocker status,
    protected ACL, non-reparse path and free space of at least twice the
-   measured database size plus 1 GiB. No destination or capacity evidence is
-   currently bound.
+   measured database size plus 1 GiB. Destination and capacity evidence remain
+   open.
 5. **Establish the provider boundary and source sequence baseline.** Use the
    reviewed quiescence operation only after the role/client inventory, provider
    isolation, worker/extension/scheduler review, exact active-session list,
    prepared-transaction disposition, durable state journal and explicit
-   interruption/restoration plan are independently approved. Capture the
-   existing aggregate sequence fingerprint immediately before the export. The
+   interruption/restoration plan are independently approved. The 2026-12-01
+   read-only Railway snapshot reports the Website and PostgreSQL online with
+   one replica each, no staged changes, a live public PostgreSQL TCP proxy,
+   and private service endpoints in the same production environment. The
+   effective Website start command reports `npm --prefix backend start`, which
+   differs from the repository's PR #51 maintenance command; no configuration
+   change is authorized to reconcile this. The Railway connector exposes a
+   personal workspace but not the subscription plan. The live proxy and
+   project/environment private path do not prove an exclusive backup-runner
+   boundary. Railway's [TCP Proxy documentation](https://docs.railway.com/networking/tcp-proxy)
+   describes public proxy exposure and private service-to-service use, while
+   its [private networking documentation](https://docs.railway.com/networking/private-networking)
+   describes project/environment-private communication. No evidence currently
+   shows a provider-enforced per-service allowlist or control-plane lock that
+   blocks all public, private, privileged, background and external writer
+   paths while retaining only the approved backup route. The owner must confirm
+   the actual plan and demonstrate a supported control boundary; do not infer
+   that such a control is either available or unavailable from the plan name.
+   Do not disable the proxy or stop services while the temporary operation may
+   be using them. Capture the existing aggregate sequence fingerprint only
+   after the exact writer inventory and provider boundary are enforceable. The
    backup role must retain its dedicated connection admission while every
    writer path is blocked. A failed gate or unknown state leaves the operation
    NO-GO and does not auto-reopen access.
@@ -374,9 +414,50 @@ the provider boundary or production role inventory.
    also verifies that an existing writer can mutate cached sequence state
    during that interval. It uses a superuser and does not bind the archive to a
    post-drain sequence fingerprint, so it does not satisfy the production
-   backup gate. The archive is one database only: roles,
-   memberships, tablespaces, server/Railway configuration and extension
-   binaries need a separate global-dependency inventory and reconstruction plan.
+   backup gate.
+
+### Database-global dependencies and reconstruction boundary
+
+The custom `pg_dump` archive is database-scoped. PostgreSQL documents that
+cluster-wide roles, tablespaces, and configuration-parameter privilege grants
+are not included in `pg_dump`; `pg_dumpall` is the separate cluster-wide
+utility. It is outside this operation's authorized scope. Do not run it or
+import a production globals dump as part of the restricted-reader backup.
+Keep the production backup path database-only and prepare a separately
+reviewed, sanitized reconstruction manifest.
+
+That manifest must account for:
+
+- Role and ownership mapping; role memberships and their `INHERIT`, `SET`, and
+  `ADMIN` options; database/schema/table/sequence/routine ACLs; default ACLs;
+  role/database settings; and configuration-parameter grants. Recreate only
+  isolated non-login owner roles and the minimum local restore/runtime
+  privileges. Do not copy production login passwords, password hashes, or
+  elevated attributes.
+- Tablespace names and any object dependence on them. Map objects to the
+  approved isolated restore volume or the default tablespace; never reuse
+  production filesystem paths.
+- Database encoding, locale provider, locale/collation names and versions,
+  required extensions and exact versions, extension owners/schemas, server
+  shared libraries, preload requirements, and server/database settings. The
+  restore host must provide reviewed compatible modules; package names alone
+  do not prove native code compatibility.
+- Foreign servers/user mappings, publications/subscriptions, event triggers,
+  and other external integrations. Inspect their restored definitions from the
+  protected archive review, redact endpoint credentials, and keep external
+  connections disabled or remapped on the isolated target until separately
+  approved.
+- Railway service source, start/build settings, variables, network routes,
+  volumes, and external storage or scheduled jobs. These are outside the
+  database archive; reconstruct them only from a separate sanitized provider
+  record, never by importing connection secrets.
+
+Use the archive TOC plus protected source and restore catalog checks to
+establish database-scoped objects. The production global inventory and exact
+restore mapping remain **UNVERIFIED** until the actual DBA/catalog evidence is
+reviewed. PostgreSQL's [pg_dump documentation](https://www.postgresql.org/docs/18/app-pgdump.html)
+and [SQL dump documentation](https://www.postgresql.org/docs/18/backup-dump.html)
+define the database-versus-cluster boundary.
 7. **Restore the actual archive to a new isolated PostgreSQL 18 target.** Use
    the existing restore-only path with a fresh empty, local-loopback target,
    non-admin restore role, exact archive digest and TOC; retain
@@ -399,9 +480,9 @@ the provider boundary or production role inventory.
 
 ### Minimum owner evidence still required
 
-- A sanitized reference from the temporary Owner/Team execution: source and
-  target binding, timestamp, field-level result and confirmation that its
-  monitoring/session writes have stopped.
+- The exact sanitized temporary Owner/Team handoff fields listed in step 1,
+  with source/target binding and explicit confirmation that monitoring/session
+  writes have stopped.
 - One real restricted-reader authentication and metadata-only preflight result;
   no secret or passfile contents.
 - Qualified independent backup-role/routine review and target-bound signed
@@ -409,8 +490,9 @@ the provider boundary or production role inventory.
 - Written proof of the provider-enforced public/private/control-plane boundary,
   approved backup-runner route, complete external/background writer inventory,
   exact session dispositions and durable restoration authority.
-- Protected PostgreSQL 18 tool bundle versions/hashes and approved encrypted
-  destination/capacity evidence.
+- Independent review and restricted-record binding for the already verified
+  portable PostgreSQL 18.6 bundle, plus approved encrypted destination/capacity
+  evidence.
 - Exact production archive digest/sequence fingerprints and actual isolated
   restore acceptance; an archive-bound Migration 026 rehearsal and postflight.
 
