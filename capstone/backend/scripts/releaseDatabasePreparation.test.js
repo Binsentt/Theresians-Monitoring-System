@@ -169,6 +169,12 @@ test('preflight diagnostic markers are opt-in, fixed-label, and cover the guarde
   assert.match(script, /\[System\.IO\.Path\]::GetFullPath\(\$PSScriptRoot\)/);
   assert.match(script, /\[System\.IO\.Directory\]::GetParent\(\$scriptDirectory\)/);
   assert.match(script, /\[System\.IO\.Directory\]::Exists\(\$backendRoot\)/);
+  assert.match(script, /\[System\.IO\.File\]::Exists\(\$validationModule\)/);
+  assert.doesNotMatch(script, /Test-Path\s+-LiteralPath\s+\$validationModule/);
+  const validatorModuleFileCheck = script.indexOf('[System.IO.File]::Exists($validationModule)');
+  const validatorModuleImport = script.indexOf('Import-Module $validationModule -Force');
+  assert.ok(validatorModuleFileCheck >= 0 && validatorModuleImport > validatorModuleFileCheck,
+    'validator module file existence must be checked before importing it');
   for (const detail of ['backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine']) assert.ok(script.includes(detail));
   for (const operation of [
     'security-module-import', 'get-acl-command-resolution', 'validator-module-import',

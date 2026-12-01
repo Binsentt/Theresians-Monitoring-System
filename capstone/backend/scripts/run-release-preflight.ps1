@@ -87,7 +87,7 @@ Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'validator-module-p
 Write-PreflightDiagnosticStage -Phase 'complete' -Operation 'backend-root-resolution'
 
 Write-PreflightDiagnosticStage -Phase 'begin' -Operation 'validator-module-path-check'
-if (-not (Test-Path -LiteralPath $validationModule -PathType Leaf)) {
+if (-not [System.IO.File]::Exists($validationModule)) {
   throw 'STOP: reviewed PostgreSQL credential-validation module is missing.'
 }
 Write-PreflightDiagnosticStage -Phase 'complete' -Operation 'validator-module-path-check'
