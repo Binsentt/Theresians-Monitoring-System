@@ -51,11 +51,14 @@ async function end(client) {
 }
 
 async function backendIdentity(client) {
-  const result = await client.query(`SELECT pg_backend_pid() AS pid,
-      backend_start::text AS "backendStart", usesysid::text AS "roleOid",
-      datid::text AS "databaseOid", usename AS role, datname AS database
-    FROM pg_catalog.pg_stat_activity WHERE pid = pg_backend_pid()`);
+  const { rows } = await client.query('SELECT pg_backend_pid() AS pid');
+  const result = await control.query(`SELECT pid, backend_start::text AS "backendStart",
+      usesysid::text AS "roleOid", datid::text AS "databaseOid",
+      usename AS role, datname AS database
+    FROM pg_catalog.pg_stat_activity WHERE pid = $1`, [rows[0].pid]);
   assert.equal(result.rowCount, 1);
+  // A SET ROLE session may not see its own backend_start; use its PID and
+  // bind the remaining identity fields from the verified full-visibility observer.
   return result.rows[0];
 }
 
