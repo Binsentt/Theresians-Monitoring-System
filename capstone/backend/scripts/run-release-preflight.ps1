@@ -127,9 +127,14 @@ $ambientLibpqNames = @(
   'PGCHANNELBINDING','PGKRBSRVNAME','PGTARGETSESSIONATTRS','PGLOADBALANCEHOSTS','PGSSLNEGOTIATION'
 )
 $ambientLibpqVariables = @{}
-foreach ($name in $ambientLibpqNames) {
-  $environmentPath = 'Env:' + $name
-  if (Test-Path $environmentPath) { $ambientLibpqVariables[$name] = [Environment]::GetEnvironmentVariable($name) }
+$environmentSnapshot = [System.Environment]::GetEnvironmentVariables()
+foreach ($entry in $environmentSnapshot.GetEnumerator()) {
+  foreach ($name in $ambientLibpqNames) {
+    if ([string]::Equals([string]$entry.Key, $name, [System.StringComparison]::OrdinalIgnoreCase)) {
+      $ambientLibpqVariables[$name] = [string]$entry.Value
+      break
+    }
+  }
 }
 Assert-InteractiveAuthenticationEnvironment -EnvironmentVariables $ambientLibpqVariables
 Write-PreflightDiagnosticStage -Phase 'complete' -Operation 'ambient-libpq-check'

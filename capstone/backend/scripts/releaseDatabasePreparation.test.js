@@ -175,6 +175,12 @@ test('preflight diagnostic markers are opt-in, fixed-label, and cover the guarde
   const validatorModuleImport = script.indexOf('Import-Module $validationModule -Force');
   assert.ok(validatorModuleFileCheck >= 0 && validatorModuleImport > validatorModuleFileCheck,
     'validator module file existence must be checked before importing it');
+  const ambientBlockStart = script.indexOf('$ambientLibpqNames');
+  const ambientBlockEnd = script.indexOf('Assert-InteractiveAuthenticationEnvironment', ambientBlockStart);
+  assert.ok(ambientBlockStart >= 0 && ambientBlockEnd > ambientBlockStart, 'ambient libpq check must be present');
+  const ambientBlock = script.slice(ambientBlockStart, ambientBlockEnd);
+  assert.match(ambientBlock, /\\[System\\.Environment\\]::GetEnvironmentVariables\\(\\)/);
+  assert.doesNotMatch(ambientBlock, /Test-Path\\s+\\$environmentPath/);
   for (const detail of ['backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine']) assert.ok(script.includes(detail));
   for (const operation of [
     'security-module-import', 'get-acl-command-resolution', 'validator-module-import',
