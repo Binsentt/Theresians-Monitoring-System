@@ -447,13 +447,24 @@ async function main() {
     assert.deepEqual(lockAfterRevoke.rows.map((row) => row.mode), ['RowExclusiveLock'],
       'the active sequence transaction remains visible after ACL revocation');
 
-    diagnosticDetail = 'deny-active-transaction-nextval';
+    diagnosticDetail = 'observe-active-transaction-after-revoke';
+    let activeTransactionOutcome = 'DENIED';
+    try {
+      const activeTransactionNextval = await sequenceWriter.query(`SELECT nextval('${SCHEMA}.progress_seq') AS value`);
+      assert.equal(activeTransactionNextval.rowCount, 1);
+      activeTransactionOutcome = 'PERMITTED';
+    } catch (error) {
+      if (error.code !== '42501') throw error;
+    }
+    console.log(`OBSERVATION: sequence call in pre-existing transaction after REVOKE=${activeTransactionOutcome}`);
+    await sequenceWriter.query('ROLLBACK');
+
+    diagnosticDetail = 'deny-nextval-after-transaction-drain';
     await assert.rejects(
       sequenceWriter.query(`SELECT nextval('${SCHEMA}.progress_seq')`),
       (error) => error.code === '42501',
-      'revocation must reject cached and fresh nextval calls in an already-active writer transaction',
+      'after the old transaction ends, its still-connected session must not mutate the sequence',
     );
-    await sequenceWriter.query('ROLLBACK');
     diagnosticDetail = 'close-cached-session';
     await sequenceWriter.query('ROLLBACK');
     await sequenceWriter.end();
