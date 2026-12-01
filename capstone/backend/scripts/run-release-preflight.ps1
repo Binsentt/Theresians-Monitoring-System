@@ -261,12 +261,14 @@ try {
   Invoke-ReviewedPsqlFile 'release-preflight-role-audit.sql'
   Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'role-audit-session'
   if ($Stage -eq 'PreMigration026') {
-    Write-Output 'Running the read-only migration-026 prerequisite preflight.'
+    [Console]::Out.WriteLine('Running the read-only migration-026 prerequisite preflight.')
+    [Console]::Out.Flush()
     Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'pre-migration-026-session'
     Invoke-ReviewedPsqlFile 'release-migration-026-prerequisite-preflight.sql'
     Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'pre-migration-026-session'
   } else {
-    Write-Output 'Running the current-main post-migration schema preflight.'
+    [Console]::Out.WriteLine('Running the current-main post-migration schema preflight.')
+    [Console]::Out.Flush()
     Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'post-migration-session'
     Invoke-ReviewedPsqlFile 'release-migration-preflight.sql'
     Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'post-migration-session'

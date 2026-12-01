@@ -349,6 +349,8 @@ test('Windows preflight utility uses a service alias, rejects inline passwords, 
   assert.match(script, /release-migration-preflight\.sql/);
   assert.match(script, /PreMigration026/);
   assert.match(script, /PostMigration026/);
+  assert.match(script, /\[Console\]::Out\.WriteLine\('Running the read-only migration-026 prerequisite preflight\.'\)\s*\[Console\]::Out\.Flush\(\)/);
+  assert.match(script, /\[Console\]::Out\.WriteLine\('Running the current-main post-migration schema preflight\.'\)\s*\[Console\]::Out\.Flush\(\)/);
   assert.match(script, /Assert-ReviewedPreflightCredentialFiles/);
   assert.match(script, /Assert-InteractiveAuthenticationEnvironment/);
   const securityModuleImport = script.indexOf("Import-Module -Name Microsoft.PowerShell.Security -ErrorAction Stop");
