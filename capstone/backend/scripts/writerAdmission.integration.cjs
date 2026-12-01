@@ -440,6 +440,9 @@ async function main() {
 main().catch((error) => {
   const safeStage = /^[a-z0-9-]+$/.test(stage) ? stage : 'unknown';
   const safeCode = typeof error?.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? error.code : 'NONE';
-  console.error(`FAIL: writer-admission CI candidate (stage=${safeStage}, cleanup=${cleanup}, name=${error?.name || 'Error'}, sqlstate=${safeCode}).`);
+  const safeAssertion = error?.name === 'AssertionError' && typeof error.message === 'string'
+    ? error.message.split(/\r?\n/, 1)[0].replace(/[^A-Za-z0-9 _.,:;()/#-]/g, '?').slice(0, 180)
+    : 'none';
+  console.error(`FAIL: writer-admission CI candidate (stage=${safeStage}, cleanup=${cleanup}, name=${error?.name || 'Error'}, sqlstate=${safeCode}, assertion=${safeAssertion}).`);
   process.exitCode = 1;
 });
