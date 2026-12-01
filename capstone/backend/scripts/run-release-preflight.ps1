@@ -62,6 +62,9 @@ function Write-PreflightDiagnosticDetail {
       'connection-environment-apply',
       'psql-helper-definition',
       'preflight-status-output',
+      'source-sha-status-output',
+      'clean-input-status-output',
+      'role-audit-status-output',
       'psql-argument-preparation',
       'psql-native-invocation',
       'role-audit-session',
@@ -231,9 +234,15 @@ try {
   Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-helper-definition'
 
   Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'preflight-status-output'
+  Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'source-sha-status-output'
   Write-Output "Reviewed release source: $sourceHead"
+  Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'source-sha-status-output'
+  Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'clean-input-status-output'
   Write-Output 'Verified reviewed SQL and migration inputs are tracked and clean.'
+  Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'clean-input-status-output'
+  Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'role-audit-status-output'
   Write-Output 'Running catalog-only least-privilege role audit.'
+  Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'role-audit-status-output'
   Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'preflight-status-output'
   Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'role-audit-session'
   Invoke-ReviewedPsqlFile 'release-preflight-role-audit.sql'

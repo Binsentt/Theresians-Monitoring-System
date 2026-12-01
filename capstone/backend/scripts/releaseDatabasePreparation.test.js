@@ -34,6 +34,9 @@ const PREFLIGHT_DIAGNOSTIC_DETAILS = new Set([
   'connection-environment-apply',
   'psql-helper-definition',
   'preflight-status-output',
+  'source-sha-status-output',
+  'clean-input-status-output',
+  'role-audit-status-output',
   'psql-argument-preparation',
   'psql-native-invocation',
   'role-audit-session',
@@ -204,7 +207,7 @@ test('preflight diagnostic markers are opt-in, fixed-label, and cover the guarde
   const ambientBlock = script.slice(ambientBlockStart, ambientBlockEnd);
   assert.match(ambientBlock, /\[System\.Environment\]::GetEnvironmentVariables\(\)/);
   assert.doesNotMatch(ambientBlock, /Test-Path\s+\$environmentPath/);
-  for (const detail of ['backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine', 'connection-environment-capture', 'connection-environment-apply', 'psql-helper-definition', 'preflight-status-output', 'psql-argument-preparation', 'psql-native-invocation', 'role-audit-session', 'pre-migration-026-session', 'post-migration-session']) assert.ok(script.includes(detail));
+  for (const detail of ['backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine', 'connection-environment-capture', 'connection-environment-apply', 'psql-helper-definition', 'preflight-status-output', 'source-sha-status-output', 'clean-input-status-output', 'role-audit-status-output', 'psql-argument-preparation', 'psql-native-invocation', 'role-audit-session', 'pre-migration-026-session', 'post-migration-session']) assert.ok(script.includes(detail));
   const nativeBegin = script.indexOf("Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-native-invocation'");
   const nativeCall = script.indexOf('$output = & $PsqlPath');
   const nativeComplete = script.indexOf("Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-native-invocation'");
