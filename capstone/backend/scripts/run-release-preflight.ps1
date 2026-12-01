@@ -235,13 +235,16 @@ try {
 
   Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'preflight-status-output'
   Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'source-sha-status-output'
-  Write-Output "Reviewed release source: $sourceHead"
+  [Console]::Out.WriteLine("Reviewed release source: $sourceHead")
+  [Console]::Out.Flush()
   Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'source-sha-status-output'
   Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'clean-input-status-output'
-  Write-Output 'Verified reviewed SQL and migration inputs are tracked and clean.'
+  [Console]::Out.WriteLine('Verified reviewed SQL and migration inputs are tracked and clean.')
+  [Console]::Out.Flush()
   Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'clean-input-status-output'
   Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'role-audit-status-output'
-  Write-Output 'Running catalog-only least-privilege role audit.'
+  [Console]::Out.WriteLine('Running catalog-only least-privilege role audit.')
+  [Console]::Out.Flush()
   Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'role-audit-status-output'
   Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'preflight-status-output'
   Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'role-audit-session'

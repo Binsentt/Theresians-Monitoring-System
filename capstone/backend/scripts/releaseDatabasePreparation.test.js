@@ -208,6 +208,16 @@ test('preflight diagnostic markers are opt-in, fixed-label, and cover the guarde
   assert.match(ambientBlock, /\[System\.Environment\]::GetEnvironmentVariables\(\)/);
   assert.doesNotMatch(ambientBlock, /Test-Path\s+\$environmentPath/);
   for (const detail of ['backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine', 'connection-environment-capture', 'connection-environment-apply', 'psql-helper-definition', 'preflight-status-output', 'source-sha-status-output', 'clean-input-status-output', 'role-audit-status-output', 'psql-argument-preparation', 'psql-native-invocation', 'role-audit-session', 'pre-migration-026-session', 'post-migration-session']) assert.ok(script.includes(detail));
+  const statusStart = script.indexOf("Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'preflight-status-output'");
+  const statusEnd = script.indexOf("Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'preflight-status-output'");
+  assert.ok(statusStart >= 0 && statusEnd > statusStart, 'status output should have bounded diagnostic markers');
+  const statusBlock = script.slice(statusStart, statusEnd);
+  assert.equal(statusBlock.split('[Console]::Out.WriteLine(').length - 1, 3,
+    'the three fixed status lines must write directly to captured stdout');
+  assert.equal(statusBlock.split('[Console]::Out.Flush()').length - 1, 3,
+    'each fixed status line must flush before continuing');
+  assert.doesNotMatch(statusBlock, /Write-Output/,
+    'the bounded fixed status block must not invoke the PowerShell success-output pipeline');
   const nativeBegin = script.indexOf("Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-native-invocation'");
   const nativeCall = script.indexOf('$output = & $PsqlPath');
   const nativeComplete = script.indexOf("Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-native-invocation'");
