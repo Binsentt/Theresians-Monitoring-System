@@ -954,7 +954,7 @@ jobs:
           fi
 
   postgres18-preflight:
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/website-release-safety-integration-20261121' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -1158,7 +1158,7 @@ jobs:
         run: docker rm -f -v tq-backend-test-postgres >/dev/null 2>&1 || true
 
   windows-backup-validation:
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/website-release-safety-integration-20261121' }}
     runs-on: windows-2022
     timeout-minutes: 15
     permissions:
