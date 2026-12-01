@@ -1236,6 +1236,33 @@ jobs:
             --env TQ_DISPOSABLE_DB_SENTINEL="$TQ_DISPOSABLE_DB_SENTINEL" \
             node:20-bookworm sh -ec 'node scripts/backupWriterQuiescence.integration.cjs && node scripts/writerAdmission.integration.cjs'
 
+      - name: Test PostgreSQL 18 pg_dump admission after connection
+        shell: bash
+        env:
+          TQ_EXPECTED_POSTGRES_MAJOR: '18'
+          TQ_DISPOSABLE_DB_SENTINEL: ${{ steps.start-postgres18.outputs.sentinel }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          docker run --rm \
+            --network container:tq-backend-test-postgres \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            --pids-limit=96 \
+            --memory=512m \
+            --cpus=1 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=128m,mode=1777 \
+            --volume "$GITHUB_WORKSPACE:/workspace:ro" \
+            --workdir /workspace \
+            --user "$(id -u):$(id -g)" \
+            --env CI=true \
+            --env GITHUB_ACTIONS=true \
+            --env GITHUB_SHA="$GITHUB_SHA" \
+            --env TQ_EXPECTED_POSTGRES_MAJOR=18 \
+            --env TQ_DISPOSABLE_DB_SENTINEL="$TQ_DISPOSABLE_DB_SENTINEL" \
+            postgres:18-bookworm bash capstone/backend/scripts/pgDumpAdmission.integration.sh
       - name: Run recovery migration 026 against disposable PostgreSQL 18
         shell: bash
         env:
