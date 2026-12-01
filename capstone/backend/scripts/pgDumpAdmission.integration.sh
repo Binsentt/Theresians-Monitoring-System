@@ -52,6 +52,18 @@ wait_for_pid() {
     [[ $value =~ ^[0-9]+$ ]] && { printf '%s' "$value"; return 0; }
     sleep 0.05
   done
+  if [[ $stage == "existing blocker lock" ]]; then
+    blocker_counts=$(control_sql -F '|' -c "SELECT count(DISTINCT a.pid) FILTER (WHERE a.application_name='tq_pg_dump_blocker'), count(DISTINCT a.pid) FILTER (WHERE a.application_name='tq_pg_dump_blocker' AND a.state='active'), count(DISTINCT a.pid) FILTER (WHERE a.application_name='tq_pg_dump_blocker' AND l.mode='AccessExclusiveLock' AND l.granted) FROM pg_stat_activity a LEFT JOIN pg_locks l ON l.pid=a.pid WHERE a.datname='$DB'" 2>/dev/null) || blocker_counts=unavailable
+    blocker_state=$(ps -o stat= -p "$blocker_process" 2>/dev/null | tr -d '[:space:]' || true)
+    blocker_log_class=empty
+    if [[ -s "$scratch/blocker.log" ]]; then
+      if grep -qi 'FATAL' "$scratch/blocker.log"; then blocker_log_class=fatal
+      elif grep -qi 'ERROR' "$scratch/blocker.log"; then blocker_log_class=error
+      else blocker_log_class=other
+      fi
+    fi
+    printf 'BLOCKER_WAIT_DIAGNOSTIC sessions_active_granted=%s child_state=%s log_class=%s\\n' "$blocker_counts" "${blocker_state:-missing}" "$blocker_log_class" >&2
+  fi
   fail "bounded PID wait failed at $stage"
 }
 cleanup() {
