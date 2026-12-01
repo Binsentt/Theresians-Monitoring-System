@@ -418,6 +418,7 @@ async function main() {
     console.log('PASS: explicit barrier rollback releases locks and restores writes');
 
     markStage('sequence-acl-revocation-probe');
+    diagnosticDetail = 'sequence-relation-lock-presence';
     const sequenceOid = Number((await admin.query('SELECT $1::regclass::oid AS oid', [`${SCHEMA}.progress_seq`])).rows[0].oid);
     const sequenceWriterPid = Number((await sequenceWriter.query('SELECT pg_backend_pid() AS pid')).rows[0].pid);
     const retainedSequenceLock = await admin.query(`
@@ -428,6 +429,7 @@ async function main() {
     assert.equal(Number(retainedSequenceLock.rows[0].count), 1,
       'the still-connected session holding cached sequence values retains its sequence relation lock');
 
+    diagnosticDetail = 'revoke-waits-for-cached-session';
     await admin.query('BEGIN');
     await admin.query("SET LOCAL lock_timeout = '250ms'");
     await assert.rejects(
@@ -435,13 +437,17 @@ async function main() {
       (error) => error.code === '55P03',
       'revocation must not report completion while an existing cached-sequence session retains its relation lock',
     );
+    diagnosticDetail = 'rollback-timeout-probe';
     await admin.query('ROLLBACK');
+    diagnosticDetail = 'close-cached-session';
     await sequenceWriter.end();
     liveClients.delete(sequenceWriter);
     sequenceWriter = null;
 
+    diagnosticDetail = 'revoke-after-session-drain';
     await admin.query(`REVOKE USAGE, UPDATE ON SEQUENCE ${quoteIdent(SCHEMA)}."progress_seq" FROM ${quoteIdent(WRITER_A)}, ${quoteIdent(WRITER_B)}`);
     try {
+      diagnosticDetail = 'verify-revoked-privileges';
       const grants = await admin.query(`
         SELECT role_name,
                has_sequence_privilege(role_name, $1::regclass, 'SELECT') AS can_read,
@@ -457,14 +463,17 @@ async function main() {
 
       const sequenceReader = newClient(DATABASE, WRITER_B);
       try {
+        diagnosticDetail = 'read-sequence-state-after-revoke';
         await connect(sequenceReader);
         const readableState = await sequenceReader.query(`SELECT last_value, is_called FROM ${quoteIdent(SCHEMA)}."progress_seq"`);
         assert.equal(readableState.rowCount, 1, 'sequence-state readback remains available to a reader without mutation privileges');
+        diagnosticDetail = 'deny-fresh-nextval';
         await assert.rejects(
           sequenceReader.query(`SELECT nextval('${SCHEMA}.progress_seq')`),
           (error) => error.code === '42501',
           'revocation must reject nextval on a new session, including values that had been cached by a prior session',
         );
+        diagnosticDetail = 'deny-fresh-setval';
         await assert.rejects(
           sequenceReader.query(`SELECT setval('${SCHEMA}.progress_seq', 901, true)`),
           (error) => error.code === '42501',
@@ -474,10 +483,12 @@ async function main() {
         try { await sequenceReader.end(); } catch {}
         liveClients.delete(sequenceReader);
       }
+      diagnosticDetail = 'direct-writer-grants-restored';
       console.log('PASS: cached sequence-session lock drains before REVOKE; new sessions retain SELECT but cannot nextval or setval');
     } finally {
       await admin.query(`GRANT USAGE, UPDATE ON SEQUENCE ${quoteIdent(SCHEMA)}."progress_seq" TO ${quoteIdent(WRITER_A)}, ${quoteIdent(WRITER_B)}`);
     }
+    diagnosticDetail = 'verify-grants-restored';
     sequenceWriter = newClient(DATABASE, WRITER_B);
     await connect(sequenceWriter);
     const sequenceAfterGrant = await sequenceWriter.query(`SELECT nextval('${SCHEMA}.progress_seq') AS value`);
