@@ -333,6 +333,7 @@ test('PowerShell preflight accepts only an explicit matching source SHA before t
       .filter((name) => process.env[name])
       .map((name) => [name, process.env[name]]),
   );
+  childEnv.TQ_RELEASE_PREFLIGHT_DIAGNOSTICS = '1';
   childEnv.PSModulePath = path.join(
     process.env.SystemRoot || 'C:\\Windows',
     'System32', 'WindowsPowerShell', 'v1.0', 'Modules',
@@ -560,7 +561,7 @@ test('PowerShell preflight accepts only an explicit matching source SHA before t
     assert.notEqual(matchingSha.status, 0, 'dirty reviewed inputs must still fail closed');
     assert.equal(fs.existsSync(callMarker), false);
   } else {
-    assert.equal(matchingSha.status, 0, matchingOutput);
+    assert.equal(matchingSha.status, 0, diagnosticSummary(matchingSha));
     assert.equal(fs.readFileSync(callMarker, 'utf8').trim().split(/\r?\n/).length, 2,
       'the matching SHA path should invoke only the harmless psql stub twice');
   }
