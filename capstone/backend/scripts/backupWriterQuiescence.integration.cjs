@@ -322,6 +322,9 @@ async function main() {
 
     sequenceWriter = newClient(DATABASE, WRITER_B);
     await connect(sequenceWriter);
+    // Keep one explicit transaction open so PostgreSQL retains the sequence relation lock.
+    // A session with only a cached value does not retain this lock after an autocommit statement.
+    await sequenceWriter.query('BEGIN');
     const firstSequenceValue = await sequenceWriter.query(`SELECT nextval('${SCHEMA}.progress_seq') AS value`);
     assert.equal(Number(firstSequenceValue.rows[0].value), 400,
       'synthetic writer must have a cached sequence value before the barrier is acquired');
@@ -422,12 +425,12 @@ async function main() {
     const sequenceOid = Number((await admin.query('SELECT $1::regclass::oid AS oid', [`${SCHEMA}.progress_seq`])).rows[0].oid);
     const sequenceWriterPid = Number((await sequenceWriter.query('SELECT pg_backend_pid() AS pid')).rows[0].pid);
     const retainedSequenceLock = await admin.query(`
-      SELECT count(*)::integer AS count
+      SELECT mode
         FROM pg_catalog.pg_locks
-       WHERE pid = $1 AND relation = $2 AND mode = 'AccessShareLock' AND granted
+       WHERE pid = $1 AND relation = $2 AND mode = 'RowExclusiveLock' AND granted
     `, [sequenceWriterPid, sequenceOid]);
-    assert.equal(Number(retainedSequenceLock.rows[0].count), 1,
-      'the still-connected session holding cached sequence values retains its sequence relation lock');
+    assert.deepEqual(retainedSequenceLock.rows.map((row) => row.mode), ['RowExclusiveLock'],
+      'an explicit open transaction retains the RowExclusiveLock acquired by nextval');
 
     diagnosticDetail = 'revoke-waits-for-cached-session';
     await admin.query('BEGIN');
@@ -440,9 +443,11 @@ async function main() {
     diagnosticDetail = 'rollback-timeout-probe';
     await admin.query('ROLLBACK');
     diagnosticDetail = 'close-cached-session';
+    await sequenceWriter.query('ROLLBACK');
     await sequenceWriter.end();
     liveClients.delete(sequenceWriter);
     sequenceWriter = null;
+    await waitForBackendExit(admin, sequenceWriterPid);
 
     diagnosticDetail = 'revoke-after-session-drain';
     await admin.query(`REVOKE USAGE, UPDATE ON SEQUENCE ${quoteIdent(SCHEMA)}."progress_seq" FROM ${quoteIdent(WRITER_A)}, ${quoteIdent(WRITER_B)}`);
@@ -460,6 +465,13 @@ async function main() {
         { role_name: WRITER_A, can_read: true, can_nextval: false, can_setval: false },
         { role_name: WRITER_B, can_read: true, can_nextval: false, can_setval: false },
       ], 'sequence readback remains available while direct sequence mutation grants are revoked');
+
+      diagnosticDetail = 'deny-existing-session-nextval';
+      await assert.rejects(
+        sequenceMutator.query(`SELECT nextval('${SCHEMA}.progress_seq')`),
+        (error) => error.code === '42501',
+        'revoked sequence privileges must also reject nextval on a pre-existing idle writer session',
+      );
 
       const sequenceReader = newClient(DATABASE, WRITER_B);
       try {
@@ -493,6 +505,8 @@ async function main() {
     await connect(sequenceWriter);
     const sequenceAfterGrant = await sequenceWriter.query(`SELECT nextval('${SCHEMA}.progress_seq') AS value`);
     assert.ok(Number(sequenceAfterGrant.rows[0].value) > 0, 'restoring the synthetic writer grants restores sequence operation');
+    const existingSessionAfterGrant = await sequenceMutator.query(`SELECT nextval('${SCHEMA}.progress_seq') AS value`);
+    assert.ok(Number(existingSessionAfterGrant.rows[0].value) > 0, 'restoring grants re-enables an existing synthetic writer session');
 
     // A pre-existing writer makes barrier acquisition time out. The failed
     // acquisition must roll back every partially acquired relation lock.
