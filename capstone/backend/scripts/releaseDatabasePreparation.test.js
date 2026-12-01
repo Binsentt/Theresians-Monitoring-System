@@ -352,6 +352,7 @@ test('Windows preflight utility uses a service alias, rejects inline passwords, 
   assert.match(script, /\[Console\]::Out\.WriteLine\('Running the read-only migration-026 prerequisite preflight\.'\)\s*\[Console\]::Out\.Flush\(\)/);
   assert.match(script, /\[Console\]::Out\.WriteLine\('Running the current-main post-migration schema preflight\.'\)\s*\[Console\]::Out\.Flush\(\)/);
   assert.match(script, /\[Console\]::Out\.WriteLine\('PASS: both read-only preflight scripts completed successfully\.'\)\s*\[Console\]::Out\.Flush\(\)/);
+  assert.match(script, /function Write-PreflightCleanupDiagnostic/);
   assert.match(script, /Assert-ReviewedPreflightCredentialFiles/);
   assert.match(script, /Assert-InteractiveAuthenticationEnvironment/);
   const securityModuleImport = script.indexOf("Import-Module -Name Microsoft.PowerShell.Security -ErrorAction Stop");
@@ -509,6 +510,7 @@ test('PowerShell preflight accepts only an explicit matching source SHA before t
       outputComplete: !timedOut && !result.error,
       trace,
       detailTrace,
+      cleanupTrace: [...String(result.stderr || '').matchAll(/^TQ_PREFLIGHT_CLEANUP:([a-z-]+)$/gim)].map(([, checkpoint]) => checkpoint),
     };
   };
   const outputOf = (result) => `${result.stdout || ''}\n${result.stderr || ''}`;
@@ -535,6 +537,7 @@ test('PowerShell preflight accepts only an explicit matching source SHA before t
       `roleAuditOutputSeen=${/Running catalog-only least-privilege role audit\./.test(capturedOutput)}`,
       `preflightOutputSeen=${/Running the read-only migration-026 prerequisite preflight\./.test(capturedOutput)}`,
       `psqlStubCallCount=${psqlStubCallCount}`,
+      `cleanupTrace=${result.cleanupTrace.join('>') || 'none'}`,
     ].join('; ');
   };
 
@@ -634,6 +637,12 @@ test('PowerShell preflight accepts only an explicit matching source SHA before t
     assert.equal(matchingSha.status, 0, diagnosticSummary(matchingSha));
     assert.equal(matchingSha.detailTrace.traceComplete, true, diagnosticSummary(matchingSha));
     assert.equal(matchingSha.detailTrace.lastCompletedDetail, 'pre-migration-026-session', diagnosticSummary(matchingSha));
+    assert.deepEqual(matchingSha.cleanupTrace, [
+      'success-output-begin','success-output-complete','finally-entered',
+      'service-env-restore-begin','service-env-restore-complete',
+      'passfile-env-restore-begin','passfile-env-restore-complete',
+      'pgoptions-env-restore-begin','pgoptions-env-restore-complete','finally-complete',
+    ], diagnosticSummary(matchingSha));
     assert.equal(fs.readFileSync(callMarker, 'utf8').trim().split(/\r?\n/).length, 2,
       'the matching SHA path should invoke only the harmless psql stub twice');
   }

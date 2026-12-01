@@ -82,6 +82,20 @@ function Write-PreflightDiagnosticDetail {
 }
 
 Write-PreflightDiagnosticStage -Phase 'begin' -Operation 'preflight-entry'
+function Write-PreflightCleanupDiagnostic {
+  [CmdletBinding()]
+  param([Parameter(Mandatory=$true)][ValidateSet(
+    'success-output-begin','success-output-complete','finally-entered',
+    'service-env-restore-begin','service-env-restore-complete',
+    'passfile-env-restore-begin','passfile-env-restore-complete',
+    'pgoptions-env-restore-begin','pgoptions-env-restore-complete','finally-complete'
+  )][string]$Checkpoint)
+  if ($env:TQ_RELEASE_PREFLIGHT_DIAGNOSTICS -ceq '1') {
+    [Console]::Error.WriteLine("TQ_PREFLIGHT_CLEANUP:$Checkpoint")
+    [Console]::Error.Flush()
+  }
+}
+
 $ErrorActionPreference = 'Stop'
 $expectedRole = 'tq_release_preflight_reader'
 Write-PreflightDiagnosticStage -Phase 'complete' -Operation 'preflight-entry'
@@ -273,11 +287,21 @@ try {
     Invoke-ReviewedPsqlFile 'release-migration-preflight.sql'
     Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'post-migration-session'
   }
+  Write-PreflightCleanupDiagnostic 'success-output-begin'
   [Console]::Out.WriteLine('PASS: both read-only preflight scripts completed successfully.')
   [Console]::Out.Flush()
+  Write-PreflightCleanupDiagnostic 'success-output-complete'
 }
 finally {
+  Write-PreflightCleanupDiagnostic 'finally-entered'
+  Write-PreflightCleanupDiagnostic 'service-env-restore-begin'
   if ($null -eq $previousServiceFile) { Remove-Item Env:PGSERVICEFILE -ErrorAction SilentlyContinue } else { $env:PGSERVICEFILE = $previousServiceFile }
+  Write-PreflightCleanupDiagnostic 'service-env-restore-complete'
+  Write-PreflightCleanupDiagnostic 'passfile-env-restore-begin'
   if ($null -eq $previousPassfile) { Remove-Item Env:PGPASSFILE -ErrorAction SilentlyContinue } else { $env:PGPASSFILE = $previousPassfile }
+  Write-PreflightCleanupDiagnostic 'passfile-env-restore-complete'
+  Write-PreflightCleanupDiagnostic 'pgoptions-env-restore-begin'
   if ($null -eq $previousPgOptions) { Remove-Item Env:PGOPTIONS -ErrorAction SilentlyContinue } else { $env:PGOPTIONS = $previousPgOptions }
+  Write-PreflightCleanupDiagnostic 'pgoptions-env-restore-complete'
+  Write-PreflightCleanupDiagnostic 'finally-complete'
 }
