@@ -389,53 +389,6 @@ async function main() {
     assert.equal(Number(tableStateWhileLocked.rows[0].min_value), 1);
     console.log('PASS: row writes stay blocked, but cached nextval, fresh nextval, and setval mutate sequence state under the barrier');
 
-    markStage('sequence-acl-revocation-probe');
-    await admin.query(`REVOKE USAGE, UPDATE ON SEQUENCE ${quoteIdent(SCHEMA)}."progress_seq" FROM ${quoteIdent(WRITER_A)}, ${quoteIdent(WRITER_B)}`);
-    try {
-      const grants = await admin.query(`
-        SELECT role_name,
-               has_sequence_privilege(role_name, $1::regclass, 'SELECT') AS can_read,
-               has_sequence_privilege(role_name, $1::regclass, 'USAGE') AS can_nextval,
-               has_sequence_privilege(role_name, $1::regclass, 'UPDATE') AS can_setval
-          FROM unnest($2::text[]) AS role_name
-         ORDER BY role_name COLLATE "C"
-      `, [`${SCHEMA}.progress_seq`, [WRITER_A, WRITER_B]]);
-      assert.deepEqual(grants.rows, [
-        { role_name: WRITER_A, can_read: true, can_nextval: false, can_setval: false },
-        { role_name: WRITER_B, can_read: true, can_nextval: false, can_setval: false },
-      ], 'sequence readback remains available while direct sequence mutation grants are revoked');
-
-      const readableState = await sequenceWriter.query(`SELECT last_value, is_called FROM ${quoteIdent(SCHEMA)}."progress_seq"`);
-      assert.equal(readableState.rowCount, 1, 'the connected sequence reader can still inspect sequence state');
-      await assert.rejects(
-        sequenceWriter.query(`SELECT nextval('${SCHEMA}.progress_seq')`),
-        (error) => error.code === '42501',
-        'revocation must block cached nextval values in an already-connected writer session',
-      );
-      await assert.rejects(
-        sequenceWriter.query(`SELECT setval('${SCHEMA}.progress_seq', 901, true)`),
-        (error) => error.code === '42501',
-        'revocation must block setval from an already-connected writer session',
-      );
-
-      const freshWriter = newClient(DATABASE, WRITER_A);
-      try {
-        await connect(freshWriter);
-        await assert.rejects(
-          freshWriter.query(`SELECT nextval('${SCHEMA}.progress_seq')`),
-          (error) => error.code === '42501',
-          'revocation must block fresh nextval calls from a new writer session',
-        );
-      } finally {
-        try { await freshWriter.end(); } catch {}
-        liveClients.delete(freshWriter);
-      }
-
-      console.log('PASS: revoking USAGE/UPDATE blocks cached and fresh nextval plus setval while SELECT sequence-state readback remains available');
-    } finally {
-      await admin.query(`GRANT USAGE, UPDATE ON SEQUENCE ${quoteIdent(SCHEMA)}."progress_seq" TO ${quoteIdent(WRITER_A)}, ${quoteIdent(WRITER_B)}`);
-    }
-
     markStage('block-ddl-and-truncate');
     await assertLockTimeoutInTransaction(
       admin,
@@ -463,6 +416,72 @@ async function main() {
     const afterRelease = await admin.query(`SELECT value FROM ${quoteIdent(SCHEMA)}."progress" WHERE id = 1`);
     assert.equal(Number(afterRelease.rows[0].value), 2);
     console.log('PASS: explicit barrier rollback releases locks and restores writes');
+
+    markStage('sequence-acl-revocation-probe');
+    const sequenceOid = Number((await admin.query('SELECT $1::regclass::oid AS oid', [`${SCHEMA}.progress_seq`])).rows[0].oid);
+    const sequenceWriterPid = Number((await sequenceWriter.query('SELECT pg_backend_pid() AS pid')).rows[0].pid);
+    const retainedSequenceLock = await admin.query(`
+      SELECT count(*)::integer AS count
+        FROM pg_catalog.pg_locks
+       WHERE pid = $1 AND relation = $2 AND mode = 'AccessShareLock' AND granted
+    `, [sequenceWriterPid, sequenceOid]);
+    assert.equal(Number(retainedSequenceLock.rows[0].count), 1,
+      'the still-connected session holding cached sequence values retains its sequence relation lock');
+
+    await admin.query('BEGIN');
+    await admin.query("SET LOCAL lock_timeout = '250ms'");
+    await assert.rejects(
+      admin.query(`REVOKE USAGE, UPDATE ON SEQUENCE ${quoteIdent(SCHEMA)}."progress_seq" FROM ${quoteIdent(WRITER_A)}, ${quoteIdent(WRITER_B)}`),
+      (error) => error.code === '55P03',
+      'revocation must not report completion while an existing cached-sequence session retains its relation lock',
+    );
+    await admin.query('ROLLBACK');
+    await sequenceWriter.end();
+    liveClients.delete(sequenceWriter);
+    sequenceWriter = null;
+
+    await admin.query(`REVOKE USAGE, UPDATE ON SEQUENCE ${quoteIdent(SCHEMA)}."progress_seq" FROM ${quoteIdent(WRITER_A)}, ${quoteIdent(WRITER_B)}`);
+    try {
+      const grants = await admin.query(`
+        SELECT role_name,
+               has_sequence_privilege(role_name, $1::regclass, 'SELECT') AS can_read,
+               has_sequence_privilege(role_name, $1::regclass, 'USAGE') AS can_nextval,
+               has_sequence_privilege(role_name, $1::regclass, 'UPDATE') AS can_setval
+          FROM unnest($2::text[]) AS role_name
+         ORDER BY role_name COLLATE "C"
+      `, [`${SCHEMA}.progress_seq`, [WRITER_A, WRITER_B]]);
+      assert.deepEqual(grants.rows, [
+        { role_name: WRITER_A, can_read: true, can_nextval: false, can_setval: false },
+        { role_name: WRITER_B, can_read: true, can_nextval: false, can_setval: false },
+      ], 'sequence readback remains available while direct sequence mutation grants are revoked');
+
+      const sequenceReader = newClient(DATABASE, WRITER_B);
+      try {
+        await connect(sequenceReader);
+        const readableState = await sequenceReader.query(`SELECT last_value, is_called FROM ${quoteIdent(SCHEMA)}."progress_seq"`);
+        assert.equal(readableState.rowCount, 1, 'sequence-state readback remains available to a reader without mutation privileges');
+        await assert.rejects(
+          sequenceReader.query(`SELECT nextval('${SCHEMA}.progress_seq')`),
+          (error) => error.code === '42501',
+          'revocation must reject nextval on a new session, including values that had been cached by a prior session',
+        );
+        await assert.rejects(
+          sequenceReader.query(`SELECT setval('${SCHEMA}.progress_seq', 901, true)`),
+          (error) => error.code === '42501',
+          'revocation must reject setval on a new session',
+        );
+      } finally {
+        try { await sequenceReader.end(); } catch {}
+        liveClients.delete(sequenceReader);
+      }
+      console.log('PASS: cached sequence-session lock drains before REVOKE; new sessions retain SELECT but cannot nextval or setval');
+    } finally {
+      await admin.query(`GRANT USAGE, UPDATE ON SEQUENCE ${quoteIdent(SCHEMA)}."progress_seq" TO ${quoteIdent(WRITER_A)}, ${quoteIdent(WRITER_B)}`);
+    }
+    sequenceWriter = newClient(DATABASE, WRITER_B);
+    await connect(sequenceWriter);
+    const sequenceAfterGrant = await sequenceWriter.query(`SELECT nextval('${SCHEMA}.progress_seq') AS value`);
+    assert.ok(Number(sequenceAfterGrant.rows[0].value) > 0, 'restoring the synthetic writer grants restores sequence operation');
 
     // A pre-existing writer makes barrier acquisition time out. The failed
     // acquisition must roll back every partially acquired relation lock.
@@ -509,7 +528,7 @@ async function main() {
     fixtureCleaned = true;
     console.log('PASS: synthetic schema and roles cleaned up');
     console.log(`Writer-barrier feasibility limits: PostgreSQL ${process.env.TQ_EXPECTED_POSTGRES_MAJOR}, 12/12 test cases passed.`);
-    console.log('PRODUCTION_QUIESCENCE=NO_GO: synthetic ACL revocation covered only the exact direct writer grants in this fixture. Production sequence ownership, inherited grants, SECURITY DEFINER paths, privileged actors, external writers, other databases, and freeze-window enforcement remain unverified.');
+    console.log('PRODUCTION_QUIESCENCE=NO_GO: synthetic ACL revocation required draining the session retaining sequence cache locks and covered only exact direct writer grants. Production sequence ownership, inherited grants, SECURITY DEFINER paths, privileged actors, external writers, other databases, and freeze-window enforcement remain unverified.');
   } finally {
     if (blocker) {
       try { await blocker.query('ROLLBACK'); } catch {}
