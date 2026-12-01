@@ -728,7 +728,24 @@ assert.match(validRoleAudit.stdout, /application_relation_select_count=0/);
 assert.match(validRoleAudit.stdout, /extra_ledger_column_select_count=0/);
 assert.match(validRoleAudit.stdout, /executable_security_definer_function_count=0/);
 assert.match(validRoleAudit.stdout, /table_write_privilege_count=0/);
-recordScenario('preflight role passes with migration-ledger SELECT and no application-data SELECT');
+const grantPreflightColumnWrites = psql(CASES.valid, 'postgres',
+  `GRANT INSERT (email), UPDATE (email), REFERENCES (email) ON public.accounts TO ${ROLE};`);
+assert.equal(grantPreflightColumnWrites.status, 0, grantPreflightColumnWrites.stderr);
+const columnWriteRoleAudit = invokeRoleAudit(CASES.valid);
+const columnWritePreflight = invokePreflight(CASES.valid);
+const revokePreflightColumnWrites = psql(CASES.valid, 'postgres',
+  `REVOKE INSERT (email), UPDATE (email), REFERENCES (email) ON public.accounts FROM ${ROLE};`);
+assert.equal(revokePreflightColumnWrites.status, 0, revokePreflightColumnWrites.stderr);
+assert.equal(columnWriteRoleAudit.status, 3,
+  `column-only INSERT, UPDATE, and REFERENCES grants must fail the reader audit: ${columnWriteRoleAudit.stderr}\n${columnWriteRoleAudit.stdout}`);
+assert.match(columnWriteRoleAudit.stdout, /table_write_privilege_count=1/);
+assert.equal(columnWritePreflight.status, 3,
+  `column-only INSERT, UPDATE, and REFERENCES grants must fail the migration preflight: ${columnWritePreflight.stderr}\n${columnWritePreflight.stdout}`);
+assert.match(columnWritePreflight.stdout, /database role is not dedicated and read-only/i);
+const restoredColumnWriteRoleAudit = invokeRoleAudit(CASES.valid);
+assert.equal(restoredColumnWriteRoleAudit.status, 0,
+  `revoking column-only writes must restore the valid reader audit: ${restoredColumnWriteRoleAudit.stderr}\n${restoredColumnWriteRoleAudit.stdout}`);
+recordScenario('preflight role passes with migration-ledger SELECT and rejects column-level write grants');
 
 const grantPublicTemp = psql('postgres', 'postgres', `GRANT TEMP ON DATABASE ${CASES.valid} TO PUBLIC;`);
 assert.equal(grantPublicTemp.status, 0, grantPublicTemp.stderr);

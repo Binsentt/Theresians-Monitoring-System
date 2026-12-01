@@ -518,7 +518,7 @@ jobs:
             --env GITHUB_SHA="$GITHUB_SHA" \
             --env TQ_EXPECTED_POSTGRES_MAJOR=16 \
             --env TQ_DISPOSABLE_DB_SENTINEL="$TQ_DISPOSABLE_DB_SENTINEL" \
-            node:20-bookworm sh -ec 'node scripts/backupWriterQuiescence.integration.cjs && node scripts/writerAdmission.integration.cjs'
+            node:20-bookworm sh -ec 'node scripts/backupWriterQuiescence.integration.cjs && node scripts/writerAdmission.integration.cjs && node scripts/writerSequenceQuiescence.integration.cjs'
 
       - name: Run recovery migration 026 against disposable PostgreSQL 16
         shell: bash
@@ -1239,7 +1239,7 @@ jobs:
             --env GITHUB_SHA="$GITHUB_SHA" \
             --env TQ_EXPECTED_POSTGRES_MAJOR=18 \
             --env TQ_DISPOSABLE_DB_SENTINEL="$TQ_DISPOSABLE_DB_SENTINEL" \
-            node:20-bookworm sh -ec 'node scripts/backupWriterQuiescence.integration.cjs && node scripts/writerAdmission.integration.cjs'
+            node:20-bookworm sh -ec 'node scripts/backupWriterQuiescence.integration.cjs && node scripts/writerAdmission.integration.cjs && node scripts/writerSequenceQuiescence.integration.cjs'
 
       - name: Test PostgreSQL 18 pg_dump admission after connection
         shell: bash
@@ -1324,6 +1324,7 @@ jobs:
 
     steps:
       - name: Check out candidate without persisting credentials
+        id: source_checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
@@ -1333,6 +1334,38 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
+
+      - name: Verify Windows disposable ACL capability
+        id: windows_acl_probe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $probeScript = (Resolve-Path -LiteralPath '.\capstone\backend\scripts\windowsAclCapabilityProbe.ps1').Path
+          $probeHost = (Get-Command 'pwsh.exe' -CommandType Application -ErrorAction Stop).Source
+          & $probeHost -NoLogo -NoProfile -NonInteractive -File $probeScript
+          $probeExit = $LASTEXITCODE
+          if ($null -eq $probeExit -or $probeExit -ne 0) {
+            throw "Windows ACL capability probe failed with process exit $probeExit; refusing to run the ACL integration suite."
+          }
+
+      - name: Parse and run backup/restore Windows safety tests
+        if: ${{ always() && steps.source_checkout.outcome == 'success' && steps.windows_acl_probe.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(
+            'capstone/backend/scripts/backup-restore-rehearsal.ps1',
+            'capstone/backend/scripts/backupRestoreRehearsal.validation.psm1',
+            'capstone/backend/scripts/backupRestoreRehearsal.validation.test.ps1'
+          )
+          foreach ($file in $files) {
+            $tokens = $null
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $file), [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors.Count -gt 0) { throw "PowerShell parse failed for ${file}: $($parseErrors[0].Message)" }
+          }
+          & pwsh -NoProfile -File 'capstone/backend/scripts/backupRestoreRehearsal.validation.test.ps1'
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell backup/restore validation tests failed with exit code $LASTEXITCODE." }
 
       - name: Verify Windows PowerShell versions and parse validator scripts
         shell: powershell

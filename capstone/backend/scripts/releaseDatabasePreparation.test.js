@@ -82,9 +82,30 @@ test('read-only preflight audit is fixed to catalog and migration-ledger metadat
   assert.match(sql, /has_column_privilege/);
   assert.match(sql, /extra_ledger_column_select_count/);
   assert.match(sql, /executable_security_definer_function_count/);
+  assert.match(read('run-preflight-postgres-harness.cjs'), /preflight role passes with migration-ledger SELECT and rejects column-level write grants/);
   assert.match(sql, /ROLLBACK/i);
   assert.doesNotMatch(sql, /^\s*(?:INSERT\s+INTO|UPDATE\s+\S|DELETE\s+FROM|TRUNCATE\b|CREATE\b|ALTER\b|DROP\b)/im);
   assert.doesNotMatch(sql, /SELECT\s+.+\s+FROM\s+public\.(?:accounts|game_results|playtime_sessions)\b/is);
+});
+
+test('restricted-reader audits reject column-level INSERT, UPDATE, and REFERENCES grants', () => {
+  const migrationPreflight = read('release-migration-preflight.sql');
+  const readerAudit = read('release-preflight-role-audit.sql');
+  const backupAudit = read('backup-role-preflight.sql');
+
+  for (const [name, sql] of [
+    ['migration preflight', migrationPreflight],
+    ['restricted-reader audit', readerAudit],
+    ['backup-role audit', backupAudit],
+  ]) {
+    for (const privilege of ['INSERT', 'UPDATE', 'REFERENCES']) {
+      assert.match(
+        sql,
+        new RegExp(`has_any_column_privilege\\(current_user, relation\\.oid, '${privilege}'\\)`, 'i'),
+        `${name} must reject column-level ${privilege} grants`,
+      );
+    }
+  }
 });
 
 
@@ -338,6 +359,9 @@ test('Windows preflight connection validators run on Node 20 under both PowerShe
   assert.match(job, /node-version:\s*['"]20['"]/);
   assert.match(job, /powershell\.exe[\s\S]*releasePreflightConnection\.validation\.test\.ps1/i);
   assert.match(job, /pwsh[\s\S]*releasePreflightConnection\.validation\.test\.ps1/i);
+  assert.match(job, /id:\s*windows_acl_probe[\s\S]*windowsAclCapabilityProbe\.ps1/i);
+  assert.match(job, /Parse and run backup\/restore Windows safety tests[\s\S]*steps\.windows_acl_probe\.outcome\s*==\s*'success'[\s\S]*backupRestoreRehearsal\.validation\.test\.ps1/i);
+  assert.match(job, /backupRestoreRehearsal\.validation\.psm1/);
   assert.match(job, /releaseDatabasePreparation\.test\.js/);
   assert.doesNotMatch(job, /\$\{\{\s*secrets\./i);
   assert.doesNotMatch(job, /\brailway\s+(?:ssh|up|deploy|restart)\b/i);
@@ -1343,6 +1367,22 @@ test('backup source audits and pg_dump share one exported snapshot while sequenc
   assert.match(snapshotIntegration, /ROLLBACK;[\s\S]*?\\q/);
   assert.match(snapshotIntegration, /synthetic-cleanup-failed/);
   assert.doesNotMatch(snapshotIntegration, /DATABASE_URL|PGPASSWORD|railway|proxy\.rlwy\.net/i);
+});
+
+test('sequence quiescence experiment is CI-only, role-scoped, and terminates only an exact synthetic backend', () => {
+  const script = read('writerSequenceQuiescence.integration.cjs');
+  const workflow = readIsolatedBackendWorkflow();
+  assert.match(script, /candidate\.assertCiEnvironment\(\)/);
+  assert.match(script, /tq_writer_sequence_quiescence_test_ci/);
+  assert.match(script, /tq_sequence_quiescence_writer_ci/);
+  assert.match(script, /CACHE 8/);
+  assert.match(script, /ALTER ROLE[\s\S]*NOLOGIN/);
+  assert.match(script, /pg_terminate_backend/);
+  assert.match(script, /backend_start[\s\S]*usesysid[\s\S]*datid[\s\S]*usename/);
+  assert.match(script, /PRODUCTION_QUIESCENCE=NO_GO/);
+  assert.doesNotMatch(script, /DATABASE_URL|PGPASSWORD|railway|proxy\.rlwy\.net/i);
+  assert.equal((workflow.match(/node scripts\/writerSequenceQuiescence\.integration\.cjs/g) || []).length, 2,
+    'the disposable PostgreSQL 16 and 18 jobs must both run the sequence-cache experiment');
 });
 
 test('backup role audit rejects incoming memberships and grant-option delegation', () => {

@@ -35,7 +35,7 @@ function approvalEnv(pending, overrides = {}) {
   };
 }
 
-function fakeClient({ identity, ledgerRows, ledgerPresent = true, migration024Counts } = {}) {
+function fakeClient({ identity, ledgerRows, ledgerPresent = true, migration024Counts, failMigration } = {}) {
   const calls = [];
   const client = {
     connected: false,
@@ -49,6 +49,7 @@ function fakeClient({ identity, ledgerRows, ledgerPresent = true, migration024Co
     async query(sql, params = []) {
       const text = String(sql);
       calls.push({ sql: text, params });
+      if (failMigration && text.includes(failMigration)) throw new Error('synthetic migration failure');
       if (text.includes('current_database()')) return { rows: [identity] };
       if (text.includes("to_regclass('public.schema_migrations')")) {
         return { rows: [{ ledger_present: ledgerPresent }] };
@@ -312,6 +313,31 @@ test('applies only the approved pending migration versions after target and ledg
   assert.equal(client.ended, true);
 });
 
+test('approved migration gate releases both advisory-lock acquisitions when migration SQL fails', async (t) => {
+  const migrations = [{ version: 18, file: '018_fixture.sql' }];
+  const dir = tempMigrationDir(t, migrations);
+  const { client, calls } = fakeClient({
+    identity: matchingIdentity(),
+    ledgerRows: [],
+    failMigration: '-- fixture migration 18',
+  });
+
+  await assert.rejects(
+    runApprovedReleaseMigrations({
+      env: approvalEnv('18'),
+      databaseConfig: { host: 'fixture.invalid' },
+      migrationDir: dir,
+      migrations,
+      clientFactory: async () => client,
+    }),
+    /synthetic migration failure/,
+  );
+  assert.equal(calls.filter(({ sql }) => sql.includes('pg_advisory_lock')).length, 2);
+  assert.equal(calls.filter(({ sql }) => sql.includes('pg_advisory_unlock')).length, 2);
+  assert.equal(calls.some(({ sql }) => sql.includes('INSERT INTO public.schema_migrations')), false);
+  assert.equal(client.ended, true);
+});
+
 test('migration 024 cannot run without explicit approval, cascade review, and write-quiescence attestation', async (t) => {
   const dir = tempMigrationDir(t, [{ version: 24, file: '024_fixture.sql' }]);
   const { client, calls } = fakeClient({ identity: matchingIdentity(), ledgerRows: [] });
@@ -375,7 +401,7 @@ test('parses only sorted unique migration version lists', () => {
 test('Railway ordinary deploy config no longer invokes the migration command', () => {
   const railwayConfig = fs.readFileSync(path.resolve(__dirname, '../../railway.toml'), 'utf8');
   assert.doesNotMatch(railwayConfig, /preDeployCommand|migrate:release|RELEASE_MIGRATIONS_APPROVED/i);
-  assert.match(railwayConfig, /startCommand = "npm --prefix backend start"/);
+  assert.match(railwayConfig, /startCommand = "npm --prefix maintenance start"/);
   const runner = fs.readFileSync(path.join(__dirname, '../releaseMigrations.js'), 'utf8');
   assert.match(runner, /run-approved-release-migrations/);
 });
