@@ -450,23 +450,31 @@ test('PowerShell preflight accepts only an explicit matching source SHA before t
     };
   };
   const outputOf = (result) => `${result.stdout || ''}\n${result.stderr || ''}`;
-  const diagnosticSummary = (result) => [
-    `lastCompletedOperation=${result.trace.lastCompletedOperation}`,
-    `currentOperation=${result.trace.currentOperation}`,
-    `markerCount=${result.trace.markerCount}`,
-    `stageTraceValid=${result.trace.stageTraceValid}`,
-    `traceComplete=${result.trace.traceComplete}`,
-    `elapsedMs=${result.elapsedMs}`,
-    `timedOut=${result.timedOut}`,
-    `exitCode=${String(result.exitCode)}`,
-    `signal=${result.signal || 'none'}`,
-    `outputComplete=${result.outputComplete}`,
-    `errorCode=${result.error?.code || 'none'}`,
-    `lastCompletedDetail=${result.detailTrace.lastCompletedDetail}`,
-    `currentDetail=${result.detailTrace.currentDetail}`,
-    `detailMarkerCount=${result.detailTrace.markerCount}`,
-    `detailTraceValid=${result.detailTrace.detailTraceValid}`,
-  ].join('; ');
+  const diagnosticSummary = (result) => {
+    const callText = fs.existsSync(callMarker) ? fs.readFileSync(callMarker, 'utf8') : '';
+    const psqlStubCallCount = callText.split(/\\r?\\n/).filter((line) => line === 'invoked').length;
+    const capturedOutput = String(result.stdout || '');
+    return [
+      `lastCompletedOperation=${result.trace.lastCompletedOperation}`,
+      `currentOperation=${result.trace.currentOperation}`,
+      `markerCount=${result.trace.markerCount}`,
+      `stageTraceValid=${result.trace.stageTraceValid}`,
+      `traceComplete=${result.trace.traceComplete}`,
+      `elapsedMs=${result.elapsedMs}`,
+      `timedOut=${result.timedOut}`,
+      `exitCode=${String(result.exitCode)}`,
+      `signal=${result.signal || 'none'}`,
+      `outputComplete=${result.outputComplete}`,
+      `errorCode=${result.error?.code || 'none'}`,
+      `lastCompletedDetail=${result.detailTrace.lastCompletedDetail}`,
+      `currentDetail=${result.detailTrace.currentDetail}`,
+      `detailMarkerCount=${result.detailTrace.markerCount}`,
+      `detailTraceValid=${result.detailTrace.detailTraceValid}`,
+      `roleAuditOutputSeen=${/Running catalog-only least-privilege role audit\\./.test(capturedOutput)}`,
+      `preflightOutputSeen=${/Running the read-only migration-026 prerequisite preflight\\./.test(capturedOutput)}`,
+      `psqlStubCallCount=${psqlStubCallCount}`,
+    ].join('; ');
+  };
 
   const missingSha = invoke(undefined);
   assert.notEqual(missingSha.status, 0);
