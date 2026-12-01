@@ -5,6 +5,7 @@ on:
     branches:
       - codex/student-progress-child-progress-ai-refresh-20261031
       - main
+      - codex/release-safety-pg18-validation-20261121
     paths:
       - '.github/workflows/backend-network-isolated.yml'
       - 'capstone/backend/**'
@@ -1006,7 +1007,7 @@ jobs:
           fi
 
   postgres18-preflight:
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/release-safety-pg18-validation-20261121' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
