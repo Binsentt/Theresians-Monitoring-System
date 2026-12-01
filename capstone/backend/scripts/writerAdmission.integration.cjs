@@ -119,11 +119,15 @@ async function main() {
     await maintenance.query('INSERT INTO admission_probe.progress VALUES (1, 0)');
     await maintenance.query('CREATE SEQUENCE admission_probe.progress_seq START 400 CACHE 8');
     await maintenance.query("SET statement_timeout = '30s'");
+    stage = 'parallel-source-create';
     await maintenance.query(`CREATE TABLE admission_probe.parallel_source AS
       SELECT value::bigint AS n FROM generate_series(1, 20000000) AS source(value)`);
+    stage = 'parallel-source-configure';
     await maintenance.query('ALTER TABLE admission_probe.parallel_source SET (parallel_workers = 2)');
+    stage = 'parallel-source-analyze';
     await maintenance.query('ANALYZE admission_probe.parallel_source');
     await maintenance.query("SET statement_timeout = '5s'");
+    stage = 'synthetic-fixture-creation';
     await maintenance.query(`CREATE FUNCTION admission_probe.trigger_write() RETURNS trigger LANGUAGE plpgsql
       SECURITY DEFINER SET search_path = pg_catalog, admission_probe AS $$ BEGIN
         PERFORM pg_catalog.setval('admission_probe.progress_seq', 900, true);
@@ -141,7 +145,9 @@ async function main() {
     await maintenance.query(`GRANT USAGE, SELECT, UPDATE ON admission_probe.progress_seq TO "${WRITER}"`);
     await maintenance.query(`GRANT UPDATE ON admission_probe.progress TO "${GROUP}"`);
     await maintenance.query(`GRANT USAGE, UPDATE ON admission_probe.progress_seq TO "${GROUP}"`);
+    stage = 'parallel-source-grant';
     await maintenance.query(`GRANT SELECT ON admission_probe.parallel_source TO "${GROUP}"`);
+    stage = 'synthetic-fixture-creation';
     await maintenance.query(`GRANT SELECT ON admission_probe.progress, admission_probe.progress_seq TO "${BACKUP}"`);
     await maintenance.query(`REVOKE ALL ON FUNCTION admission_probe.routine_write() FROM PUBLIC`);
     await maintenance.query(`GRANT EXECUTE ON FUNCTION admission_probe.routine_write() TO "${PUBLIC_WRITER}"`);
