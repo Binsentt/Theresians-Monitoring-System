@@ -313,7 +313,7 @@ Test-Case 'isolated restore validates its empty target before transactional rest
   Assert-True ($targetCheck -gt $restoreBranch -and $restoreCall -gt $targetCheck -and $restoreFailureGate -gt $restoreCall -and $restoredStateAudit -gt $restoreFailureGate -and $integrityComparison -gt $restoredStateAudit) 'The exact isolated target must be checked before restore, and restored state must be checked only after pg_restore succeeds.'
   Assert-True ($rehearsalScript.Contains('$restoreDatabase -notmatch ''^tq_restore_[a-z0-9_]+$''')) 'The restore database must remain within the isolated tq_restore_* allowlist.'
   Assert-True ($rehearsalScript.Contains("'--exit-on-error', '--single-transaction', '--no-owner', '--no-privileges', '--no-tablespaces'")) 'Restore must be transactional and must not recreate ownership, privileges, or tablespaces.'
-  Assert-True ($rehearsalScript.Contains('restorePostmaster.ProcessId -ne $postRestorePostmaster.ProcessId')) 'Restore must reject a postmaster change during the rehearsal.'
+  Assert-True ($rehearsalScript.Contains('$postRestorePostmaster.ProcessId -ne $restorePostmaster.ProcessId')) 'Restore must reject a postmaster change during the rehearsal.'
   Assert-True ($rehearsalScript -notmatch '(?i)run-approved-release-migrations|ApplyReleaseMigrations|--clean\b|--create\b') 'Isolated restore must not run migrations or destructive pg_restore modes.'
 }
 
