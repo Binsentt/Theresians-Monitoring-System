@@ -134,8 +134,8 @@ dump_connection_count=$(control_sql -c "SELECT count(*) FROM pg_stat_activity WH
 pass "one pg_dump backend is connected before the database admission gate closes"
 
 control_sql -c "ALTER DATABASE $DB WITH ALLOW_CONNECTIONS FALSE" >/dev/null
-admission_state=$(control_sql -c "SELECT datallowconn::text FROM pg_database WHERE datname='$DB'")
-[[ $admission_state == f ]] || fail "database admission did not close"
+admission_state=$(control_sql -c "SELECT CASE WHEN datallowconn THEN 'open' ELSE 'closed' END FROM pg_database WHERE datname='$DB'")
+[[ $admission_state == closed ]] || fail "database admission did not close"
 dump_still_connected=$(control_sql -c "SELECT count(*) FROM pg_stat_activity WHERE datname='$DB' AND application_name='tq_pg_dump_admission_probe' AND state='active'")
 [[ $dump_still_connected == 1 ]] || fail "already connected pg_dump session was terminated"
 pass "closed admission leaves the already connected dump session alive"
@@ -162,8 +162,8 @@ dump_process=
 [[ -s "$scratch/synthetic.dump" ]] || fail "pg_dump archive is empty"
 pg_restore --list "$scratch/synthetic.dump" >"$scratch/archive.list" 2>"$scratch/pg_restore.log" || fail "pg_restore could not read the synthetic archive"
 [[ -s "$scratch/archive.list" ]] || fail "pg_restore archive listing is empty"
-admission_state=$(control_sql -c "SELECT datallowconn::text FROM pg_database WHERE datname='$DB'")
-[[ $admission_state == f ]] || fail "database admission reopened before dump verification completed"
+admission_state=$(control_sql -c "SELECT CASE WHEN datallowconn THEN 'open' ELSE 'closed' END FROM pg_database WHERE datname='$DB'")
+[[ $admission_state == closed ]] || fail "database admission reopened before dump verification completed"
 pass "in-flight single-session pg_dump completed and archive parsed while new connections remained refused"
 
 printf 'PG_DUMP_ADMISSION_ASSERTIONS=%s\n' "$passed"
