@@ -66,6 +66,9 @@ function Write-PreflightDiagnosticDetail {
       'clean-input-status-output',
       'role-audit-status-output',
       'psql-argument-preparation',
+      'psql-path-combine',
+      'psql-file-existence',
+      'psql-argument-array',
       'psql-native-invocation',
       'role-audit-session',
       'pre-migration-026-session',
@@ -212,8 +215,14 @@ try {
   Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-helper-definition'
   function Invoke-ReviewedPsqlFile([string]$FileName) {
     Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-argument-preparation'
+    Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-path-combine'
     $file = Join-Path $PSScriptRoot $FileName
-    if (-not [System.IO.File]::Exists($file)) { throw "STOP: reviewed SQL file is missing: $FileName" }
+    Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-path-combine'
+    Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-file-existence'
+    $fileExists = [System.IO.File]::Exists($file)
+    Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-file-existence'
+    if (-not $fileExists) { throw "STOP: reviewed SQL file is missing: $FileName" }
+    Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-argument-array'
     $arguments = @(
       '--dbname', "service=$ServiceName", '-X', '-q', '-P', 'pager=off', '-w',
       '-v', 'ON_ERROR_STOP=1',
@@ -223,6 +232,7 @@ try {
       '-v', "expected_server_port=$ExpectedServerPort",
       '-f', $file
     )
+    Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-argument-array'
     Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-argument-preparation'
     Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-native-invocation'
     $output = & $PsqlPath @arguments 2>&1

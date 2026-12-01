@@ -38,6 +38,9 @@ const PREFLIGHT_DIAGNOSTIC_DETAILS = new Set([
   'clean-input-status-output',
   'role-audit-status-output',
   'psql-argument-preparation',
+  'psql-path-combine',
+  'psql-file-existence',
+  'psql-argument-array',
   'psql-native-invocation',
   'role-audit-session',
   'pre-migration-026-session',
@@ -103,10 +106,18 @@ test('preflight diagnostic detail parser validates fixed sub-operations and part
     'TQ_PREFLIGHT_DETAIL:complete:backend-root-directory-check',
     'TQ_PREFLIGHT_DETAIL:begin:validator-module-path-combine',
     'TQ_PREFLIGHT_DETAIL:complete:validator-module-path-combine',
+    'TQ_PREFLIGHT_DETAIL:begin:psql-argument-preparation',
+    'TQ_PREFLIGHT_DETAIL:begin:psql-path-combine',
+    'TQ_PREFLIGHT_DETAIL:complete:psql-path-combine',
+    'TQ_PREFLIGHT_DETAIL:begin:psql-file-existence',
+    'TQ_PREFLIGHT_DETAIL:complete:psql-file-existence',
+    'TQ_PREFLIGHT_DETAIL:begin:psql-argument-array',
+    'TQ_PREFLIGHT_DETAIL:complete:psql-argument-array',
+    'TQ_PREFLIGHT_DETAIL:complete:psql-argument-preparation',
   ].join('\n'));
   assert.equal(complete.detailTraceValid, true);
   assert.equal(complete.traceComplete, true);
-  assert.equal(complete.lastCompletedDetail, 'validator-module-path-combine');
+  assert.equal(complete.lastCompletedDetail, 'psql-argument-preparation');
   const partial = parsePreflightDiagnosticDetailTrace('TQ_PREFLIGHT_DETAIL:begin:backend-root-path-normalization\r\n');
   assert.equal(partial.detailTraceValid, true);
   assert.equal(partial.traceComplete, false);
@@ -207,7 +218,7 @@ test('preflight diagnostic markers are opt-in, fixed-label, and cover the guarde
   const ambientBlock = script.slice(ambientBlockStart, ambientBlockEnd);
   assert.match(ambientBlock, /\[System\.Environment\]::GetEnvironmentVariables\(\)/);
   assert.doesNotMatch(ambientBlock, /Test-Path\s+\$environmentPath/);
-  for (const detail of ['backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine', 'connection-environment-capture', 'connection-environment-apply', 'psql-helper-definition', 'preflight-status-output', 'source-sha-status-output', 'clean-input-status-output', 'role-audit-status-output', 'psql-argument-preparation', 'psql-native-invocation', 'role-audit-session', 'pre-migration-026-session', 'post-migration-session']) assert.ok(script.includes(detail));
+  for (const detail of ['backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine', 'connection-environment-capture', 'connection-environment-apply', 'psql-helper-definition', 'preflight-status-output', 'source-sha-status-output', 'clean-input-status-output', 'role-audit-status-output', 'psql-argument-preparation', 'psql-path-combine', 'psql-file-existence', 'psql-argument-array', 'psql-native-invocation', 'role-audit-session', 'pre-migration-026-session', 'post-migration-session']) assert.ok(script.includes(detail));
   const statusStart = script.indexOf("Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'preflight-status-output'");
   const statusEnd = script.indexOf("Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'preflight-status-output'");
   assert.ok(statusStart >= 0 && statusEnd > statusStart, 'status output should have bounded diagnostic markers');
@@ -223,6 +234,27 @@ test('preflight diagnostic markers are opt-in, fixed-label, and cover the guarde
   const nativeComplete = script.indexOf("Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-native-invocation'");
   assert.ok(nativeBegin >= 0 && nativeBegin < nativeCall && nativeCall < nativeComplete,
     'native psql invocation must be bounded by fixed diagnostic markers');
+  const helperStart = script.indexOf('function Invoke-ReviewedPsqlFile');
+  const helperEnd = script.indexOf("Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-helper-definition'", helperStart);
+  const helper = script.slice(helperStart, helperEnd);
+  const argumentSteps = [
+    "Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-path-combine'",
+    '$file = Join-Path $PSScriptRoot $FileName',
+    "Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-path-combine'",
+    "Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-file-existence'",
+    '$fileExists = [System.IO.File]::Exists($file)',
+    'if (-not $fileExists)',
+    "Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-file-existence'",
+    "Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-argument-array'",
+    '$arguments = @(',
+    "Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-argument-array'",
+  ];
+  let last = -1;
+  for (const step of argumentSteps) {
+    const position = helper.indexOf(step);
+    assert.ok(position > last, 'path, file-existence, and argument-array steps must remain separately ordered');
+    last = position;
+  }
   for (const operation of [
     'security-module-import', 'get-acl-command-resolution', 'validator-module-import',
     'repository-root-lookup', 'ambient-libpq-check', 'psql-path-check',
