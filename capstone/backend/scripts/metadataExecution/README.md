@@ -214,3 +214,8 @@ pg_dump archive, isolated PostgreSQL 18 restore acceptance and separately approv
 Migration 026/postflight/deployment. Railway Pro is excluded. The failed
 ALLOW_CONNECTIONS=false plus new pg_dump-connection combination is not approved.
 No synthetic test supplies human approval or production quiescence evidence.
+
+
+## Verified PostgreSQL 18.6 portable client binding
+
+The Owner/Team runner uses the separately verified EDB PostgreSQL 18.6 binary archive; it does not invoke or modify the installed PostgreSQL or pgAdmin setup. The Windows combined-metadata workflow checks the archive SHA-256, verifies the 69-file native manifest against archive entry bytes, verifies the extracted file set and every file hash, and requires the exact `psql (PostgreSQL) 18.6` version under Windows PowerShell 5.1 and PowerShell 7. The production runner also rechecks the protected archive, manifest, extracted native files, exact executable path and SHA-256, exact version, and restricted ACL/reparse-point boundary before any connection. The one-use Owner/Team authority record binds the native executable, bin directory, archive path/hash, manifest path/hash, and validator module hash; existing authorization records lacking those fields are rejected. Stage the validated `NativePostgresClient.psm1` into the existing protected V4 package with its exact committed hash and protected ACL before any future package-validation or execution attempt. This update does not authorize a production connection.

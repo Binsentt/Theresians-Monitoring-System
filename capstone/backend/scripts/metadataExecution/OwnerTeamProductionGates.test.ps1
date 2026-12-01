@@ -50,6 +50,19 @@ Check 'binds the existing TLS, read-only, source, SQL, core, relay and validator
   $pin=([regex]::Match($source,'\$ownerTeamAuthorizationModuleSha = ''([0-9A-F]{64})''')).Groups[1].Value
   Assert ($pin -ceq (Get-FileHash -LiteralPath $authModule -Algorithm SHA256).Hash)
 }
+Check 'binds the portable PostgreSQL 18.6 executable, archive, manifest, and validator' {
+  $source=Get-Content -LiteralPath $ownerRunner -Raw
+  Assert ($source.Contains('$nativeArchiveSha256 = ''E2246BA91D22345BC3D017586C09EDE52D9DF180B1EEB480F050445F1CAD84E2'''))
+  Assert ($source.Contains('$nativeManifestSha256 = ''A67C9811F6C42F2BD34C662C9BBD86709D64692EE0711C44A5500BE6B857B5C9'''))
+  Assert ($source.Contains('$nativePsqlSha256 = ''FDE952534F520909C02DB04675588ECB1DA8D618B6E5C93E106F42A752DAF720'''))
+  Assert ($source.Contains('Assert-TqVerifiedNativePostgresClient'))
+  Assert ($source.Contains('Assert-TqNativePostgresClientAcl'))
+  Assert ($source.Contains('nativeClientValidatorSha256 = $nativeClientModuleSha'))
+  $authModule=Join-Path $PSScriptRoot 'OwnerTeamAuthorization.psm1'
+  $authText=Get-Content -LiteralPath $authModule -Raw
+  Assert ($authText.Contains('nativeClientArchiveSha256') -and $authText.Contains('nativeClientPath'))
+  Assert ($source.Contains('$nativeClientModuleSha = ''5015FB2EAB0F9CBEB573AF2DC94BC6EA3D96BD0E591C47B51311D887AA27A8EB'''))
+}
 Check 'owner runner refuses execution without one-use confirmation before psql' {
   $child=Start-BoundedChild (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') `
     @('-NoLogo','-NoProfile','-NonInteractive','-File',$ownerRunner) $PSScriptRoot

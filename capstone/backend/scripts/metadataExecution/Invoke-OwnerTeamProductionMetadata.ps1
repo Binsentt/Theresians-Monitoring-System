@@ -31,17 +31,28 @@ $supplementSha = '130031A58E4C9FAD697DCFB74C6A35D83CEA012C051A1949DFEE269642618C
 $moduleSha = 'BCC733DF006A93352D4066CEA17829C82E297B7C723482474BDD0AC6522C8145'
 $relaySha = '9F670556BFA89F12706C47CC84A01F9B7600B3C27CA0EBCFFF893D53CC26347E'
 $boundedSha = '6787FCD42ABAFA433967B028647CA45105933F1B4179CD31BA72A28A6C793442'
-$ownerTeamAuthorizationModuleSha = '0210B286951645244862865C01DC252D786D8839A3FE84CC5C711C4ED3E12F04'
+$ownerTeamAuthorizationModuleSha = 'CE300784EB298336C4D2E4AA11DE904197224DD0EB1A69530D027D19DBD73B60'
+$nativeClientModuleSha = '5015FB2EAB0F9CBEB573AF2DC94BC6EA3D96BD0E591C47B51311D887AA27A8EB'
+$nativeArchiveSha256 = 'E2246BA91D22345BC3D017586C09EDE52D9DF180B1EEB480F050445F1CAD84E2'
+$nativeManifestSha256 = 'A67C9811F6C42F2BD34C662C9BBD86709D64692EE0711C44A5500BE6B857B5C9'
+$nativePsqlSha256 = 'FDE952534F520909C02DB04675588ECB1DA8D618B6E5C93E106F42A752DAF720'
 $ownerSql = Join-Path $package 'owner-service-bound-v3.sql'
 $supplementSql = Join-Path $package 'supplement-service-bound-v4.sql'
 $modulePath = Join-Path $package 'validation.psm1'
 $relayPath = Join-Path $package 'relay.cjs'
 $relayLauncherPath = Join-Path $package 'Pr50RelayOnce-v1.cjs'
 $boundedPath = Join-Path $package 'BoundedChild.ps1'
-$psqlExe = 'C:\Program Files\PostgreSQL\18\bin\psql.exe'
 $nodeExe = 'C:\Program Files\nodejs\node.exe'
 $corePath = Join-Path $package 'MetadataExecution.psm1'
 $ownerTeamAuthorizationModulePath = Join-Path $package 'OwnerTeamAuthorization.psm1'
+$nativeClientModulePath = Join-Path $package 'NativePostgresClient.psm1'
+$nativeStagingRoot = 'C:\Users\vince\Documents\Theresians-Production-Backups\postgres-preflight\reader-password-operator-native-pg18.6-5.staging-dea8c956b92c46bb89c0e470126b768d'
+$nativeArchivePath = Join-Path $nativeStagingRoot 'postgresql-18.6-5-windows-x64-binaries.zip'
+$nativeBundleRoot = Join-Path $nativeStagingRoot 'native-pg18.6-5-verified-30be090b003446fa8bd4b9df85bc6a2e'
+$nativeManifestPath = Join-Path $nativeBundleRoot 'native-client-manifest.sha256'
+$nativeBinPath = Join-Path $nativeBundleRoot 'pgsql\bin'
+$nativePsqlPath = Join-Path $nativeBinPath 'psql.exe'
+$psqlExe = $nativePsqlPath
 $stage = 'package'
 $failureCode = 'METADATA_GATE_REJECTED'
 $psqlStarted = $false
@@ -132,6 +143,14 @@ function Assert-ExactEvidence {
     relayLauncherSha256 = '9C1A4B7A5F82AE28C3E475BDA46998941390D62E903DD250CCC6151D446D544C'
     boundedHelperSha256 = $boundedSha
     ownerTeamAuthorizationValidatorSha256 = $ownerTeamAuthorizationModuleSha
+    nativeClientPath = $nativePsqlPath
+    nativeClientBinPath = $nativeBinPath
+    nativeClientArchivePath = $nativeArchivePath
+    nativeClientManifestPath = $nativeManifestPath
+    nativeClientArchiveSha256 = $nativeArchiveSha256
+    nativeClientManifestSha256 = $nativeManifestSha256
+    nativePsqlSha256 = $nativePsqlSha256
+    nativeClientValidatorSha256 = $nativeClientModuleSha
     targetBindingScheme = 'RAILWAY_SERVICE_BOUND_V1'
     targetEvidenceSha256 = $TargetEvidenceSha256.ToUpperInvariant()
     runtimeRoleEvidenceSha256 = $RuntimeRoleEvidenceSha256.ToUpperInvariant()
@@ -173,6 +192,9 @@ try {
   Import-Module -Name $modulePath -Force -ErrorAction Stop
   Assert-Hash -Path $ownerTeamAuthorizationModulePath -Expected $ownerTeamAuthorizationModuleSha -Label 'Owner/Team authorization validator'
   Import-Module -Name $ownerTeamAuthorizationModulePath -Force -ErrorAction Stop
+  Assert-Hash -Path $nativeClientModulePath -Expected $nativeClientModuleSha -Label 'verified PostgreSQL native client validator'
+  Import-Module -Name Microsoft.PowerShell.Security -ErrorAction Stop
+  Import-Module -Name $nativeClientModulePath -Force -ErrorAction Stop
   . $boundedPath
   Assert-Hash -Path $corePath -Expected $coreSha -Label 'shared execution core'
   Import-Module $corePath -Force -ErrorAction Stop
@@ -184,7 +206,8 @@ try {
     @($relayPath, $relaySha, 'loopback relay'),
     @($boundedPath, $boundedSha, 'bounded process helper'),
     @($corePath, $coreSha, 'shared execution core'),
-    @($ownerTeamAuthorizationModulePath, $ownerTeamAuthorizationModuleSha, 'Owner/Team authorization validator')
+    @($ownerTeamAuthorizationModulePath, $ownerTeamAuthorizationModuleSha, 'Owner/Team authorization validator'),
+    @($nativeClientModulePath, $nativeClientModuleSha, 'verified PostgreSQL native client validator')
   )) {
     [void](Assert-TqProtectedLocalFile -PathValue $binding[0] -Label $binding[2] -RepositoryRoot $repo -CurrentUserSid $sid)
     Assert-Hash -Path $binding[0] -Expected $binding[1] -Label $binding[2]
@@ -205,14 +228,11 @@ try {
   Assert-TqPgServiceSettings -Service $service -ExpectedServiceName 'tq_admin_identity' -ExpectedDatabase 'railway' -ExpectedRole 'postgres' -ExpectedTunnelPort 55432 -ExpectedCaPath $ca
   [void](Assert-TqPgPassfileContentMatchesService -Text ([IO.File]::ReadAllText($passFile, [Text.UTF8Encoding]::new($false, $true))) -Service $service)
   Assert-TqPinnedPostgresRootCertificate -Metadata (Get-TqRootCertificateMetadata -CertificatePath $ca)
-  if (-not (Test-Path -LiteralPath $psqlExe -PathType Leaf) -or -not (Test-Path -LiteralPath $nodeExe -PathType Leaf)) { throw 'STOP: pinned native client missing.' }
-  foreach ($exe in @($psqlExe, $nodeExe)) {
-    if (((Get-Item -LiteralPath $exe -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-      throw 'STOP: native client path is a reparse point.'
-    }
-  }
-  $psqlVersion = (& $psqlExe --version 2>$null | Out-String).Trim()
-  if ($LASTEXITCODE -ne 0 -or $psqlVersion -notmatch '^psql \(PostgreSQL\) 18\.') { throw 'STOP: PostgreSQL 18 psql client is required.' }
+  $nativeClient = Assert-TqVerifiedNativePostgresClient -ArchivePath $nativeArchivePath -ExpectedArchivePath $nativeArchivePath -ManifestPath $nativeManifestPath -ExpectedManifestPath $nativeManifestPath -ExpectedManifestSha256 $nativeManifestSha256 -ExpectedArchiveSha256 $nativeArchiveSha256 -BinPath $nativeBinPath -ExpectedBinPath $nativeBinPath -ExpectedPsqlSha256 $nativePsqlSha256 -RequiredVersion 'psql (PostgreSQL) 18.6' -RepositoryRoot $repo
+  [void](Assert-TqNativePostgresClientAcl -ArchivePath $nativeArchivePath -ManifestPath $nativeManifestPath -BundleRoot $nativeBundleRoot -BinPath $nativeBinPath -CurrentUserSid $sid)
+  if (-not (Test-Path -LiteralPath $nodeExe -PathType Leaf)) { throw 'STOP: pinned Node runtime missing.' }
+  if (((Get-Item -LiteralPath $nodeExe -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'STOP: Node runtime path is a reparse point.' }
+  $psqlExe = $nativeClient.PsqlPath
   $nodeVersion = (& $nodeExe --version 2>$null | Out-String).Trim()
   if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v\d+\.') { throw 'STOP: Node runtime check failed.' }
   if (-not $RunOwnerTeamAuthorizedMetadata) {

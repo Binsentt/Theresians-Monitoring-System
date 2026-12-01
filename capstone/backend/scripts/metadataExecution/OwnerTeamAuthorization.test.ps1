@@ -29,6 +29,14 @@ $bindings = [ordered]@{
   relayLauncherSha256 = '7' * 64
   boundedHelperSha256 = '8' * 64
   ownerTeamAuthorizationValidatorSha256 = 'B' * 64
+  nativeClientPath = 'C:\synthetic\pg18\pgsql\bin\psql.exe'
+  nativeClientBinPath = 'C:\synthetic\pg18\pgsql\bin'
+  nativeClientArchivePath = 'C:\synthetic\pg18\archive.zip'
+  nativeClientManifestPath = 'C:\synthetic\pg18\manifest.sha256'
+  nativeClientArchiveSha256 = 'C' * 64
+  nativeClientManifestSha256 = 'D' * 64
+  nativePsqlSha256 = 'E' * 64
+  nativeClientValidatorSha256 = 'F' * 64
   targetBindingScheme = 'RAILWAY_SERVICE_BOUND_V1'
   targetEvidenceSha256 = '9' * 64
   runtimeRoleEvidenceSha256 = 'A' * 64
@@ -145,6 +153,14 @@ foreach ($case in @(
   @('wrong SQL hash', 'supplementSqlSha256', ('0' * 64), 'authority'),
   @('wrong target evidence', 'targetEvidenceSha256', ('0' * 64), 'authority'),
   @('wrong runtime evidence', 'runtimeRoleEvidenceSha256', ('0' * 64), 'authority'),
+  @('wrong native psql path', 'nativeClientPath', 'C:\synthetic\other\psql.exe', 'authority'),
+  @('wrong native bin path', 'nativeClientBinPath', 'C:\synthetic\other\bin', 'authority'),
+  @('wrong native archive path', 'nativeClientArchivePath', 'C:\synthetic\other\archive.zip', 'authority'),
+  @('wrong native manifest path', 'nativeClientManifestPath', 'C:\synthetic\other\manifest.sha256', 'authority'),
+  @('wrong native archive hash', 'nativeClientArchiveSha256', ('0' * 64), 'authority'),
+  @('wrong native manifest hash', 'nativeClientManifestSha256', ('0' * 64), 'authority'),
+  @('wrong native psql hash', 'nativePsqlSha256', ('0' * 64), 'authority'),
+  @('wrong native validator hash', 'nativeClientValidatorSha256', ('0' * 64), 'authority'),
   @('runtime role mismatch', 'runtimeRole', 'tq_runtime', 'authority'),
   @('TLS downgrade', 'tlsMode', 'require', 'authority'),
   @('read-write authorization', 'readOnly', $false, 'authority'),

@@ -74,6 +74,8 @@ function Assert-TqOwnerTeamAuthorization {
   $bindingNames = @(
     'candidateSha','runnerSha256','coreSha256','ownerSqlSha256','supplementSqlSha256',
     'validatorSha256','relaySha256','relayLauncherSha256','boundedHelperSha256','ownerTeamAuthorizationValidatorSha256',
+    'nativeClientPath','nativeClientBinPath','nativeClientArchivePath','nativeClientManifestPath',
+    'nativeClientArchiveSha256','nativeClientManifestSha256','nativePsqlSha256','nativeClientValidatorSha256',
     'targetBindingScheme','targetEvidenceSha256','runtimeRoleEvidenceSha256','runtimeRole','tlsMode','readOnly'
   )
   if ($Bindings.Count -ne $bindingNames.Count) { Stop-TqOwnerAuthority 'BINDINGS_INVALID' }
@@ -138,6 +140,16 @@ function Assert-TqOwnerTeamAuthorization {
       -not (Test-TqPinnedDigest $AuthorityRecord.relayLauncherSha256 64) -or
       -not (Test-TqPinnedDigest $AuthorityRecord.boundedHelperSha256 64) -or
       -not (Test-TqPinnedDigest $AuthorityRecord.ownerTeamAuthorizationValidatorSha256 64) -or
+      -not (Test-TqPinnedDigest $AuthorityRecord.nativeClientArchiveSha256 64) -or
+      -not (Test-TqPinnedDigest $AuthorityRecord.nativeClientManifestSha256 64) -or
+      -not (Test-TqPinnedDigest $AuthorityRecord.nativePsqlSha256 64) -or
+      -not (Test-TqPinnedDigest $AuthorityRecord.nativeClientValidatorSha256 64) -or
+      -not [IO.Path]::IsPathRooted([string]$AuthorityRecord.nativeClientPath) -or
+      -not [IO.Path]::IsPathRooted([string]$AuthorityRecord.nativeClientBinPath) -or
+      -not [IO.Path]::IsPathRooted([string]$AuthorityRecord.nativeClientArchivePath) -or
+      -not [IO.Path]::IsPathRooted([string]$AuthorityRecord.nativeClientManifestPath) -or
+      -not ([string]$AuthorityRecord.nativeClientPath).EndsWith('\psql.exe',[StringComparison]::OrdinalIgnoreCase) -or
+      -not ([string]$AuthorityRecord.nativeClientBinPath).EndsWith('\bin',[StringComparison]::OrdinalIgnoreCase) -or
       -not (Test-TqPinnedDigest $AuthorityRecord.targetEvidenceSha256 64) -or
       -not (Test-TqPinnedDigest $AuthorityRecord.runtimeRoleEvidenceSha256 64) -or
       $AuthorityRecord.targetBindingScheme -cne 'RAILWAY_SERVICE_BOUND_V1' -or
