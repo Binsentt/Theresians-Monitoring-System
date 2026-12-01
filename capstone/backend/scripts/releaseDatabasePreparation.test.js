@@ -171,6 +171,9 @@ test('preflight diagnostic markers are opt-in, fixed-label, and cover the guarde
   assert.match(script, /\[System\.IO\.Directory\]::Exists\(\$backendRoot\)/);
   assert.match(script, /\[System\.IO\.File\]::Exists\(\$validationModule\)/);
   assert.doesNotMatch(script, /Test-Path\s+-LiteralPath\s+\$validationModule/);
+  assert.match(script, /\[System\.IO\.File\]::Exists\(\$PsqlPath\)/);
+  assert.match(script, /\[System\.IO\.File\]::Exists\(\$file\)/);
+  assert.doesNotMatch(script, /Test-Path\s+-LiteralPath\s+\$(?:validationModule|PsqlPath|file)/);
   const validatorModuleFileCheck = script.indexOf('[System.IO.File]::Exists($validationModule)');
   const validatorModuleImport = script.indexOf('Import-Module $validationModule -Force');
   assert.ok(validatorModuleFileCheck >= 0 && validatorModuleImport > validatorModuleFileCheck,
@@ -179,8 +182,8 @@ test('preflight diagnostic markers are opt-in, fixed-label, and cover the guarde
   const ambientBlockEnd = script.indexOf('Assert-InteractiveAuthenticationEnvironment', ambientBlockStart);
   assert.ok(ambientBlockStart >= 0 && ambientBlockEnd > ambientBlockStart, 'ambient libpq check must be present');
   const ambientBlock = script.slice(ambientBlockStart, ambientBlockEnd);
-  assert.match(ambientBlock, /\\[System\\.Environment\\]::GetEnvironmentVariables\\(\\)/);
-  assert.doesNotMatch(ambientBlock, /Test-Path\\s+\\$environmentPath/);
+  assert.match(ambientBlock, /\[System\.Environment\]::GetEnvironmentVariables\(\)/);
+  assert.doesNotMatch(ambientBlock, /Test-Path\s+\$environmentPath/);
   for (const detail of ['backend-root-path-normalization','backend-root-directory-check','validator-module-path-combine']) assert.ok(script.includes(detail));
   for (const operation of [
     'security-module-import', 'get-acl-command-resolution', 'validator-module-import',

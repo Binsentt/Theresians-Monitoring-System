@@ -140,7 +140,7 @@ Assert-InteractiveAuthenticationEnvironment -EnvironmentVariables $ambientLibpqV
 Write-PreflightDiagnosticStage -Phase 'complete' -Operation 'ambient-libpq-check'
 
 Write-PreflightDiagnosticStage -Phase 'begin' -Operation 'psql-path-check'
-if (-not (Test-Path -LiteralPath $PsqlPath -PathType Leaf)) { throw 'STOP: PostgreSQL 18 psql.exe was not found.' }
+if (-not [System.IO.File]::Exists($PsqlPath)) { throw 'STOP: PostgreSQL 18 psql.exe was not found.' }
 Write-PreflightDiagnosticStage -Phase 'complete' -Operation 'psql-path-check'
 
 Write-PreflightDiagnosticStage -Phase 'begin' -Operation 'credential-validation'
@@ -195,7 +195,7 @@ try {
 
   function Invoke-ReviewedPsqlFile([string]$FileName) {
     $file = Join-Path $PSScriptRoot $FileName
-    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "STOP: reviewed SQL file is missing: $FileName" }
+    if (-not [System.IO.File]::Exists($file)) { throw "STOP: reviewed SQL file is missing: $FileName" }
     $arguments = @(
       '--dbname', "service=$ServiceName", '-X', '-q', '-P', 'pager=off', '-w',
       '-v', 'ON_ERROR_STOP=1',
