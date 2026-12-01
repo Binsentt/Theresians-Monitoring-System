@@ -225,7 +225,7 @@ async function main() {
     assert.ok(settableSession,
       `the exact-session inventory must include SET ROLE PID=${settableIdentity.pid}; observed database=${settableActivityProbe.rows[0].database_name}, database_oid=${settableActivityProbe.rows[0].database_oid}, login=${settableActivityProbe.rows[0].login_role}`);
     assert.equal(settableSession.backend_start, settableIdentity.backendStart,
-      `the SET ROLE session must retain its backend start; observed=${settableSession.backend_start}`);
+      `the SET ROLE session must retain its backend start; expected=${settableIdentity.backendStart}, probe=${settableActivityProbe.rows[0].backend_start}, observed=${settableSession.backend_start}`);
     assert.equal(settableSession.login_role, SET_MEMBER,
       `the SET ROLE session must retain its login identity; observed=${settableSession.login_role}`);
     assert.equal(settableSession.login_role_can_write, true,
