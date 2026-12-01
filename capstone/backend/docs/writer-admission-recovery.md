@@ -148,14 +148,21 @@ its run sentinel; it never uses `DROP DATABASE ... FORCE` or backend termination
   does not make sequence changes transactional, protect another database, stop
   an external/foreign data source, or establish cluster-global consistency.
   Reopening before the capture completes invalidates the admission proof.
-- **The current backup command cannot use this closed gate.** Standard
+- **A preconnected dump session survives the gate, but that does not make its
+  archive safe.** The exact-head PostgreSQL 18 disposable test starts one
+  custom-format `pg_dump` session before closing admission, confirms new target
+  connections are refused, and then lets the already connected dump finish
+  and pass `pg_restore --list`. During that same closed-gate interval, a
+  previously connected writer still consumes cached sequence values and calls
+  `setval`. The test uses the synthetic superuser and does not bind the archive
+  snapshot to a post-drain sequence fingerprint. It proves session survival,
+  not a safe point-in-time backup. Starting the dump before writer drain can
+  establish its MVCC snapshot too early; a separate integrity reader also
+  needs an admitted connection. A production gate must first isolate and drain
+  every writer, then admit the dedicated backup identity and its bounded
+  evidence connections without reopening writer access. Standard
   [`pg_dump`](https://www.postgresql.org/docs/18/app-pgdump.html) opens its own
-  connection; parallel dumps open additional connections. A preconnected Node
-  or psql reader cannot be handed to standard `pg_dump`. An exported snapshot
-  still requires the importing dump connection to connect, and it does not
-  freeze non-MVCC sequence state. This candidate does not include a proven
-  preconnected `pg_dump` handshake or a replacement capture engine. Reopening
-  briefly so a dump can connect also admits reconnecting writers.
+  connection; parallel dumps open additional connections.
 
 An eventual production path needs an independently reviewed admission mechanism
 that preserves a backup connection route while excluding all writers, such as a
@@ -178,11 +185,25 @@ service or deployment in this recovery PR. Service inventory cannot establish
 that no external client, provider console session, dynamically registered
 worker or future deployment can write.
 
+Railway's documentation describes private service connectivity within a project
+or environment and public TCP proxies for database ports ([private networking](https://docs.railway.com/networking/private-networking),
+[TCP proxy](https://docs.railway.com/networking/tcp-proxy)). The documented
+project/environment scope does not itself prove a per-service database
+allowlist. Under the observed topology, the candidate route therefore requires
+the owner to verify that every same-environment service except PostgreSQL and
+the approved backup runner is stopped or absent, the public proxy is disabled,
+and queued deployment/restart paths are held. This still leaves authorized
+provider administrators able to change service or proxy state; if those control
+plane paths cannot be frozen for the window, the external barrier is not
+established and backup remains NO-GO.
+
 With that topology, stopping the API alone is not an external barrier: the
 database TCP proxy and private endpoint remain reachable. `ALLOW_CONNECTIONS
-false` is not usable with the existing archive command because `pg_dump` must
-open a database connection. The smallest route to validate with the owner is a
-short, provider-controlled window that keeps a dedicated backup path available:
+false` cannot admit a `pg_dump` connection established after writers drain. A
+preconnected dump can survive closure, but the synthetic test confirms an
+existing writer may still change sequence state during that dump. The smallest
+route to validate with the owner is a short, provider-controlled window that
+keeps a dedicated backup path available:
 
 1. Confirm the intended PR #51 maintenance artifact and exact live API target;
    stop all application replicas and block restarts, autoscaling, queued

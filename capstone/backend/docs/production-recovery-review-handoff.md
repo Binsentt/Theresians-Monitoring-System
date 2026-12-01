@@ -279,6 +279,16 @@ preserve the current deployment and do not change Railway configuration from
 this PR. Stopping the API alone cannot block direct public/proxy clients or
 other service-originated sessions.
 
+Railway documents private service communication within a project/environment
+and public TCP proxying for database ports ([private networking](https://docs.railway.com/networking/private-networking),
+[TCP proxy](https://docs.railway.com/networking/tcp-proxy)). This is not
+evidence of a per-service database allowlist. The only candidate route on the
+observed topology is to hold every same-environment service except PostgreSQL
+and the approved backup runner, disable the public proxy, and block restart,
+autoscaling, autodeploy and queued releases. An authorized provider
+administrator can still change that topology; if the owner cannot hold those
+control-plane actions for the window, there is no proven external barrier.
+
 The smallest route proposed for independent review is one bounded provider
 window: hold the intended maintenance build in place; stop all API replicas and
 block restart/autoscaling/autodeploy/queued deployments; disable the public DB
@@ -359,7 +369,12 @@ the provider boundary or production role inventory.
    sequence fingerprints, schema/ledger/content manifests, complete custom
    archive, `pg_restore --list` and SHA-256 before releasing the barrier. Keep
    failure/ambiguous-commit evidence and partial artifacts in the approved
-   restricted destination. The archive is one database only: roles,
+   restricted destination. Exact-head synthetic PostgreSQL 18 CI verifies one
+   already-connected `pg_dump` session can finish after admission closes, but
+   also verifies that an existing writer can mutate cached sequence state
+   during that interval. It uses a superuser and does not bind the archive to a
+   post-drain sequence fingerprint, so it does not satisfy the production
+   backup gate. The archive is one database only: roles,
    memberships, tablespaces, server/Railway configuration and extension
    binaries need a separate global-dependency inventory and reconstruction plan.
 7. **Restore the actual archive to a new isolated PostgreSQL 18 target.** Use
