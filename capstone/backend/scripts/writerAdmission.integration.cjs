@@ -121,7 +121,7 @@ async function main() {
     await maintenance.query("SET statement_timeout = '30s'");
     stage = 'parallel-source-create';
     await maintenance.query(`CREATE TABLE admission_probe.parallel_source AS
-      SELECT value::bigint AS n FROM generate_series(1, 20000000) AS source(value)`);
+      SELECT value::bigint AS n FROM generate_series(1, 2000000) AS source(value)`);
     stage = 'parallel-source-configure';
     await maintenance.query('ALTER TABLE admission_probe.parallel_source SET (parallel_workers = 2)');
     stage = 'parallel-source-analyze';
@@ -169,11 +169,19 @@ async function main() {
     const settableIdentity = await identity(settableWriter);
     const parallelPlan = await inheritedWriter.query(`EXPLAIN (FORMAT JSON)
       SELECT sum(pg_catalog.hashtextextended(
-        pg_catalog.hashtextextended(n::text, 0)::text, 0))
+        pg_catalog.hashtextextended(
+          pg_catalog.hashtextextended(
+            pg_catalog.hashtextextended(
+              pg_catalog.hashtextextended(
+                pg_catalog.hashtextextended(n::text, 0)::text, 0)::text, 0)::text, 0)::text, 0)::text, 0))
       FROM admission_probe.parallel_source`);
     assert.match(JSON.stringify(parallelPlan.rows), /Gather/, 'the fixture must plan a parallel writer-role session');
     const parallelQuery = inheritedWriter.query(`SELECT sum(pg_catalog.hashtextextended(
-      pg_catalog.hashtextextended(n::text, 0)::text, 0))
+      pg_catalog.hashtextextended(
+        pg_catalog.hashtextextended(
+          pg_catalog.hashtextextended(
+            pg_catalog.hashtextextended(
+              pg_catalog.hashtextextended(n::text, 0)::text, 0)::text, 0)::text, 0)::text, 0)::text, 0))
       FROM admission_probe.parallel_source`);
     parallelQuery.catch(() => {});
     let parallelWorker = null;
