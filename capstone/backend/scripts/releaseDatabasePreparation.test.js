@@ -239,12 +239,12 @@ test('preflight diagnostic markers are opt-in, fixed-label, and cover the guarde
   const helper = script.slice(helperStart, helperEnd);
   const argumentSteps = [
     "Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-path-combine'",
-    '$file = Join-Path $PSScriptRoot $FileName',
+    '$file = [System.IO.Path]::Combine($PSScriptRoot, $FileName)',
     "Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-path-combine'",
     "Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-file-existence'",
     '$fileExists = [System.IO.File]::Exists($file)',
-    'if (-not $fileExists)',
     "Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-file-existence'",
+    'if (-not $fileExists)',
     "Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-argument-array'",
     '$arguments = @(',
     "Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-argument-array'",

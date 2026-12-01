@@ -216,7 +216,7 @@ try {
   function Invoke-ReviewedPsqlFile([string]$FileName) {
     Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-argument-preparation'
     Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-path-combine'
-    $file = Join-Path $PSScriptRoot $FileName
+    $file = [System.IO.Path]::Combine($PSScriptRoot, $FileName)
     Write-PreflightDiagnosticDetail -Phase 'complete' -Operation 'psql-path-combine'
     Write-PreflightDiagnosticDetail -Phase 'begin' -Operation 'psql-file-existence'
     $fileExists = [System.IO.File]::Exists($file)
