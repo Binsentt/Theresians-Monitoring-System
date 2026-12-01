@@ -9,8 +9,9 @@ const WRITER = 'tq_writer_admission_writer_ci';
 const PUBLIC_WRITER = 'tq_writer_admission_public_ci';
 const GROUP = 'tq_writer_admission_group_ci';
 const MEMBER = 'tq_writer_admission_member_ci';
+const SET_MEMBER = 'tq_writer_admission_set_member_ci';
 const BACKUP = 'tq_writer_admission_backup_ci';
-const ROLES = [OWNER, WRITER, PUBLIC_WRITER, GROUP, MEMBER, BACKUP];
+const ROLES = [OWNER, WRITER, PUBLIC_WRITER, GROUP, MEMBER, SET_MEMBER, BACKUP];
 const clients = new Set();
 let stage = 'ci-target-validation';
 let count = 0;
@@ -99,15 +100,18 @@ async function main() {
 
     stage = 'synthetic-fixture-creation';
     for (const role of ROLES) {
-      await control.query(`CREATE ROLE "${role}" ${role === GROUP ? 'NOLOGIN' : 'LOGIN'}`);
+      const roleOptions = role === GROUP ? 'NOLOGIN' : role === SET_MEMBER ? 'LOGIN NOINHERIT' : 'LOGIN';
+      await control.query(`CREATE ROLE "${role}" ${roleOptions}`);
       createdRoles.push(role);
     }
-    await control.query(`GRANT "${GROUP}" TO "${MEMBER}"`);
+    await control.query(`GRANT "${GROUP}" TO "${MEMBER}" WITH INHERIT TRUE, SET TRUE`);
+    await control.query(`GRANT "${GROUP}" TO "${SET_MEMBER}" WITH INHERIT FALSE, SET TRUE`);
     await control.query(`CREATE DATABASE "${candidate.DATABASE}" OWNER "${OWNER}"`);
     createdDatabase = true;
     await control.query(`COMMENT ON DATABASE "${candidate.DATABASE}" IS 'tq-disposable-ci:${originalSentinel}'`);
     await control.query(`GRANT CONNECT, CREATE, TEMPORARY ON DATABASE "${candidate.DATABASE}" TO "${GROUP}"`);
     await control.query(`GRANT CREATE, TEMPORARY ON DATABASE "${candidate.DATABASE}" TO "${PUBLIC_WRITER}"`);
+    await control.query(`ALTER ROLE "${WRITER}" CREATEROLE`);
     original = await flags(control);
     maintenance = await clientFor(candidate.DATABASE);
     await maintenance.query('CREATE SCHEMA admission_probe');
@@ -126,12 +130,18 @@ async function main() {
         UPDATE admission_probe.progress SET value = value + 1 WHERE id = 1;
       END $$`);
     await maintenance.query(`GRANT USAGE ON SCHEMA admission_probe TO "${WRITER}", "${PUBLIC_WRITER}", "${BACKUP}"`);
+    await maintenance.query(`GRANT USAGE ON SCHEMA admission_probe TO "${GROUP}"`);
     await maintenance.query(`GRANT SELECT, UPDATE ON admission_probe.progress TO "${WRITER}"`);
     await maintenance.query(`GRANT USAGE, SELECT, UPDATE ON admission_probe.progress_seq TO "${WRITER}"`);
+    await maintenance.query(`GRANT UPDATE ON admission_probe.progress TO "${GROUP}"`);
+    await maintenance.query(`GRANT USAGE, UPDATE ON admission_probe.progress_seq TO "${GROUP}"`);
     await maintenance.query(`GRANT SELECT ON admission_probe.progress, admission_probe.progress_seq TO "${BACKUP}"`);
     await maintenance.query(`REVOKE ALL ON FUNCTION admission_probe.routine_write() FROM PUBLIC`);
     await maintenance.query(`GRANT EXECUTE ON FUNCTION admission_probe.routine_write() TO "${PUBLIC_WRITER}"`);
     backup = await clientFor(candidate.DATABASE, BACKUP);
+    const inheritedWriter = await clientFor(candidate.DATABASE, MEMBER);
+    const settableWriter = await clientFor(candidate.DATABASE, SET_MEMBER);
+    await settableWriter.query(`SET ROLE "${GROUP}"`);
     const allowlist = [await identity(backup)];
 
     stage = 'read-only-assessment';
@@ -144,8 +154,20 @@ async function main() {
     assert.equal(assessmentRows[5][0].enabled_subscription_count, '0');
     assert.equal(assessmentRows[5][0].user_security_definer_routine_count, '2');
     assert.equal(assessmentRows[5][0].enabled_user_trigger_count, '1');
+    assert.ok(assessmentRows[6]?.some((row) => row.login_role === MEMBER && row.active_role === MEMBER && row.potential_writer === true),
+      'the role inventory must identify effective inherited table/sequence writer privileges');
+    assert.ok(assessmentRows[6]?.some((row) => row.login_role === SET_MEMBER && row.active_role === GROUP && row.potential_writer === true),
+      'the role inventory must identify a NOINHERIT login that can SET ROLE to a writer group');
+    assert.ok(assessmentRows[6]?.some((row) => row.login_role === WRITER && row.can_alter_role_login === true),
+      'the role inventory must identify a CREATEROLE path that can reopen a writer login');
+    const inheritedIdentity = await identity(inheritedWriter);
+    const settableIdentity = await identity(settableWriter);
+    assert.ok(assessmentRows[7]?.some((row) => row.pid === inheritedIdentity.pid && row.backend_start === inheritedIdentity.backendStart && row.login_role === MEMBER && row.login_role_can_write === true),
+      'the exact-session inventory must include the inherited writer identity');
+    assert.ok(assessmentRows[7]?.some((row) => row.pid === settableIdentity.pid && row.backend_start === settableIdentity.backendStart && row.login_role === SET_MEMBER && row.login_role_can_write === true),
+      'the exact-session inventory must account for a session that can SET ROLE to a writer');
     assert.equal(assessmentResults.at(-1).command, 'ROLLBACK');
-    passed('read-only aggregate assessment accounts for PUBLIC, effective role privileges, routines and triggers');
+    passed('read-only assessment inventories inherited and SET ROLE writer identities and exact live sessions');
 
     stage = 'transaction-rollback';
     await control.query('BEGIN');
