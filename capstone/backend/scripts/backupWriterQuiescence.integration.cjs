@@ -432,16 +432,28 @@ async function main() {
     assert.deepEqual(retainedSequenceLock.rows.map((row) => row.mode), ['RowExclusiveLock'],
       'an explicit open transaction retains the RowExclusiveLock acquired by nextval');
 
-    diagnosticDetail = 'revoke-waits-for-cached-session';
+    diagnosticDetail = 'revoke-during-active-sequence-transaction';
     await admin.query('BEGIN');
     await admin.query("SET LOCAL lock_timeout = '250ms'");
+    await admin.query(`REVOKE USAGE, UPDATE ON SEQUENCE ${quoteIdent(SCHEMA)}."progress_seq" FROM ${quoteIdent(WRITER_A)}, ${quoteIdent(WRITER_B)}`);
+    await admin.query('COMMIT');
+
+    diagnosticDetail = 'verify-active-sequence-lock-after-revoke';
+    const lockAfterRevoke = await admin.query(`
+      SELECT mode
+        FROM pg_catalog.pg_locks
+       WHERE pid = $1 AND relation = $2 AND mode = 'RowExclusiveLock' AND granted
+    `, [sequenceWriterPid, sequenceOid]);
+    assert.deepEqual(lockAfterRevoke.rows.map((row) => row.mode), ['RowExclusiveLock'],
+      'the active sequence transaction remains visible after ACL revocation');
+
+    diagnosticDetail = 'deny-active-transaction-nextval';
     await assert.rejects(
-      admin.query(`REVOKE USAGE, UPDATE ON SEQUENCE ${quoteIdent(SCHEMA)}."progress_seq" FROM ${quoteIdent(WRITER_A)}, ${quoteIdent(WRITER_B)}`),
-      (error) => error.code === '55P03',
-      'revocation must not report completion while an existing cached-sequence session retains its relation lock',
+      sequenceWriter.query(`SELECT nextval('${SCHEMA}.progress_seq')`),
+      (error) => error.code === '42501',
+      'revocation must reject cached and fresh nextval calls in an already-active writer transaction',
     );
-    diagnosticDetail = 'rollback-timeout-probe';
-    await admin.query('ROLLBACK');
+    await sequenceWriter.query('ROLLBACK');
     diagnosticDetail = 'close-cached-session';
     await sequenceWriter.query('ROLLBACK');
     await sequenceWriter.end();
@@ -496,7 +508,7 @@ async function main() {
         liveClients.delete(sequenceReader);
       }
       diagnosticDetail = 'direct-writer-grants-restored';
-      console.log('PASS: cached sequence-session lock drains before REVOKE; new sessions retain SELECT but cannot nextval or setval');
+      console.log('PASS: sequence ACL revocation blocks cached/active and existing writer sessions; SELECT remains available and grants restore operation');
     } finally {
       await admin.query(`GRANT USAGE, UPDATE ON SEQUENCE ${quoteIdent(SCHEMA)}."progress_seq" TO ${quoteIdent(WRITER_A)}, ${quoteIdent(WRITER_B)}`);
     }
