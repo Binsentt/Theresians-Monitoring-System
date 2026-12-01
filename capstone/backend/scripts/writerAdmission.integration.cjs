@@ -244,6 +244,8 @@ async function main() {
     await inheritedWriter.query('ROLLBACK');
     await settableWriter.query('ROLLBACK');
     assert.equal(assessmentResults.at(-1).command, 'ROLLBACK');
+    await end(inheritedWriter);
+    await end(settableWriter);
     passed('read-only assessment inventories inherited and SET ROLE writer identities and exact live sessions');
 
     stage = 'transaction-rollback';
