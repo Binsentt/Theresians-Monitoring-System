@@ -48,7 +48,8 @@ wait_for_one() {
 wait_for_pid() {
   local query=$1 stage=$2 attempt value
   for attempt in $(seq 1 200); do
-    value=$(control_sql -c "$query" 2>/dev/null) || value=
+    # pg_class relation OIDs are database-local; resolve this lock from the fixture database catalog.
+    value=$(target_psql postgres tq_pg_dump_lock_monitor -c "$query" 2>/dev/null) || value=
     [[ $value =~ ^[0-9]+$ ]] && { printf '%s' "$value"; return 0; }
     sleep 0.05
   done
