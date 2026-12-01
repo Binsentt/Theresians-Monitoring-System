@@ -353,6 +353,10 @@ test('Windows preflight utility uses a service alias, rejects inline passwords, 
   assert.match(script, /\[Console\]::Out\.WriteLine\('Running the current-main post-migration schema preflight\.'\)\s*\[Console\]::Out\.Flush\(\)/);
   assert.match(script, /\[Console\]::Out\.WriteLine\('PASS: both read-only preflight scripts completed successfully\.'\)\s*\[Console\]::Out\.Flush\(\)/);
   assert.match(script, /function Write-PreflightCleanupDiagnostic/);
+  assert.match(script, /\[System\.Environment\]::SetEnvironmentVariable\('PGSERVICEFILE', \$previousServiceFile, \[System\.EnvironmentVariableTarget\]::Process\)/);
+  assert.match(script, /\[System\.Environment\]::SetEnvironmentVariable\('PGPASSFILE', \$previousPassfile, \[System\.EnvironmentVariableTarget\]::Process\)/);
+  assert.match(script, /\[System\.Environment\]::SetEnvironmentVariable\('PGOPTIONS', \$previousPgOptions, \[System\.EnvironmentVariableTarget\]::Process\)/);
+  assert.doesNotMatch(script, /Remove-Item Env:(?:PGSERVICEFILE|PGPASSFILE|PGOPTIONS)/);
   assert.match(script, /Assert-ReviewedPreflightCredentialFiles/);
   assert.match(script, /Assert-InteractiveAuthenticationEnvironment/);
   const securityModuleImport = script.indexOf("Import-Module -Name Microsoft.PowerShell.Security -ErrorAction Stop");

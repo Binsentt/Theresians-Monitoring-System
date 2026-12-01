@@ -295,13 +295,13 @@ try {
 finally {
   Write-PreflightCleanupDiagnostic 'finally-entered'
   Write-PreflightCleanupDiagnostic 'service-env-restore-begin'
-  if ($null -eq $previousServiceFile) { Remove-Item Env:PGSERVICEFILE -ErrorAction SilentlyContinue } else { $env:PGSERVICEFILE = $previousServiceFile }
+  [System.Environment]::SetEnvironmentVariable('PGSERVICEFILE', $previousServiceFile, [System.EnvironmentVariableTarget]::Process)
   Write-PreflightCleanupDiagnostic 'service-env-restore-complete'
   Write-PreflightCleanupDiagnostic 'passfile-env-restore-begin'
-  if ($null -eq $previousPassfile) { Remove-Item Env:PGPASSFILE -ErrorAction SilentlyContinue } else { $env:PGPASSFILE = $previousPassfile }
+  [System.Environment]::SetEnvironmentVariable('PGPASSFILE', $previousPassfile, [System.EnvironmentVariableTarget]::Process)
   Write-PreflightCleanupDiagnostic 'passfile-env-restore-complete'
   Write-PreflightCleanupDiagnostic 'pgoptions-env-restore-begin'
-  if ($null -eq $previousPgOptions) { Remove-Item Env:PGOPTIONS -ErrorAction SilentlyContinue } else { $env:PGOPTIONS = $previousPgOptions }
+  [System.Environment]::SetEnvironmentVariable('PGOPTIONS', $previousPgOptions, [System.EnvironmentVariableTarget]::Process)
   Write-PreflightCleanupDiagnostic 'pgoptions-env-restore-complete'
   Write-PreflightCleanupDiagnostic 'finally-complete'
 }
