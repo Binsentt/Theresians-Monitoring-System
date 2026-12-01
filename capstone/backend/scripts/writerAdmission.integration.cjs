@@ -193,6 +193,10 @@ async function main() {
       if (!parallelWorker) await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.ok(parallelWorker, 'the running query must expose an actual PostgreSQL parallel worker');
+    const settableActivityProbe = await maintenance.query(`SELECT pid, backend_start::text AS backend_start,
+      usesysid::text AS login_role_oid, usename AS login_role, datid::text AS database_oid, datname AS database_name
+      FROM pg_catalog.pg_stat_activity WHERE pid = $1`, [settableIdentity.pid]);
+    assert.equal(settableActivityProbe.rowCount, 1, 'the superuser probe must see the connected SET ROLE session');
 
     stage = 'read-only-assessment';
     const assessmentSql = require('node:fs').readFileSync(require('node:path').join(__dirname, 'writerAdmissionAssessment.sql'), 'utf8');
@@ -217,9 +221,11 @@ async function main() {
       'the exact-session inventory must include the inherited writer identity');
     assert.ok(inheritedSession.xact_start, 'the session inventory must identify an open transaction');
     assert.ok(Object.hasOwn(inheritedSession, 'leader_pid'), 'the session inventory must expose the parallel-worker leader relation');
-    const settableSession = assessmentRows[7]?.find((row) => row.pid === settableIdentity.pid && row.backend_start === settableIdentity.backendStart);
+    const settableSession = assessmentRows[7]?.find((row) => row.pid === settableIdentity.pid);
     assert.ok(settableSession,
-      'the exact-session inventory must include the SET ROLE writer PID and backend start');
+      `the exact-session inventory must include SET ROLE PID=${settableIdentity.pid}; observed database=${settableActivityProbe.rows[0].database_name}, database_oid=${settableActivityProbe.rows[0].database_oid}, login=${settableActivityProbe.rows[0].login_role}`);
+    assert.equal(settableSession.backend_start, settableIdentity.backendStart,
+      `the SET ROLE session must retain its backend start; observed=${settableSession.backend_start}`);
     assert.equal(settableSession.login_role, SET_MEMBER,
       `the SET ROLE session must retain its login identity; observed=${settableSession.login_role}`);
     assert.equal(settableSession.login_role_can_write, true,
