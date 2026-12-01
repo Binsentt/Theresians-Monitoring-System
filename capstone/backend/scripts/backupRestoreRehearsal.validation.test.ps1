@@ -297,19 +297,24 @@ Test-Case 'restored target identity must still be the exact loopback database ow
   Assert-Throws { Assert-IsolatedRestoreIdentity -Fields $wrongOwner -ExpectedDatabase 'tq_restore_example' -ExpectedServerAddress '127.0.0.1' -ExpectedServerPort 55432 } 'database owner'
   Assert-Throws { Assert-IsolatedRestoreIdentity -Fields $restored -ExpectedDatabase 'tq_restore_example' -ExpectedServerAddress '192.0.2.10' -ExpectedServerPort 55432 } 'loopback'
 }
-Test-Case 'isolated restore grants only preflight ledger columns after restore success and before read-only verification' {
+Test-Case 'isolated restore validates its empty target before transactional restore and verifies integrity afterward' {
   $scriptNormalized = $rehearsalScript -replace "`r`n?", "`n"
-  $restoreSuccess = $scriptNormalized.IndexOf('if($restoreExit -ne 0)', [StringComparison]::Ordinal)
-  $prepareCall = [regex]::Match($scriptNormalized, '(?m)^    Invoke-RestorePreflightAccessPreparation\s*$')
-  $prepareAccess = if ($prepareCall.Success) { $prepareCall.Index } else { -1 }
-  $readOnlyVerify = $scriptNormalized.IndexOf('Invoke-SchemaAndLedgerValidation -ServiceName $RestorePreflightServiceName', $prepareAccess)
-  Assert-True ($restoreSuccess -ge 0 -and $prepareAccess -gt $restoreSuccess -and $readOnlyVerify -gt $prepareAccess) 'Restore identity and ledger grants must occur only after successful restore and before the read-only preflight.'
-  Assert-True ($rehearsalScript.Contains('REVOKE TEMP ON DATABASE $quotedDatabase FROM PUBLIC;')) 'Restored preflight role must not inherit PUBLIC TEMP on the isolated target.'
-  Assert-True ($rehearsalScript.Contains('GRANT USAGE ON SCHEMA public TO $preflightRole;')) 'Preflight role requires explicit public-schema USAGE on the isolated target.'
-  Assert-True ($rehearsalScript.Contains('GRANT SELECT (version, filename, checksum) ON TABLE public.schema_migrations TO $preflightRole;')) 'Preflight role must receive only the three required ledger columns.'
-  Assert-True ($rehearsalScript -notmatch '(?i)GRANT\s+SELECT\s+ON\s+ALL\s+TABLES|GRANT\s+ALL\s+ON\s+SCHEMA|GRANT\s+SELECT\s+ON\s+public\.') 'Restore must not grant application-row access to the preflight role.'
-  Assert-True ($rehearsalScript.Contains('if($dumpExit -ne 0){throw')) 'A failing pg_dump must leave a partial artifact and stop before finalization.'
-  Assert-True ($rehearsalScript.Contains('if($restoreExit -ne 0){throw')) 'A failing pg_restore must stop before applying local preflight grants or claiming readiness.'
+  $restoreBranch = $scriptNormalized.IndexOf('if ($Action -eq ''RestoreIsolated'') {', [StringComparison]::Ordinal)
+  Assert-True ($restoreBranch -ge 0) 'The isolated restore path must be explicit.'
+  $targetCheck = $scriptNormalized.IndexOf('$targetOutput = & $PsqlPath', $restoreBranch, [StringComparison]::Ordinal)
+  Assert-True ($targetCheck -gt $restoreBranch) 'The restore target identity check must run inside the isolated restore path.'
+  $restoreCall = $scriptNormalized.IndexOf('& $PgRestorePath @restoreArguments', $targetCheck, [StringComparison]::Ordinal)
+  Assert-True ($restoreCall -gt $targetCheck) 'The archive must be restored only after the target identity check.'
+  $restoreFailureGate = $scriptNormalized.IndexOf("if (`$LASTEXITCODE -ne 0) { throw 'STOP: isolated pg_restore failed", $restoreCall, [StringComparison]::Ordinal)
+  Assert-True ($restoreFailureGate -gt $restoreCall) 'A pg_restore failure must stop the workflow immediately.'
+  $restoredStateAudit = $scriptNormalized.IndexOf('$restoredState = Invoke-ReleaseStateAudit $RestoreServiceName $restoreRole', $restoreFailureGate, [StringComparison]::Ordinal)
+  Assert-True ($restoredStateAudit -gt $restoreFailureGate) 'Post-restore state checks must follow successful pg_restore.'
+  $integrityComparison = $scriptNormalized.IndexOf('if (-not (Test-ContentIntegrityEqual $sourceIntegrity $restoredIntegrity))', $restoredStateAudit, [StringComparison]::Ordinal)
+  Assert-True ($targetCheck -gt $restoreBranch -and $restoreCall -gt $targetCheck -and $restoreFailureGate -gt $restoreCall -and $restoredStateAudit -gt $restoreFailureGate -and $integrityComparison -gt $restoredStateAudit) 'The exact isolated target must be checked before restore, and restored state must be checked only after pg_restore succeeds.'
+  Assert-True ($rehearsalScript.Contains('$restoreDatabase -notmatch ''^tq_restore_[a-z0-9_]+$''')) 'The restore database must remain within the isolated tq_restore_* allowlist.'
+  Assert-True ($rehearsalScript.Contains("'--exit-on-error', '--single-transaction', '--no-owner', '--no-privileges', '--no-tablespaces'")) 'Restore must be transactional and must not recreate ownership, privileges, or tablespaces.'
+  Assert-True ($rehearsalScript.Contains('restorePostmaster.ProcessId -ne $postRestorePostmaster.ProcessId')) 'Restore must reject a postmaster change during the rehearsal.'
+  Assert-True ($rehearsalScript -notmatch '(?i)run-approved-release-migrations|ApplyReleaseMigrations|--clean\b|--create\b') 'Isolated restore must not run migrations or destructive pg_restore modes.'
 }
 
 Test-Case 'backup storage path requires a non-reparse restricted ACL and independently checked encryption evidence' {

@@ -741,7 +741,7 @@ assert.equal(columnWriteRoleAudit.status, 3,
 assert.match(columnWriteRoleAudit.stdout, /table_write_privilege_count=1/);
 assert.equal(columnWritePreflight.status, 3,
   `column-only INSERT, UPDATE, and REFERENCES grants must fail the migration preflight: ${columnWritePreflight.stderr}\n${columnWritePreflight.stdout}`);
-assert.match(columnWritePreflight.stdout, /database role is not dedicated and read-only/i);
+assert.match(columnWritePreflight.stdout, /expected a dedicated non-admin read-only database role/i);
 const restoredColumnWriteRoleAudit = invokeRoleAudit(CASES.valid);
 assert.equal(restoredColumnWriteRoleAudit.status, 0,
   `revoking column-only writes must restore the valid reader audit: ${restoredColumnWriteRoleAudit.stderr}\n${restoredColumnWriteRoleAudit.stdout}`);
