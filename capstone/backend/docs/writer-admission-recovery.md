@@ -55,7 +55,9 @@ it only in the restricted review record. It collects:
 - Database admission flags; PUBLIC CONNECT/CREATE/TEMP; effective privileges
   across every role and login path, including inherited and `SET ROLE`
   memberships, column/table/sequence/large-object privileges, user routines,
-  owner paths, CREATEROLE, role-admin options and superusers.
+  owner paths, CREATEROLE, role-admin options and superusers. The assessment
+  emits exact `ADMIN OPTION` membership edges, rather than only a count, so the
+  role an administrator can alter is visible in the restricted evidence.
 - `full_activity_visibility`, which must be `true` for the assessment to be
   useful as a complete session inventory. If it is `false`, stop; the query can
   still run but cannot prove that other backends are visible.
@@ -192,8 +194,11 @@ short, provider-controlled window that keeps a dedicated backup path available:
    every LOGIN path with table/column/sequence/large-object/routine write access,
    plus all role administrators, database owners and superusers that could
    reopen a writer. Keep only the separately reviewed backup identity usable on
-   the runner. A live CREATEROLE, owner or superuser connection can reopen
-   access; those paths must be externally blocked, not merely noted in SQL.
+   the runner. A live superuser/owner or a `CREATEROLE` role with `ADMIN OPTION`
+   over the affected writer can reopen access; PostgreSQL 16 and 18 require
+   that role-specific authority for a non-superuser `ALTER ROLE`. These paths
+   must be externally blocked, not merely noted in SQL ([PG16](https://www.postgresql.org/docs/16/sql-alterrole.html),
+   [PG18](https://www.postgresql.org/docs/18/sql-alterrole.html)).
 3. Stop background schedulers, subscriptions, extensions and direct/foreign
    writers. Wait for ordinary sessions to drain. Terminate a residual session
    only after the owner authorizes interruption of its exact observed
@@ -217,7 +222,7 @@ This is an operation design, not a ready production controller. The current
 controller journals database `ALLOW_CONNECTIONS` state, not role-login flags,
 provider proxy state, service replicas or control-plane permissions. The
 disposable role-scoped experiment now exercises NOLOGIN, inherited and SET ROLE
-writers, a CREATEROLE reopening path, exact-session termination, backup-role
+writers, a CREATEROLE plus ADMIN OPTION reopening path, exact-session termination, backup-role
 admission, sequence checks, pre-COMMIT interruption and explicit restoration.
 It does not make those production actions atomic, externally enforced or
 independently reviewed. Until a durable reviewed journal/restore procedure and

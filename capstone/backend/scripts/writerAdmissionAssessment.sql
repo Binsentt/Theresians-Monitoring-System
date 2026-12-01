@@ -215,6 +215,21 @@ WITH target AS (
 SELECT * FROM detailed_inventory
 ORDER BY record_type, login_role NULLS FIRST, active_role;
 
+-- ADMIN OPTION edges are cluster-wide authority. Emit exact role/member names
+-- and option flags so a CREATEROLE session's authority is not inferred from a
+-- count alone. This intentionally omits role secrets and settings.
+SELECT granted.rolname AS granted_role,
+       member.rolname AS member_role,
+       grantor.rolname AS grantor_role,
+       membership.inherit_option,
+       membership.set_option
+FROM pg_catalog.pg_auth_members membership
+JOIN pg_catalog.pg_roles granted ON granted.oid = membership.roleid
+JOIN pg_catalog.pg_roles member ON member.oid = membership.member
+JOIN pg_catalog.pg_roles grantor ON grantor.oid = membership.grantor
+WHERE membership.admin_option
+ORDER BY granted.rolname, member.rolname, grantor.rolname;
+
 -- Exact session identities include sessions in the target database and any
 -- writer/privileged role connected elsewhere. Parallel workers are linked to
 -- leaders by leader_pid. application_name is client-controlled, not trusted.

@@ -19,6 +19,7 @@ let control = null;
 let createdDatabase = false;
 const createdRoles = [];
 let stage = 'ci-target-validation';
+let failureStage = null;
 let cleanupAction = 'not-started';
 let passCount = 0;
 
@@ -144,6 +145,7 @@ async function main() {
     }
     await control.query(`GRANT "${GROUP}" TO "${MEMBER}" WITH INHERIT TRUE, SET TRUE`);
     await control.query(`GRANT "${GROUP}" TO "${SET_MEMBER}" WITH INHERIT FALSE, SET TRUE`);
+    await control.query(`GRANT "${MEMBER}" TO "${WRITER}" WITH ADMIN TRUE, INHERIT FALSE, SET FALSE`);
     await control.query(`CREATE DATABASE "${DATABASE}" OWNER postgres`);
     createdDatabase = true;
     await control.query(
@@ -320,6 +322,7 @@ async function main() {
     console.log(`Writer sequence quiescence experiment: PostgreSQL ${process.env.TQ_EXPECTED_POSTGRES_MAJOR}, ${passCount}/${passCount} cases passed.`);
     console.log('PRODUCTION_QUIESCENCE=NO_GO: disposable tests cover direct/inherited/SET ROLE writer logins, a live CREATEROLE reopening path, exact sessions, cached sequence state, backup admission, and transactional interruption/restoration. Complete production role/client inventory, provider and privileged-route enforcement, background/external writers, signed independent review, and actual pg_dump coordination remain unproven.');
   } finally {
+    failureStage = stage;
     stage = 'synthetic-cleanup';
     for (const client of [...liveClients]) {
       cleanupAction = 'rollback-open-session';
@@ -349,7 +352,8 @@ async function main() {
 }
 
 main().catch((error) => {
-  const safeStage = /^[a-z0-9-]+$/.test(stage) ? stage : 'unknown';
+  const reportedStage = failureStage || stage;
+  const safeStage = /^[a-z0-9-]+$/.test(reportedStage) ? reportedStage : 'unknown';
   const safeCleanup = /^[a-z0-9-]+$/.test(cleanupAction) ? cleanupAction : 'unknown';
   const safeCode = typeof error?.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? error.code : 'NONE';
   const safeMessage = typeof error?.message === 'string'

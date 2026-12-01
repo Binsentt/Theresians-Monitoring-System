@@ -295,10 +295,12 @@ termination interrupts its transaction; the operation must have explicit
 per-session stop criteria and must resolve prepared transactions separately.
 
 The SQL inventory and disposable test were extended to report effective
-inherited and `SET ROLE` writer paths, CREATEROLE/admin/reopen capabilities,
+inherited and `SET ROLE` writer paths, exact CREATEROLE/ADMIN OPTION membership
+edges and reopen capabilities,
 all target connections, privileged writer sessions elsewhere, and parallel
 workers joined to their leader identity. The disposable experiment now covers
-three login paths, open transactions and cached sequences, one CREATEROLE
+three login paths, open transactions and cached sequences, one CREATEROLE plus
+ADMIN OPTION
 reopening path, exact-session termination, the surviving backup login, sequence
 stability, pre-COMMIT controller interruption and explicit restoration of saved
 LOGIN flags. PostgreSQL 16/18 exact-head CI must pass before describing this

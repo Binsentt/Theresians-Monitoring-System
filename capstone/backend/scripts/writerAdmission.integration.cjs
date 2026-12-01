@@ -106,6 +106,7 @@ async function main() {
     }
     await control.query(`GRANT "${GROUP}" TO "${MEMBER}" WITH INHERIT TRUE, SET TRUE`);
     await control.query(`GRANT "${GROUP}" TO "${SET_MEMBER}" WITH INHERIT FALSE, SET TRUE`);
+    await control.query(`GRANT "${MEMBER}" TO "${WRITER}" WITH ADMIN TRUE, INHERIT FALSE, SET FALSE`);
     await control.query(`CREATE DATABASE "${candidate.DATABASE}" OWNER "${OWNER}"`);
     createdDatabase = true;
     await control.query(`COMMENT ON DATABASE "${candidate.DATABASE}" IS 'tq-disposable-ci:${originalSentinel}'`);
@@ -217,14 +218,16 @@ async function main() {
       'the role inventory must identify effective inherited table/sequence writer privileges');
     assert.ok(assessmentRows[6]?.some((row) => row.login_role === SET_MEMBER && row.active_role === GROUP && row.potential_writer === true),
       'the role inventory must identify a NOINHERIT login that can SET ROLE to a writer group');
-    assert.ok(assessmentRows[6]?.some((row) => row.login_role === WRITER && row.can_alter_role_login === true),
-      'the role inventory must identify a CREATEROLE path that can reopen a writer login');
-    const inheritedSession = assessmentRows[7]?.find((row) => row.pid === inheritedIdentity.pid && row.backend_start === inheritedIdentity.backendStart && row.login_role === MEMBER && row.login_role_can_write === true);
+    assert.ok(assessmentRows[6]?.some((row) => row.login_role === WRITER && row.can_alter_role_login === true && Number(row.role_admin_option_count) > 0),
+      'the role inventory must identify a CREATEROLE path with ADMIN OPTION over a writer login');
+    assert.ok(assessmentRows[7]?.some((row) => row.granted_role === MEMBER && row.member_role === WRITER && row.inherit_option === false && row.set_option === false),
+      'the assessment must expose the exact ADMIN OPTION edge that lets CREATEROLE reopen a writer login');
+    const inheritedSession = assessmentRows[8]?.find((row) => row.pid === inheritedIdentity.pid && row.backend_start === inheritedIdentity.backendStart && row.login_role === MEMBER && row.login_role_can_write === true);
     assert.ok(inheritedSession,
       'the exact-session inventory must include the inherited writer identity');
     assert.ok(inheritedSession.xact_start, 'the session inventory must identify an open transaction');
     assert.ok(Object.hasOwn(inheritedSession, 'leader_pid'), 'the session inventory must expose the parallel-worker leader relation');
-    const settableSession = assessmentRows[7]?.find((row) => row.pid === settableIdentity.pid);
+    const settableSession = assessmentRows[8]?.find((row) => row.pid === settableIdentity.pid);
     assert.ok(settableSession,
       `the exact-session inventory must include SET ROLE PID=${settableIdentity.pid}; observed database=${settableActivityProbe.rows[0].database_name}, database_oid=${settableActivityProbe.rows[0].database_oid}, login=${settableActivityProbe.rows[0].login_role}`);
     assert.equal(settableSession.backend_start, settableActivityProbe.rows[0].backend_start,
@@ -233,7 +236,7 @@ async function main() {
       `the SET ROLE session must retain its login identity; observed=${settableSession.login_role}`);
     assert.equal(settableSession.login_role_can_write, true,
       `the SET ROLE session must be classified as a writer; observed=${settableSession.login_role_can_write}`);
-    const parallelSession = assessmentRows[7]?.find((row) => row.pid === parallelWorker.pid);
+    const parallelSession = assessmentRows[8]?.find((row) => row.pid === parallelWorker.pid);
     assert.ok(parallelSession,
       'the exact-session inventory must include a parallel worker observed in the target database');
     assert.equal(parallelSession.leader_pid, inheritedIdentity.pid);
