@@ -118,6 +118,12 @@ async function main() {
     await maintenance.query('CREATE TABLE admission_probe.progress (id integer PRIMARY KEY, value integer NOT NULL)');
     await maintenance.query('INSERT INTO admission_probe.progress VALUES (1, 0)');
     await maintenance.query('CREATE SEQUENCE admission_probe.progress_seq START 400 CACHE 8');
+    await maintenance.query("SET statement_timeout = '30s'");
+    await maintenance.query(`CREATE TABLE admission_probe.parallel_source AS
+      SELECT value::bigint AS n FROM generate_series(1, 20000000) AS source(value)`);
+    await maintenance.query('ALTER TABLE admission_probe.parallel_source SET (parallel_workers = 2)');
+    await maintenance.query('ANALYZE admission_probe.parallel_source');
+    await maintenance.query("SET statement_timeout = '5s'");
     await maintenance.query(`CREATE FUNCTION admission_probe.trigger_write() RETURNS trigger LANGUAGE plpgsql
       SECURITY DEFINER SET search_path = pg_catalog, admission_probe AS $$ BEGIN
         PERFORM pg_catalog.setval('admission_probe.progress_seq', 900, true);
@@ -135,6 +141,7 @@ async function main() {
     await maintenance.query(`GRANT USAGE, SELECT, UPDATE ON admission_probe.progress_seq TO "${WRITER}"`);
     await maintenance.query(`GRANT UPDATE ON admission_probe.progress TO "${GROUP}"`);
     await maintenance.query(`GRANT USAGE, UPDATE ON admission_probe.progress_seq TO "${GROUP}"`);
+    await maintenance.query(`GRANT SELECT ON admission_probe.parallel_source TO "${GROUP}"`);
     await maintenance.query(`GRANT SELECT ON admission_probe.progress, admission_probe.progress_seq TO "${BACKUP}"`);
     await maintenance.query(`REVOKE ALL ON FUNCTION admission_probe.routine_write() FROM PUBLIC`);
     await maintenance.query(`GRANT EXECUTE ON FUNCTION admission_probe.routine_write() TO "${PUBLIC_WRITER}"`);
@@ -142,13 +149,44 @@ async function main() {
     const inheritedWriter = await clientFor(candidate.DATABASE, MEMBER);
     const settableWriter = await clientFor(candidate.DATABASE, SET_MEMBER);
     await settableWriter.query(`SET ROLE "${GROUP}"`);
+    await inheritedWriter.query('SET max_parallel_workers_per_gather = 2');
+    await inheritedWriter.query('SET min_parallel_table_scan_size = 0');
+    await inheritedWriter.query('SET parallel_setup_cost = 0');
+    await inheritedWriter.query('SET parallel_tuple_cost = 0');
+    await inheritedWriter.query("SET statement_timeout = '20s'");
+    await inheritedWriter.query('BEGIN');
+    await inheritedWriter.query('SELECT 1');
+    await settableWriter.query('BEGIN');
+    await settableWriter.query('SELECT 1');
     const allowlist = [await identity(backup)];
+    const inheritedIdentity = await identity(inheritedWriter);
+    const settableIdentity = await identity(settableWriter);
+    const parallelPlan = await inheritedWriter.query(`EXPLAIN (FORMAT JSON)
+      SELECT sum(pg_catalog.hashtextextended(
+        pg_catalog.hashtextextended(n::text, 0)::text, 0))
+      FROM admission_probe.parallel_source`);
+    assert.match(JSON.stringify(parallelPlan.rows), /Gather/, 'the fixture must plan a parallel writer-role session');
+    const parallelQuery = inheritedWriter.query(`SELECT sum(pg_catalog.hashtextextended(
+      pg_catalog.hashtextextended(n::text, 0)::text, 0))
+      FROM admission_probe.parallel_source`);
+    parallelQuery.catch(() => {});
+    let parallelWorker = null;
+    for (let attempt = 0; attempt < 200 && !parallelWorker; attempt += 1) {
+      const workers = await maintenance.query(`SELECT pid, leader_pid FROM pg_catalog.pg_stat_activity
+        WHERE datid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+          AND backend_type = 'parallel worker' AND leader_pid = $1`, [inheritedIdentity.pid]);
+      parallelWorker = workers.rows[0] || null;
+      if (!parallelWorker) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(parallelWorker, 'the running query must expose an actual PostgreSQL parallel worker');
 
     stage = 'read-only-assessment';
     const assessmentSql = require('node:fs').readFileSync(require('node:path').join(__dirname, 'writerAdmissionAssessment.sql'), 'utf8');
     const assessmentResults = await maintenance.query(assessmentSql);
     const assessmentRows = assessmentResults.filter((result) => result.command === 'SELECT').map((result) => result.rows);
     assert.equal(assessmentRows[0][0].production_quiescence, 'NO_GO');
+    assert.equal(assessmentRows[0][0].full_activity_visibility, true,
+      'the assessment must disclose whether it can see every backend identity');
     assert.equal(assessmentRows[1][0].public_connect, true);
     assert.ok(Number(assessmentRows[1][0].login_roles_with_effective_connect) >= ROLES.length - 1);
     assert.equal(assessmentRows[5][0].enabled_subscription_count, '0');
@@ -160,12 +198,23 @@ async function main() {
       'the role inventory must identify a NOINHERIT login that can SET ROLE to a writer group');
     assert.ok(assessmentRows[6]?.some((row) => row.login_role === WRITER && row.can_alter_role_login === true),
       'the role inventory must identify a CREATEROLE path that can reopen a writer login');
-    const inheritedIdentity = await identity(inheritedWriter);
-    const settableIdentity = await identity(settableWriter);
-    assert.ok(assessmentRows[7]?.some((row) => row.pid === inheritedIdentity.pid && row.backend_start === inheritedIdentity.backendStart && row.login_role === MEMBER && row.login_role_can_write === true),
+    const inheritedSession = assessmentRows[7]?.find((row) => row.pid === inheritedIdentity.pid && row.backend_start === inheritedIdentity.backendStart && row.login_role === MEMBER && row.login_role_can_write === true);
+    assert.ok(inheritedSession,
       'the exact-session inventory must include the inherited writer identity');
+    assert.ok(inheritedSession.xact_start, 'the session inventory must identify an open transaction');
+    assert.ok(Object.hasOwn(inheritedSession, 'leader_pid'), 'the session inventory must expose the parallel-worker leader relation');
     assert.ok(assessmentRows[7]?.some((row) => row.pid === settableIdentity.pid && row.backend_start === settableIdentity.backendStart && row.login_role === SET_MEMBER && row.login_role_can_write === true),
       'the exact-session inventory must account for a session that can SET ROLE to a writer');
+    const parallelSession = assessmentRows[7]?.find((row) => row.pid === parallelWorker.pid);
+    assert.ok(parallelSession,
+      'the exact-session inventory must include a parallel worker observed in the target database');
+    assert.equal(parallelSession.leader_pid, inheritedIdentity.pid);
+    assert.equal(parallelSession.login_role, MEMBER);
+    assert.equal(parallelSession.login_role_can_write, true,
+      'the parallel worker must retain its writer leader identity and effective writer path');
+    await parallelQuery;
+    await inheritedWriter.query('ROLLBACK');
+    await settableWriter.query('ROLLBACK');
     assert.equal(assessmentResults.at(-1).command, 'ROLLBACK');
     passed('read-only assessment inventories inherited and SET ROLE writer identities and exact live sessions');
 

@@ -44,15 +44,25 @@ quiescence certificate. `admissionDrained=true` always accompanies
 ## Assessment
 
 `../scripts/writerAdmissionAssessment.sql` is a transaction explicitly declared
-READ ONLY and ended with ROLLBACK. An already authorized evidence reader can run
-it with `psql --no-psqlrc --set=ON_ERROR_STOP=1 --file=...` using the approved
-connection mechanism. The script accepts no URL or credential and emits no
-application rows, role names, routine bodies, queries or subscription connection
-strings. It collects:
+READ ONLY and ended with ROLLBACK. An already authorized DBA evidence reader
+can run it with `psql --no-psqlrc --set=ON_ERROR_STOP=1 --file=...` using the
+approved connection mechanism. The script accepts no URL or credential and
+emits no application rows, SQL text, routine bodies or subscription connection
+strings. Its restricted output does contain role names, role OIDs, backend
+identities, client addresses and client-controlled `application_name`; retain
+it only in the restricted review record. It collects:
 
 - Database admission flags; PUBLIC CONNECT/CREATE/TEMP; effective privileges
-  across every LOGIN role, including inherited permissions and superusers;
-  owner-membership and cluster privileged-role counts.
+  across every role and login path, including inherited and `SET ROLE`
+  memberships, column/table/sequence/large-object privileges, user routines,
+  owner paths, CREATEROLE, role-admin options and superusers.
+- `full_activity_visibility`, which must be `true` for the assessment to be
+  useful as a complete session inventory. If it is `false`, stop; the query can
+  still run but cannot prove that other backends are visible.
+- Exact identities for every target-database connection and every other
+  database connection using a target writer or access-reopening role. Parallel
+  workers are linked to their leader PID and login identity. `application_name`
+  is descriptive only and never an identity key.
 - Target sessions grouped by backend type/state; prepared transaction count;
   enabled subscriptions, foreign tables/servers, extensions, SECURITY DEFINER
   routines, triggers, event triggers and preload-library presence.
@@ -152,6 +162,76 @@ with privileged/background-worker isolation and tested recovery. Its availabilit
 on the managed service is unproven. Application pausing or a CONNECT-only revoke
 does not supply that proof. Until that gap and the existing production gates are
 closed, preserve the backup/migration hard stop.
+
+## 2026-12-01 Railway route assessment and production boundary
+
+The read-only Railway inventory for this handover showed one Website API service
+and one PostgreSQL 18 service in the project/environment; the API had one
+replica and the database exposed both a shared private endpoint and a public TCP
+proxy. No dedicated backup runner or scheduled-job service was listed. The API
+service configuration starts the backend (`npm --prefix backend start`) on
+`main`; this does not match the expected static maintenance deployment from
+merged PR #51. Treat that as a verification discrepancy. Do not change the
+service or deployment in this recovery PR. Service inventory cannot establish
+that no external client, provider console session, dynamically registered
+worker or future deployment can write.
+
+With that topology, stopping the API alone is not an external barrier: the
+database TCP proxy and private endpoint remain reachable. `ALLOW_CONNECTIONS
+false` is not usable with the existing archive command because `pg_dump` must
+open a database connection. The smallest route to validate with the owner is a
+short, provider-controlled window that keeps a dedicated backup path available:
+
+1. Confirm the intended PR #51 maintenance artifact and exact live API target;
+   stop all application replicas and block restarts, autoscaling, queued
+   deployments and autodeploy for the window. Disable the PostgreSQL public TCP
+   proxy and prove that the only remaining private service able to reach the
+   database is the approved temporary backup runner. The current inventory does
+   not provide that runner or prove the provider/network controls.
+2. Complete the role/session assessment with full activity visibility. Freeze
+   every LOGIN path with table/column/sequence/large-object/routine write access,
+   plus all role administrators, database owners and superusers that could
+   reopen a writer. Keep only the separately reviewed backup identity usable on
+   the runner. A live CREATEROLE, owner or superuser connection can reopen
+   access; those paths must be externally blocked, not merely noted in SQL.
+3. Stop background schedulers, subscriptions, extensions and direct/foreign
+   writers. Wait for ordinary sessions to drain. Terminate a residual session
+   only after the owner authorizes interruption of its exact observed
+   `(pid, backend_start, login-role OID, database OID/name)` identity; this
+   aborts that session's open transaction. Verify there are no startup races,
+   prepared transactions, remaining writer leaders/workers or unknown clients.
+4. Use the existing backup integrity script and `pg_dump` custom-format path;
+   capture the aggregate sequence fingerprint immediately before and after the
+   shared-snapshot archive. Require identical sequence name/owner/`last_value`/
+   `is_called` evidence, archive digest and TOC validation, and keep the
+   external barrier until all checks finish. Any failed/ambiguous dump, changed
+   sequence digest, worker reappearance or control-plane change keeps the
+   barrier closed and the artifact/claim in its recorded failure state.
+5. Restore only the saved access state that still matches the journal, prove
+   writer admission remains blocked until backup artifacts are finalized, then
+   separately restore the approved private/public route and intended maintenance
+   service state. A lost controller acknowledgement or state drift stops for
+   owner review; there is no automatic reopen.
+
+This is an operation design, not a ready production controller. The current
+controller journals database `ALLOW_CONNECTIONS` state, not role-login flags,
+provider proxy state, service replicas or control-plane permissions. The
+disposable role-scoped experiment now exercises NOLOGIN, inherited and SET ROLE
+writers, a CREATEROLE reopening path, exact-session termination, backup-role
+admission, sequence checks, pre-COMMIT interruption and explicit restoration.
+It does not make those production actions atomic, externally enforced or
+independently reviewed. Until a durable reviewed journal/restore procedure and
+the actual provider boundary are demonstrated together, production backup stays
+NO-GO.
+
+If temporary limited monitoring from PR #50 runs before the permanent backup,
+its authentication/session writes must be included in the writer window. Finish
+those sessions first, then reuse only a sanitized Owner/Team metadata result
+bound to the same source/target and timestamp. That result can inform the
+Owner/Team baseline and later isolated-restore comparison; it does not replace
+restricted-reader authentication, the complete writer inventory, sequence
+fingerprints, backup-role review or Migration 026 evidence. No second
+production metadata session is implied by this package.
 
 ## Implementation and validation record
 

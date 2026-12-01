@@ -257,3 +257,146 @@ preflight; broader backup-role use/export and independent semantic signer;
 writer freeze implementation/operation; backup and isolated restore;
 migration 026; exact deployment; synthetic live acceptance and the stability
 window. None is satisfied by preparing this document.
+
+## PR #52 operation-bound execution packet — 2026-12-01
+
+This packet binds the already validated implementations to one recovery order;
+it adds no backup framework or production action. Production remains **NO-GO**.
+The existing `CreateProductionBackup` path in
+`capstone/backend/scripts/backup-restore-rehearsal.ps1` still throws an
+unconditional hard-stop before enabling the archive path. Do not clear it based
+on the new disposable evidence.
+
+### Current architecture evidence and quiescence prerequisite
+
+The read-only Railway inventory for this handover showed a single-replica
+Website API service on `main` and one PostgreSQL 18 service, a shared private
+endpoint, and a public TCP proxy. It listed no separate backup runner or
+scheduled-job service. The API's reported start command launches the backend;
+that does not match the expected static maintenance deployment from merged PR
+#51. Verify the deployed maintenance artifact and exact target with the owner;
+preserve the current deployment and do not change Railway configuration from
+this PR. Stopping the API alone cannot block direct public/proxy clients or
+other service-originated sessions.
+
+The smallest route proposed for independent review is one bounded provider
+window: hold the intended maintenance build in place; stop all API replicas and
+block restart/autoscaling/autodeploy/queued deployments; disable the public DB
+TCP proxy; permit only an approved temporary private backup runner; freeze every
+writer, inherited/`SET ROLE` path, role administrator and owner/superuser
+reopening route; stop external/foreign jobs and background writers; then
+terminate only owner-approved exact residual sessions after natural drain.
+The existing inventory does not establish that the provider can enforce all
+these controls, and the private network is shared. The owner must prove the
+backup runner is the sole reachable application service and that no active
+provider/admin session can reopen writers. If that cannot be demonstrated,
+this route is unavailable and the backup remains NO-GO. Exact session
+termination interrupts its transaction; the operation must have explicit
+per-session stop criteria and must resolve prepared transactions separately.
+
+The SQL inventory and disposable test were extended to report effective
+inherited and `SET ROLE` writer paths, CREATEROLE/admin/reopen capabilities,
+all target connections, privileged writer sessions elsewhere, and parallel
+workers joined to their leader identity. The disposable experiment now covers
+three login paths, open transactions and cached sequences, one CREATEROLE
+reopening path, exact-session termination, the surviving backup login, sequence
+stability, pre-COMMIT controller interruption and explicit restoration of saved
+LOGIN flags. PostgreSQL 16/18 exact-head CI must pass before describing this
+engineering as validated. It remains synthetic evidence and does not establish
+the provider boundary or production role inventory.
+
+### One backup, restore and Migration 026 order
+
+1. **Complete temporary Owner/Team work once.** The original Capstone
+   conversation owns that authenticated metadata execution. Reuse only its
+   sanitized Owner/Team result and target/source/timestamp binding for baseline
+   comparison and later isolated-restore acceptance. If temporary monitoring
+   runs, include its authentication/session writes in the freeze: finish it and
+   stop all its sessions before the permanent snapshot. Do not start a duplicate
+   production metadata session. Its result is not restricted-reader
+   authentication, a role/routine review, writer inventory, sequence proof or
+   migration eligibility.
+2. **Authenticate the actual restricted reader once under the existing
+   separately approved source/transport procedure.** The historical exact source
+   pin remains `57908cba66e39a187caa290b2bd1eb0a776f7d26` until an independent
+   review approves a replacement. Verify TLS/target/database/role, then capture
+   metadata only: actual migration ledger/checksums, 024 and 025 applied, 026
+   sole pending, expected pre-026 schema, no partial 026 objects, and database
+   size/capacity. Any mismatch stops the packet.
+3. **Review the backup identity and routine inventory independently.** Use the
+   existing fixed catalog export and signed review receipt. The reviewer must
+   evaluate each executable routine/trigger path, effective backup-role grants,
+   ownership, database-global effects and the exact source/target/inventory
+   digests. The reviewer must use the separately authenticated signer/key; no
+   self-review or synthetic credential is acceptable. This evidence is
+   currently absent.
+4. **Bind the tools and destination before the freeze.** Stage a protected
+   PostgreSQL 18 client bundle on an approved encrypted Windows volume outside
+   the repository. Supply absolute paths for `psql`, `pg_dump`, `pg_restore` and
+   `pg_config` from that same bundle; the existing script checks all four report
+   major version 18. Record the approved package/file hashes and exact versions
+   in restricted evidence. No compatible protected bundle is available in this
+   workspace (the four tools are not on `PATH`), so this binding remains open.
+   Approve the destination and verify its fixed NTFS volume, BitLocker status,
+   protected ACL, non-reparse path and free space of at least twice the
+   measured database size plus 1 GiB. No destination or capacity evidence is
+   currently bound.
+5. **Establish the provider boundary and source sequence baseline.** Use the
+   reviewed quiescence operation only after the role/client inventory, provider
+   isolation, worker/extension/scheduler review, exact active-session list,
+   prepared-transaction disposition, durable state journal and explicit
+   interruption/restoration plan are independently approved. Capture the
+   existing aggregate sequence fingerprint immediately before the export. The
+   backup role must retain its dedicated connection admission while every
+   writer path is blocked. A failed gate or unknown state leaves the operation
+   NO-GO and does not auto-reopen access.
+6. **Create and validate the logical archive only after separate approval.**
+   Run the existing hard-stopped script only from its clean, reviewed exact
+   source commit and approved tool/source/application pins. Reuse its shared
+   exported repeatable-read snapshot for MVCC data; require identical pre/post
+   sequence fingerprints, schema/ledger/content manifests, complete custom
+   archive, `pg_restore --list` and SHA-256 before releasing the barrier. Keep
+   failure/ambiguous-commit evidence and partial artifacts in the approved
+   restricted destination. The archive is one database only: roles,
+   memberships, tablespaces, server/Railway configuration and extension
+   binaries need a separate global-dependency inventory and reconstruction plan.
+7. **Restore the actual archive to a new isolated PostgreSQL 18 target.** Use
+   the existing restore-only path with a fresh empty, local-loopback target,
+   non-admin restore role, exact archive digest and TOC; retain
+   `--single-transaction --exit-on-error --no-owner --no-privileges`, with no
+   `--clean` or `--create`. Compare source and restore schema, complete ledger
+   and checksums, Owner/Team baseline, aggregate data, sequence state, large
+   objects, routine/trigger metadata and effective runtime privileges. Existing
+   synthetic restore tests do not satisfy this gate.
+8. **Rehearse Migration 026 on a separate clone of the accepted restore.** Run
+   the exact recovery executor/artifact/checksum, require pending list `[26]`,
+   transactional/advisory-lock behavior and only 026, then verify the ledger,
+   receipt table, constraints, indexes and effective runtime SELECT/INSERT/
+   UPDATE. The existing disposable PG16/18 Migration 026 integration passed
+   12/12 and is not repeated without a relevant code change. No actual archive
+   restore, restore-bound rehearsal or production postflight has occurred.
+9. **Keep later actions separate.** The accepted archive and isolated rehearsal
+   prepare evidence only. Production backup, production Migration 026,
+   deployment and live acceptance each retain their own explicit authorization
+   and stop conditions in the existing table above.
+
+### Minimum owner evidence still required
+
+- A sanitized reference from the temporary Owner/Team execution: source and
+  target binding, timestamp, field-level result and confirmation that its
+  monitoring/session writes have stopped.
+- One real restricted-reader authentication and metadata-only preflight result;
+  no secret or passfile contents.
+- Qualified independent backup-role/routine review and target-bound signed
+  evidence; actual effective privileges and global dependency assessment.
+- Written proof of the provider-enforced public/private/control-plane boundary,
+  approved backup-runner route, complete external/background writer inventory,
+  exact session dispositions and durable restoration authority.
+- Protected PostgreSQL 18 tool bundle versions/hashes and approved encrypted
+  destination/capacity evidence.
+- Exact production archive digest/sequence fingerprints and actual isolated
+  restore acceptance; an archive-bound Migration 026 rehearsal and postflight.
+
+No item in this evidence list is supplied by the disposable CI results or the
+read-only Railway inventory. No production configuration, credential,
+database, backup or migration was changed or accessed by this handover.
