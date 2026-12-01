@@ -170,6 +170,13 @@ async function main() {
     await admin.query('CREATE SEQUENCE public.progress_seq START WITH 300 CACHE 8');
     await admin.query('CREATE TABLE public.progress (id integer PRIMARY KEY, value integer NOT NULL)');
     await admin.query('INSERT INTO public.progress VALUES (1, 0)');
+    await admin.query(`CREATE FUNCTION public.sequence_side_effect() RETURNS trigger
+      LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$ BEGIN
+        PERFORM pg_catalog.setval('public.progress_seq', 900, true);
+        RETURN NEW;
+      END $$`);
+    await admin.query(`CREATE TRIGGER sequence_side_effect AFTER UPDATE ON public.progress
+      FOR EACH ROW WHEN (NEW.value = 2) EXECUTE FUNCTION public.sequence_side_effect()`);
     await admin.query(`GRANT USAGE ON SCHEMA public TO "${WRITER}", "${BACKUP}", "${GROUP}"`);
     await admin.query(`GRANT USAGE, SELECT, UPDATE ON SEQUENCE public.progress_seq TO "${WRITER}", "${GROUP}"`);
     await admin.query(`GRANT SELECT, UPDATE ON TABLE public.progress TO "${WRITER}", "${GROUP}"`);
