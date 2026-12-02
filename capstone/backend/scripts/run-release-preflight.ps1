@@ -49,6 +49,11 @@ if (-not (Test-Path -LiteralPath $connectionValidationModule -PathType Leaf)) {
   throw 'STOP: reviewed preflight connection validator is missing.'
 }
 Import-Module $connectionValidationModule -Force
+$processModule = Join-Path $PSScriptRoot 'releasePreflightProcess.psm1'
+if (-not (Test-Path -LiteralPath $processModule -PathType Leaf)) {
+  throw 'STOP: reviewed bounded preflight process module is missing.'
+}
+Import-Module $processModule -Force
 Assert-TqNoAmbientPgOverrides
 $backendRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $repositoryRoot = (& git -C $backendRoot rev-parse --show-toplevel 2>$null).Trim()
@@ -79,6 +84,7 @@ if ($LASTEXITCODE -ne 0 -or $sourceHead -ne $ExpectedSourceCommit) {
 $reviewedInputs = @(
   'capstone/backend/scripts/run-release-preflight.ps1',
   'capstone/backend/scripts/releasePreflightConnection.validation.psm1',
+  'capstone/backend/scripts/releasePreflightProcess.psm1',
   'capstone/backend/scripts/release-preflight-role-audit.sql',
   'capstone/backend/scripts/release-migration-026-prerequisite-preflight.sql',
   'capstone/backend/scripts/release-migration-preflight.sql',
@@ -103,35 +109,43 @@ try {
   $env:PGPASSFILE = $passfile
   $env:PGOPTIONS = '-c default_transaction_read_only=on -c statement_timeout=10000 -c lock_timeout=2000'
 
-  function Invoke-ReviewedPsqlFile([string]$FileName) {
-    $file = Join-Path $PSScriptRoot $FileName
-    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "STOP: reviewed SQL file is missing: $FileName" }
+  function Invoke-ReviewedPsqlFiles([string[]]$FileNames) {
+    $files = @($FileNames | ForEach-Object {
+      $path = Join-Path $PSScriptRoot $_
+      if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "STOP: reviewed SQL file is missing: $_" }
+      (Resolve-Path -LiteralPath $path).Path
+    })
     $arguments = @(
-      '--dbname', "service=$ServiceName", '-X', '-q', '-P', 'pager=off', '-w',
+      '--dbname', "service=$ServiceName connect_timeout=10", '-X', '-q', '-P', 'pager=off', '-w',
       '-v', 'ON_ERROR_STOP=1',
       '-v', "expected_database=$ExpectedDatabase",
       '-v', "expected_role=$expectedRole",
       '-v', "expected_server_address=$ExpectedServerAddress",
-      '-v', "expected_server_port=$ExpectedServerPort",
-      '-f', $file
+      '-v', "expected_server_port=$ExpectedServerPort"
     )
-    $output = & $PsqlPath @arguments 2>&1
-    $exitCode = $LASTEXITCODE
-    foreach ($line in $output) { Write-Output $line }
-    if ($exitCode -ne 0) { throw "STOP: $FileName returned psql exit code $exitCode." }
+    $environment = @{
+      PGSERVICEFILE = $serviceFile
+      PGPASSFILE = $passfile
+      PGOPTIONS = $env:PGOPTIONS
+    }
+    $results = Invoke-TqBoundedPreflightSessions -PsqlPath $PsqlPath -PsqlArguments $arguments `
+      -SessionFiles $files -EnvironmentOverrides $environment `
+      -PerSessionTimeoutMilliseconds 60000 -OverallTimeoutMilliseconds 120000
+    foreach ($result in $results) {
+      if (-not [string]::IsNullOrEmpty($result.Stdout)) { Write-Output $result.Stdout.TrimEnd() }
+    }
   }
 
   Write-Output "Reviewed release source: $sourceHead"
   Write-Output 'Verified reviewed SQL and migration inputs are tracked and clean.'
-  Write-Output 'Running catalog-only least-privilege role audit.'
-  Invoke-ReviewedPsqlFile 'release-preflight-role-audit.sql'
+  $sessionFiles = @('release-preflight-role-audit.sql')
+  Write-Output 'Starting bounded read-only preflight sequence; role audit runs first.'
   if ($Stage -eq 'PreMigration026') {
-    Write-Output 'Running the read-only migration-026 prerequisite preflight.'
-    Invoke-ReviewedPsqlFile 'release-migration-026-prerequisite-preflight.sql'
+    $sessionFiles += 'release-migration-026-prerequisite-preflight.sql'
   } else {
-    Write-Output 'Running the current-main post-migration schema preflight.'
-    Invoke-ReviewedPsqlFile 'release-migration-preflight.sql'
+    $sessionFiles += 'release-migration-preflight.sql'
   }
+  Invoke-ReviewedPsqlFiles $sessionFiles
   Write-Output 'PASS: both read-only preflight scripts completed successfully.'
 }
 finally {

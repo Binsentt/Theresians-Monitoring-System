@@ -483,6 +483,36 @@ jobs:
           echo "sentinel=${disposable_sentinel}" >> "$GITHUB_OUTPUT"
           docker inspect --format='postgres network={{.HostConfig.NetworkMode}} published-ports={{json .HostConfig.PortBindings}}' tq-backend-test-postgres
 
+      - name: Test backup-role catalog gate on disposable PostgreSQL 16
+        shell: bash
+        env:
+          CI: 'true'
+          TQ_EXPECTED_POSTGRES_MAJOR: '16'
+          TQ_DISPOSABLE_DB_SENTINEL: ${{ steps.start-postgres.outputs.sentinel }}
+          TQ_BACKUP_ROLE_SQL_SHA256: 'FC977039F1A3F3C60DB6E09CEE8E6F03D88C65B8BD3B1F5E40384A0B11391FDC'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          docker run --rm \
+            --network container:tq-backend-test-postgres \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            --pids-limit=64 \
+            --memory=512m \
+            --cpus=1 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
+            --volume "$GITHUB_WORKSPACE:/workspace:ro" \
+            --workdir /workspace \
+            --env CI=true \
+            --env GITHUB_ACTIONS=true \
+            --env GITHUB_SHA="$GITHUB_SHA" \
+            --env TQ_EXPECTED_SOURCE_SHA="$GITHUB_SHA" \
+            --env TQ_EXPECTED_POSTGRES_MAJOR="$TQ_EXPECTED_POSTGRES_MAJOR" \
+            --env TQ_DISPOSABLE_DB_SENTINEL="$TQ_DISPOSABLE_DB_SENTINEL" \
+            --env TQ_BACKUP_ROLE_SQL_SHA256="$TQ_BACKUP_ROLE_SQL_SHA256" \
+            postgres:16-bookworm bash capstone/backend/scripts/backupRolePreflight.integration.sh
       - name: Validate operator preflight against disposable PostgreSQL
         shell: bash
         env:
@@ -1189,6 +1219,36 @@ jobs:
           echo "sentinel=${disposable_sentinel}" >> "$GITHUB_OUTPUT"
           docker inspect --format='PostgreSQL {{.Config.Image}} network={{.HostConfig.NetworkMode}} readonly={{.HostConfig.ReadonlyRootfs}} published-ports={{json .HostConfig.PortBindings}}' tq-backend-test-postgres
 
+      - name: Test backup-role catalog gate on disposable PostgreSQL 18
+        shell: bash
+        env:
+          CI: 'true'
+          TQ_EXPECTED_POSTGRES_MAJOR: '18'
+          TQ_DISPOSABLE_DB_SENTINEL: ${{ steps.start-postgres18.outputs.sentinel }}
+          TQ_BACKUP_ROLE_SQL_SHA256: 'FC977039F1A3F3C60DB6E09CEE8E6F03D88C65B8BD3B1F5E40384A0B11391FDC'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          docker run --rm \
+            --network container:tq-backend-test-postgres \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            --pids-limit=64 \
+            --memory=512m \
+            --cpus=1 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
+            --volume "$GITHUB_WORKSPACE:/workspace:ro" \
+            --workdir /workspace \
+            --env CI=true \
+            --env GITHUB_ACTIONS=true \
+            --env GITHUB_SHA="$GITHUB_SHA" \
+            --env TQ_EXPECTED_SOURCE_SHA="$GITHUB_SHA" \
+            --env TQ_EXPECTED_POSTGRES_MAJOR="$TQ_EXPECTED_POSTGRES_MAJOR" \
+            --env TQ_DISPOSABLE_DB_SENTINEL="$TQ_DISPOSABLE_DB_SENTINEL" \
+            --env TQ_BACKUP_ROLE_SQL_SHA256="$TQ_BACKUP_ROLE_SQL_SHA256" \
+            postgres:18-bookworm bash capstone/backend/scripts/backupRolePreflight.integration.sh
       - name: Run PostgreSQL catalog and release-preflight scenarios on Node 20
         id: postgres18-harness
         shell: bash
@@ -1268,6 +1328,46 @@ jobs:
             --env TQ_EXPECTED_POSTGRES_MAJOR=18 \
             --env TQ_DISPOSABLE_DB_SENTINEL="$TQ_DISPOSABLE_DB_SENTINEL" \
             postgres:18-bookworm bash capstone/backend/scripts/pgDumpAdmission.integration.sh
+      - name: Test combined PostgreSQL 18 writer fence, sequence, backup and restore
+        shell: bash
+        env:
+          TQ_DISPOSABLE_DB_SENTINEL: ${{ steps.start-postgres18.outputs.sentinel }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          build_context="$RUNNER_TEMP/tq-writer-freeze-image"
+          mkdir -p "$build_context"
+          cat > "$build_context/Dockerfile" <<'EOF'
+          FROM node:20-bookworm AS node_runtime
+          FROM postgres:18-bookworm
+          COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
+          RUN node --version && pg_dump --version && pg_restore --version
+          EOF
+          docker build --network=none --tag tq-writer-freeze-node-pg18:ci --file "$build_context/Dockerfile" "$build_context"
+          docker run --rm \
+            --network container:tq-backend-test-postgres \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            --pids-limit=128 \
+            --memory=2g \
+            --cpus=2 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
+            --volume "$GITHUB_WORKSPACE:/workspace:ro" \
+            --volume "$RUNNER_TEMP/tq-recovery-integration-dependencies/node_modules:/backend-deps/node_modules:ro" \
+            --workdir /workspace/capstone/backend \
+            --user "$(id -u):$(id -g)" \
+            --env NODE_PATH=/backend-deps/node_modules \
+            --env HOME=/tmp \
+            --env CI=true \
+            --env GITHUB_ACTIONS=true \
+            --env GITHUB_SHA="$GITHUB_SHA" \
+            --env TQ_EXPECTED_POSTGRES_MAJOR=18 \
+            --env TQ_DISPOSABLE_DB_SENTINEL="$TQ_DISPOSABLE_DB_SENTINEL" \
+            --entrypoint /bin/sh \
+            tq-writer-freeze-node-pg18:ci \
+            -ec 'node --version && pg_dump --version && pg_restore --version && exec node scripts/backupWriterFreeze.postgres.integration.cjs'
       - name: Run recovery migration 026 against disposable PostgreSQL 18
         shell: bash
         env:
@@ -1342,8 +1442,18 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $probeScript = (Resolve-Path -LiteralPath '.\capstone\backend\scripts\windowsAclCapabilityProbe.ps1').Path
           $probeHost = (Get-Command 'pwsh.exe' -CommandType Application -ErrorAction Stop).Source
-          & $probeHost -NoLogo -NoProfile -NonInteractive -File $probeScript
-          $probeExit = $LASTEXITCODE
+          $originalRunnerTemp = $env:RUNNER_TEMP
+          $localTemp = Join-Path $env:LOCALAPPDATA 'Temp'
+          if (-not $env:LOCALAPPDATA -or -not (Test-Path -LiteralPath $localTemp -PathType Container)) {
+            throw 'Runner-local temporary directory is unavailable; refusing to run the ACL integration suite.'
+          }
+          try {
+            $env:RUNNER_TEMP = $localTemp
+            & $probeHost -NoLogo -NoProfile -NonInteractive -File $probeScript
+            $probeExit = $LASTEXITCODE
+          } finally {
+            $env:RUNNER_TEMP = $originalRunnerTemp
+          }
           if ($null -eq $probeExit -or $probeExit -ne 0) {
             throw "Windows ACL capability probe failed with process exit $probeExit; refusing to run the ACL integration suite."
           }
@@ -1378,6 +1488,8 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $pwshVersion -notmatch '^7\.') { throw 'PowerShell 7 is required for this parser check.' }
           foreach ($file in @(
             'capstone/backend/scripts/run-release-preflight.ps1',
+            'capstone/backend/scripts/releasePreflightProcess.psm1',
+            'capstone/backend/scripts/releasePreflightProcess.test.ps1',
             'capstone/backend/scripts/releasePreflightConnection.validation.psm1',
             'capstone/backend/scripts/releasePreflightConnection.validation.test.ps1',
             'capstone/backend/scripts/backupRoleReview.validation.psm1',
@@ -1406,6 +1518,20 @@ jobs:
           $ErrorActionPreference = 'Stop'
           & pwsh -NoLogo -NoProfile -NonInteractive -File 'capstone/backend/scripts/releasePreflightConnection.validation.test.ps1'
           if ($LASTEXITCODE -ne 0) { throw "PowerShell 7 synthetic validator failed with exit code $LASTEXITCODE." }
+
+      - name: Run bounded preflight process tests under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File 'capstone/backend/scripts/releasePreflightProcess.test.ps1'
+          if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell 5.1 bounded process tests failed with exit code $LASTEXITCODE." }
+
+      - name: Run bounded preflight process tests under PowerShell 7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & pwsh -NoLogo -NoProfile -NonInteractive -File 'capstone/backend/scripts/releasePreflightProcess.test.ps1'
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell 7 bounded process tests failed with exit code $LASTEXITCODE." }
 
       - name: Run signed backup-role review tests under Windows PowerShell 5.1
         shell: powershell
