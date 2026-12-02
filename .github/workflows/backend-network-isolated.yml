@@ -483,14 +483,6 @@ jobs:
           echo "sentinel=${disposable_sentinel}" >> "$GITHUB_OUTPUT"
           docker inspect --format='postgres network={{.HostConfig.NetworkMode}} published-ports={{json .HostConfig.PortBindings}}' tq-backend-test-postgres
 
-      - name: Validate operator preflight against disposable PostgreSQL
-        shell: bash
-        env:
-          CI: 'true'
-          TQ_EXPECTED_POSTGRES_MAJOR: '16'
-          TQ_DISPOSABLE_DB_SENTINEL: ${{ steps.start-postgres.outputs.sentinel }}
-        run: node capstone/backend/scripts/run-preflight-postgres-harness.cjs
-
       - name: Test backup-role catalog gate on disposable PostgreSQL 16
         shell: bash
         env:
@@ -521,6 +513,14 @@ jobs:
             --env TQ_DISPOSABLE_DB_SENTINEL="$TQ_DISPOSABLE_DB_SENTINEL" \
             --env TQ_BACKUP_ROLE_SQL_SHA256="$TQ_BACKUP_ROLE_SQL_SHA256" \
             postgres:16-bookworm bash capstone/backend/scripts/backupRolePreflight.integration.sh
+      - name: Validate operator preflight against disposable PostgreSQL
+        shell: bash
+        env:
+          CI: 'true'
+          TQ_EXPECTED_POSTGRES_MAJOR: '16'
+          TQ_DISPOSABLE_DB_SENTINEL: ${{ steps.start-postgres.outputs.sentinel }}
+        run: node capstone/backend/scripts/run-preflight-postgres-harness.cjs
+
       - name: Test synthetic PostgreSQL 16 writer-barrier feasibility
         shell: bash
         env:
@@ -1219,29 +1219,6 @@ jobs:
           echo "sentinel=${disposable_sentinel}" >> "$GITHUB_OUTPUT"
           docker inspect --format='PostgreSQL {{.Config.Image}} network={{.HostConfig.NetworkMode}} readonly={{.HostConfig.ReadonlyRootfs}} published-ports={{json .HostConfig.PortBindings}}' tq-backend-test-postgres
 
-      - name: Run PostgreSQL catalog and release-preflight scenarios on Node 20
-        id: postgres18-harness
-        shell: bash
-        env:
-          CI: 'true'
-          TQ_EXPECTED_POSTGRES_MAJOR: '18'
-          TQ_DISPOSABLE_DB_SENTINEL: ${{ steps.start-postgres18.outputs.sentinel }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/tq-postgres18-logs"
-          node capstone/backend/scripts/run-preflight-postgres-harness.cjs 2>&1 | tee "$RUNNER_TEMP/tq-postgres18-logs/postgres18-harness.log"
-
-      - name: Prepare locked Node 20 PostgreSQL driver for recovery integration
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker pull node:20-bookworm
-          recovery_deps="$RUNNER_TEMP/tq-recovery-integration-dependencies"
-          mkdir -p "$recovery_deps"
-          cp capstone/backend/package.json capstone/backend/package-lock.json "$recovery_deps/"
-          npm ci --prefix "$recovery_deps" --ignore-scripts --no-audit --no-fund
-          test -f "$recovery_deps/node_modules/pg/package.json"
-
       - name: Test backup-role catalog gate on disposable PostgreSQL 18
         shell: bash
         env:
@@ -1272,6 +1249,29 @@ jobs:
             --env TQ_DISPOSABLE_DB_SENTINEL="$TQ_DISPOSABLE_DB_SENTINEL" \
             --env TQ_BACKUP_ROLE_SQL_SHA256="$TQ_BACKUP_ROLE_SQL_SHA256" \
             postgres:18-bookworm bash capstone/backend/scripts/backupRolePreflight.integration.sh
+      - name: Run PostgreSQL catalog and release-preflight scenarios on Node 20
+        id: postgres18-harness
+        shell: bash
+        env:
+          CI: 'true'
+          TQ_EXPECTED_POSTGRES_MAJOR: '18'
+          TQ_DISPOSABLE_DB_SENTINEL: ${{ steps.start-postgres18.outputs.sentinel }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tq-postgres18-logs"
+          node capstone/backend/scripts/run-preflight-postgres-harness.cjs 2>&1 | tee "$RUNNER_TEMP/tq-postgres18-logs/postgres18-harness.log"
+
+      - name: Prepare locked Node 20 PostgreSQL driver for recovery integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull node:20-bookworm
+          recovery_deps="$RUNNER_TEMP/tq-recovery-integration-dependencies"
+          mkdir -p "$recovery_deps"
+          cp capstone/backend/package.json capstone/backend/package-lock.json "$recovery_deps/"
+          npm ci --prefix "$recovery_deps" --ignore-scripts --no-audit --no-fund
+          test -f "$recovery_deps/node_modules/pg/package.json"
+
       - name: Test synthetic PostgreSQL 18 writer-barrier feasibility
         shell: bash
         env:
