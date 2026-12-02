@@ -1,0 +1,56 @@
+name: PR53 sanitized relay PostgreSQL 18 integration
+
+on:
+  push:
+    branches:
+      - codex/pr53-relay-pg18-integration-20261203
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr53-sanitized-relay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  disposable-postgres18-relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:18-bookworm
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-ci-only-password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TQ_PG_HOST: 127.0.0.1
+      TQ_PG_PORT: '5432'
+      TQ_PG_USER: postgres
+      TQ_PG_PASSWORD: synthetic-ci-only-password
+      TQ_PG_DATABASE: postgres
+    steps:
+      - name: Check out test-only branch without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: capstone/backend/package-lock.json
+      - name: Install backend dependencies from lockfile
+        run: npm ci --prefix capstone/backend --no-audit --no-fund
+      - name: Run sanitized loopback relay integration against disposable PostgreSQL 18
+        working-directory: capstone/backend
+        run: node --test scripts/pr53RelayCi/syntheticRelay.postgres18.integration.test.cjs
