@@ -145,6 +145,30 @@ test('Windows preflight utility uses a service alias, rejects inline passwords, 
   assert.doesNotMatch(connectionValidation, /PGPASSWORD\s*=/i);
 });
 
+test('Windows preflight uses bounded TLS connection and ordered no-retry process execution', () => {
+  const script = read('run-release-preflight.ps1');
+  const processModule = read('releasePreflightProcess.psm1');
+  const processTests = read('releasePreflightProcess.test.ps1');
+  assert.match(script, /service=\$ServiceName connect_timeout=10/);
+  assert.match(script, /releasePreflightProcess\.psm1/);
+  assert.match(script, /Invoke-TqBoundedPreflightSessions[\s\S]*?-PerSessionTimeoutMilliseconds 60000 -OverallTimeoutMilliseconds 120000/);
+  assert.match(script, /'release-preflight-role-audit\.sql'[\s\S]*?'release-migration-026-prerequisite-preflight\.sql'/);
+  assert.match(script, /'release-preflight-role-audit\.sql'[\s\S]*?'release-migration-preflight\.sql'/);
+  assert.doesNotMatch(script, /\$output\s*=\s*&\s*\$PsqlPath/);
+  assert.match(processModule, /ProcessStartInfo/);
+  assert.match(processModule, /CreateNoWindow\s*=\s*true/);
+  assert.match(processModule, /WaitForExit\(timeoutMilliseconds\)/);
+  assert.match(processModule, /process\.Kill\(\)/);
+  assert.match(processModule, /PSQL_DEADLINE_EXCEEDED/);
+  assert.match(processModule, /PSQL_OVERALL_DEADLINE_EXCEEDED/);
+  assert.match(processModule, /PSQL_EXIT_NONZERO/);
+  assert.match(processModule, /no retry/);
+  assert.match(processTests, /stalled connection simulation/);
+  assert.match(processTests, /failed role audit must suppress the second session/);
+  assert.match(processTests, /timed-out role audit must suppress the second session/);
+  assert.match(processTests, /overall timeout must not start a later session/);
+});
+
 
 test('restricted Windows PowerShell child environment exposes only trusted system module roots', () => {
   const powershellPath = String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`;
