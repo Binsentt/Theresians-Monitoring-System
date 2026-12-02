@@ -357,24 +357,51 @@ function evaluateFreezeGate(state) {
   return 'READY_FOR_BACKUP_READER';
 }
 
-async function assertLoginDenied(roleName) {
-  const client = newClient(databaseName, roleName, 'tq-writer-fence-denial-probe');
+function noLoginProbeFailureCode(error) {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  if (code === 'ERR_ASSERTION') return 'NOLOGIN_ROLE_AUTHENTICATED';
+  if (/^[0-9A-Z]{5}$/.test(code)) return 'NOLOGIN_DENIAL_SQLSTATE_' + code;
+  if (/^(ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)$/.test(code)) {
+    return 'NOLOGIN_PROBE_' + code;
+  }
+  return 'NOLOGIN_PROBE_INTERNAL_ERROR';
+}
+
+async function assertLoginDenied(roleName, label) {
+  let client;
+  markStage('verify-login-denial-' + label + '-client');
+  try {
+    client = newClient(databaseName, roleName, 'tq-writer-fence-denial-probe');
+  } catch {
+    throw Object.assign(new Error('NOLOGIN_PROBE_CLIENT_SETUP_FAILED'), {
+      safeCode: 'NOLOGIN_PROBE_CLIENT_SETUP_FAILED',
+    });
+  }
+
+  markStage('verify-login-denial-' + label + '-connect');
   try {
     await connect(client);
-    await client.end();
-    liveClients.delete(client);
-    assert.fail('NOLOGIN role unexpectedly authenticated');
   } catch (error) {
-    if (error?.code === 'ERR_ASSERTION') {
-      throw Object.assign(new Error('NOLOGIN_ROLE_AUTHENTICATED'), { safeCode: 'NOLOGIN_ROLE_AUTHENTICATED' });
-    }
-    if (error?.code !== '28000') {
-      throw Object.assign(new Error('NOLOGIN_DENIAL_NOT_AUTHORIZATION_REJECTION'), {
-        safeCode: 'NOLOGIN_DENIAL_SQLSTATE_MISMATCH',
-      });
-    }
     liveClients.delete(client);
+    if (error?.code === '28000') return;
+    throw Object.assign(new Error('NOLOGIN_DENIAL_NOT_AUTHORIZATION_REJECTION'), {
+      safeCode: noLoginProbeFailureCode(error),
+    });
   }
+
+  markStage('verify-login-denial-' + label + '-close');
+  try {
+    await client.end();
+  } catch {
+    liveClients.delete(client);
+    throw Object.assign(new Error('NOLOGIN_PROBE_CLOSE_FAILED'), {
+      safeCode: 'NOLOGIN_PROBE_CLOSE_FAILED',
+    });
+  }
+  liveClients.delete(client);
+  throw Object.assign(new Error('NOLOGIN_ROLE_AUTHENTICATED'), {
+    safeCode: 'NOLOGIN_ROLE_AUTHENTICATED',
+  });
 }
 
 async function waitForNoWriterSessions(timeoutMs = 5000) {
@@ -622,38 +649,99 @@ async function cleanupSyntheticResources() {
     liveClients.delete(client);
   }
 
+  let syntheticDatabaseVerified = !databaseCreated;
   if (admin && databaseCreated) {
+    markStage('cleanup-verify-synthetic-database-sentinel');
     try {
-      const prepared = await getPreparedTransactions(admin);
-      if (preparedGid && prepared.includes(preparedGid)) {
-        await admin.query('ROLLBACK PREPARED ' + quoteLiteral(preparedGid));
-      }
-      const sessions = await admin.query(
-        'SELECT pid FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
-        [databaseName],
-      );
-      for (const row of sessions.rows) {
-        const stopped = await admin.query('SELECT pg_catalog.pg_terminate_backend($1) AS stopped', [Number(row.pid)]);
-        if (stopped.rows[0].stopped !== true) recordCleanupFailure('DATABASE_SESSION_TERMINATION_FAILED');
-      }
-      const remaining = await admin.query(
-        'SELECT count(*)::integer AS count FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
-        [databaseName],
-      );
-      if (Number(remaining.rows[0].count) !== 0) recordCleanupFailure('DATABASE_SESSIONS_REMAIN');
       const comment = await admin.query(
         'SELECT shobj_description(oid, \'pg_database\') AS comment FROM pg_catalog.pg_database WHERE datname = $1',
         [databaseName],
       );
-      if (comment.rowCount !== 1 ||
-          comment.rows[0].comment !== 'tq-writer-freeze-synthetic:' + process.env.TQ_DISPOSABLE_DB_SENTINEL) {
-        recordCleanupFailure('DATABASE_SENTINEL_MISMATCH');
-      } else {
-        await admin.query('DROP DATABASE ' + quoteIdent(databaseName));
-        databaseCreated = false;
-      }
+      syntheticDatabaseVerified = comment.rowCount === 1 &&
+        comment.rows[0].comment === 'tq-writer-freeze-synthetic:' + process.env.TQ_DISPOSABLE_DB_SENTINEL;
+      if (!syntheticDatabaseVerified) recordCleanupFailure('DATABASE_SENTINEL_MISMATCH');
     } catch {
-      recordCleanupFailure('SYNTHETIC_DATABASE_CLEANUP_FAILED');
+      recordCleanupFailure('DATABASE_SENTINEL_CHECK_FAILED');
+    }
+
+    if (syntheticDatabaseVerified) {
+      let databaseCleanupSafe = true;
+      markStage('cleanup-inspect-prepared-transactions');
+      try {
+        const prepared = await getPreparedTransactions(admin);
+        if (preparedGid && prepared.includes(preparedGid)) {
+          let cleanupClient = null;
+          try {
+            markStage('cleanup-rollback-prepared-transaction');
+            cleanupClient = newClient(databaseName, 'postgres', 'tq-writer-freeze-cleanup');
+            await connect(cleanupClient);
+            await cleanupClient.query('ROLLBACK PREPARED ' + quoteLiteral(preparedGid));
+          } catch (error) {
+            databaseCleanupSafe = false;
+            const state = typeof error?.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code)
+              ? '_SQLSTATE_' + error.code
+              : '';
+            recordCleanupFailure('PREPARED_TRANSACTION_ROLLBACK_FAILED' + state);
+          } finally {
+            if (cleanupClient) {
+              try { await cleanupClient.end(); } catch { recordCleanupFailure('PREPARED_CLEANUP_CLIENT_CLOSE_FAILED'); }
+              liveClients.delete(cleanupClient);
+            }
+          }
+          if (databaseCleanupSafe) {
+            const remainingPrepared = await getPreparedTransactions(admin);
+            if (remainingPrepared.includes(preparedGid)) {
+              databaseCleanupSafe = false;
+              recordCleanupFailure('PREPARED_TRANSACTION_REMAINS');
+            }
+          }
+        }
+      } catch (error) {
+        databaseCleanupSafe = false;
+        const state = typeof error?.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code)
+          ? '_SQLSTATE_' + error.code
+          : '';
+        recordCleanupFailure('PREPARED_TRANSACTION_INSPECTION_FAILED' + state);
+      }
+
+      if (databaseCleanupSafe) {
+        markStage('cleanup-drain-synthetic-database-sessions');
+        try {
+          const sessions = await admin.query(
+            'SELECT pid FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+            [databaseName],
+          );
+          for (const row of sessions.rows) {
+            const stopped = await admin.query('SELECT pg_catalog.pg_terminate_backend($1) AS stopped', [Number(row.pid)]);
+            if (stopped.rows[0].stopped !== true) databaseCleanupSafe = false;
+          }
+          if (!databaseCleanupSafe) recordCleanupFailure('DATABASE_SESSION_TERMINATION_FAILED');
+          const remaining = await admin.query(
+            'SELECT count(*)::integer AS count FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+            [databaseName],
+          );
+          if (Number(remaining.rows[0].count) !== 0) {
+            databaseCleanupSafe = false;
+            recordCleanupFailure('DATABASE_SESSIONS_REMAIN');
+          }
+        } catch {
+          databaseCleanupSafe = false;
+          recordCleanupFailure('SYNTHETIC_DATABASE_SESSION_DRAIN_FAILED');
+        }
+      }
+
+      if (databaseCleanupSafe) {
+        markStage('cleanup-drop-synthetic-database');
+        try {
+          await admin.query('DROP DATABASE ' + quoteIdent(databaseName));
+          databaseCreated = false;
+        } catch (error) {
+          const state = typeof error?.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code)
+            ? '_SQLSTATE_' + error.code
+            : '';
+          recordCleanupFailure('SYNTHETIC_DATABASE_DROP_FAILED' + state);
+        }
+      }
     }
   }
 
@@ -673,10 +761,29 @@ async function cleanupSyntheticResources() {
     }
   }
 
-  if (admin) {
+  if (admin && syntheticDatabaseVerified && !databaseCreated && roleNames) {
+    markStage('cleanup-revoke-synthetic-role-memberships');
+    const memberships = [
+      [roleNames.group, roleNames.writerA],
+      [roleNames.group, roleNames.unexpectedWriter],
+    ].filter(([group, member]) => createdRoles.includes(group) && createdRoles.includes(member));
+    for (const [group, member] of memberships) {
+      try { await admin.query('REVOKE ' + quoteIdent(group) + ' FROM ' + quoteIdent(member)); }
+      catch { recordCleanupFailure('SYNTHETIC_ROLE_MEMBERSHIP_REVOKE_FAILED'); }
+    }
+  }
+
+  if (admin && syntheticDatabaseVerified && !databaseCreated) {
     for (const roleName of [...createdRoles].reverse()) {
       try { await admin.query('DROP ROLE IF EXISTS ' + quoteIdent(roleName)); }
-      catch { recordCleanupFailure('SYNTHETIC_ROLE_DROP_FAILED'); }
+      catch (error) {
+        const code = typeof error?.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code)
+          ? error.code
+          : '';
+        recordCleanupFailure(code === '2BP01'
+          ? 'SYNTHETIC_ROLE_DROP_DEPENDENCY_REMAINS'
+          : 'SYNTHETIC_ROLE_DROP_FAILED');
+      }
     }
     try {
       const leftoverRoles = await admin.query(
@@ -799,10 +906,12 @@ async function main() {
     journal('login-fence-applied', { status: 'PASS' });
     for (const item of fencedRoles) {
       markStage('verify-login-denial-' + item.label);
-      await assertLoginDenied(item.name);
+      await assertLoginDenied(item.name, item.label);
     }
+    markStage('journal-login-denial-results');
     journal('new-writer-logins-denied', { status: 'PASS', rolesLoginDenied: true });
 
+    markStage('inspect-known-writer-sessions-after-nologin');
     const stillLive = await getUnapprovedDatabaseSessions(databaseClient);
     const expectedLiveSessions = [
       { pid: writerAPid, usename: roleNames.writerA, application_name: 'tq-synthetic-writer-a', backend_type: 'client backend' },
@@ -816,12 +925,17 @@ async function main() {
       application_name: row.application_name,
       backend_type: row.backend_type,
     }));
+    markStage('assert-known-writer-sessions-after-nologin');
     assert.deepEqual(observedLiveSessions, expectedLiveSessions,
       'NOLOGIN must preserve exactly the four known sessions and reject any extra database session');
+    markStage('verify-existing-noinherit-writer-transaction');
     await writerA.query('UPDATE ' + qualified(schemaName, tableName) + ' SET value = value + 1 WHERE id = 1');
     await writerA.query('COMMIT');
+    markStage('verify-existing-unrepresented-writer-transaction');
     await unexpectedWriter.query('UPDATE ' + qualified(schemaName, tableName) + ' SET value = value + 1 WHERE id = 3');
+    markStage('verify-existing-superuser-writer-transaction');
     await privilegedProbe.query('UPDATE ' + qualified(schemaName, tableName) + ' SET value = value + 10 WHERE id = 1');
+    markStage('verify-cached-sequence-after-nologin');
     const cachedAfterFence = await writerB.query(
       'SELECT nextval(' + quoteLiteral(qualified(schemaName, sequenceName)) + '::regclass)::text AS value',
     );
