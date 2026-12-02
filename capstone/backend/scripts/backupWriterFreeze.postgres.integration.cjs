@@ -169,16 +169,34 @@ async function verifyDisposableIdentity() {
     '(SELECT shobj_description(oid, \'pg_database\') FROM pg_catalog.pg_database WHERE datname = $1) AS comment',
     [WORKFLOW_SENTINEL_DATABASE],
   );
-  assert.equal(result.rowCount, 1);
+  if (result.rowCount !== 1) {
+    throw Object.assign(new Error('DISPOSABLE_IDENTITY_CHECK_FAILED'), { safeCode: 'IDENTITY_ROW_COUNT_INVALID' });
+  }
   const row = result.rows[0];
-  assert.equal(row.database_name, 'postgres');
-  assert.equal(row.role_name, 'postgres');
-  assert.equal(Number(row.major), 18);
-  assert.equal(row.server_address, '127.0.0.1');
-  assert.equal(Number(row.server_port), 5432);
-  assert.match(row.data_directory, /^\/var\/lib\/postgresql\/18\/docker\/?$/);
-  assert.ok(Number(row.max_prepared) >= 1, 'CI must initialize max_prepared_transactions before server start');
-  assert.equal(row.comment, 'tq-disposable-ci:' + process.env.TQ_DISPOSABLE_DB_SENTINEL);
+  if (row.database_name !== 'postgres') {
+    throw Object.assign(new Error('DISPOSABLE_IDENTITY_CHECK_FAILED'), { safeCode: 'IDENTITY_DATABASE_MISMATCH' });
+  }
+  if (row.role_name !== 'postgres') {
+    throw Object.assign(new Error('DISPOSABLE_IDENTITY_CHECK_FAILED'), { safeCode: 'IDENTITY_ROLE_MISMATCH' });
+  }
+  if (Number(row.major) !== 18) {
+    throw Object.assign(new Error('DISPOSABLE_IDENTITY_CHECK_FAILED'), { safeCode: 'IDENTITY_POSTGRES_MAJOR_MISMATCH' });
+  }
+  if (row.server_address !== '127.0.0.1') {
+    throw Object.assign(new Error('DISPOSABLE_IDENTITY_CHECK_FAILED'), { safeCode: 'IDENTITY_SERVER_ADDRESS_MISMATCH' });
+  }
+  if (Number(row.server_port) !== 5432) {
+    throw Object.assign(new Error('DISPOSABLE_IDENTITY_CHECK_FAILED'), { safeCode: 'IDENTITY_SERVER_PORT_MISMATCH' });
+  }
+  if (typeof row.data_directory !== 'string' || !/^\/var\/lib\/postgresql\/18\/docker\/?$/.test(row.data_directory)) {
+    throw Object.assign(new Error('DISPOSABLE_IDENTITY_CHECK_FAILED'), { safeCode: 'IDENTITY_DATA_DIRECTORY_MISMATCH' });
+  }
+  if (!(Number(row.max_prepared) >= 1)) {
+    throw Object.assign(new Error('DISPOSABLE_IDENTITY_CHECK_FAILED'), { safeCode: 'IDENTITY_PREPARED_TRANSACTIONS_CONFIG_MISMATCH' });
+  }
+  if (row.comment !== 'tq-disposable-ci:' + process.env.TQ_DISPOSABLE_DB_SENTINEL) {
+    throw Object.assign(new Error('DISPOSABLE_IDENTITY_CHECK_FAILED'), { safeCode: 'IDENTITY_WORKFLOW_SENTINEL_MISMATCH' });
+  }
   return row;
 }
 
