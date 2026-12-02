@@ -954,16 +954,39 @@ async function main() {
     assert.equal(gateWithLiveSessions, 'UNAPPROVED_DATABASE_SESSIONS');
 
     markStage('terminate-synthetic-writer-sessions');
-    const pids = stillLive.map((row) => Number(row.pid));
-    for (const pid of pids) {
-      const result = await admin.query('SELECT pg_catalog.pg_terminate_backend($1) AS stopped', [pid]);
-      assert.equal(result.rows[0].stopped, true);
+    const terminationTargets = [
+      { pid: writerAPid, label: 'writer-a' },
+      { pid: writerBPid, label: 'writer-b' },
+      { pid: unexpectedPid, label: 'unrepresented-writer' },
+      { pid: privilegedPid, label: 'privileged-probe' },
+    ];
+    for (const target of terminationTargets) {
+      markStage('terminate-synthetic-session-' + target.label);
+      let result;
+      try {
+        result = await admin.query('SELECT pg_catalog.pg_terminate_backend($1) AS stopped', [target.pid]);
+      } catch (error) {
+        const state = typeof error?.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code)
+          ? '_' + error.code
+          : '';
+        throw Object.assign(new Error('SYNTHETIC_SESSION_TERMINATION_QUERY_FAILED'), {
+          safeCode: 'SYNTHETIC_SESSION_TERMINATION_SQLSTATE' + state,
+        });
+      }
+      if (result.rows[0].stopped !== true) {
+        throw Object.assign(new Error('SYNTHETIC_SESSION_TERMINATION_NOT_ACCEPTED'), {
+          safeCode: 'SYNTHETIC_SESSION_TERMINATION_NOT_ACCEPTED',
+        });
+      }
     }
+    markStage('wait-for-synthetic-writer-session-drain');
     await waitForNoWriterSessions();
+    markStage('close-terminated-synthetic-writer-clients');
     for (const client of [writerA, writerB, unexpectedWriter, privilegedProbe]) {
       try { await client.end(); } catch {}
       liveClients.delete(client);
     }
+    markStage('verify-synthetic-writer-session-drain');
     const sessionsAfterDrain = await getUnapprovedDatabaseSessions(databaseClient);
     assert.deepEqual(sessionsAfterDrain, []);
     journal('writer-sessions-drained', { status: 'PASS', count: 0 });
