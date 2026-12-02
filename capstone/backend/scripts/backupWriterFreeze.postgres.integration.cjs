@@ -45,6 +45,7 @@ let failed = false;
 let cleanupPassed = false;
 let databaseControllerPid = null;
 const journalEvents = [];
+const cleanupFailureCodes = [];
 
 function markStage(value) {
   assert.match(value, /^[a-z0-9-]+$/);
@@ -364,8 +365,14 @@ async function assertLoginDenied(roleName) {
     liveClients.delete(client);
     assert.fail('NOLOGIN role unexpectedly authenticated');
   } catch (error) {
-    if (error?.code === 'ERR_ASSERTION') throw error;
-    assert.equal(error?.code, '28000', 'NOLOGIN denial must be an authentication rejection');
+    if (error?.code === 'ERR_ASSERTION') {
+      throw Object.assign(new Error('NOLOGIN_ROLE_AUTHENTICATED'), { safeCode: 'NOLOGIN_ROLE_AUTHENTICATED' });
+    }
+    if (error?.code !== '28000') {
+      throw Object.assign(new Error('NOLOGIN_DENIAL_NOT_AUTHORIZATION_REJECTION'), {
+        safeCode: 'NOLOGIN_DENIAL_SQLSTATE_MISMATCH',
+      });
+    }
     liveClients.delete(client);
   }
 }
@@ -604,9 +611,14 @@ function verifyJournal() {
 async function cleanupSyntheticResources() {
   markStage('synthetic-cleanup');
   let failures = 0;
+  cleanupFailureCodes.length = 0;
+  const recordCleanupFailure = (code) => {
+    failures += 1;
+    cleanupFailureCodes.push(code);
+  };
   for (const client of [...liveClients]) {
     if (client === admin) continue;
-    try { await client.end(); } catch { failures += 1; }
+    try { await client.end(); } catch { recordCleanupFailure('CLIENT_CLOSE_FAILED'); }
     liveClients.delete(client);
   }
 
@@ -622,26 +634,26 @@ async function cleanupSyntheticResources() {
       );
       for (const row of sessions.rows) {
         const stopped = await admin.query('SELECT pg_catalog.pg_terminate_backend($1) AS stopped', [Number(row.pid)]);
-        if (stopped.rows[0].stopped !== true) failures += 1;
+        if (stopped.rows[0].stopped !== true) recordCleanupFailure('DATABASE_SESSION_TERMINATION_FAILED');
       }
       const remaining = await admin.query(
         'SELECT count(*)::integer AS count FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
         [databaseName],
       );
-      if (Number(remaining.rows[0].count) !== 0) failures += 1;
+      if (Number(remaining.rows[0].count) !== 0) recordCleanupFailure('DATABASE_SESSIONS_REMAIN');
       const comment = await admin.query(
         'SELECT shobj_description(oid, \'pg_database\') AS comment FROM pg_catalog.pg_database WHERE datname = $1',
         [databaseName],
       );
       if (comment.rowCount !== 1 ||
           comment.rows[0].comment !== 'tq-writer-freeze-synthetic:' + process.env.TQ_DISPOSABLE_DB_SENTINEL) {
-        failures += 1;
+        recordCleanupFailure('DATABASE_SENTINEL_MISMATCH');
       } else {
         await admin.query('DROP DATABASE ' + quoteIdent(databaseName));
         databaseCreated = false;
       }
     } catch {
-      failures += 1;
+      recordCleanupFailure('SYNTHETIC_DATABASE_CLEANUP_FAILED');
     }
   }
 
@@ -651,29 +663,29 @@ async function cleanupSyntheticResources() {
         'SELECT count(*)::integer AS count FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
         [restoreDatabaseName],
       );
-      if (Number(connections.rows[0].count) !== 0) failures += 1;
+      if (Number(connections.rows[0].count) !== 0) recordCleanupFailure('RESTORE_DATABASE_SESSIONS_REMAIN');
       else {
         await admin.query('DROP DATABASE ' + quoteIdent(restoreDatabaseName));
         restoreDatabaseCreated = false;
       }
     } catch {
-      failures += 1;
+      recordCleanupFailure('RESTORE_DATABASE_CLEANUP_FAILED');
     }
   }
 
   if (admin) {
     for (const roleName of [...createdRoles].reverse()) {
       try { await admin.query('DROP ROLE IF EXISTS ' + quoteIdent(roleName)); }
-      catch { failures += 1; }
+      catch { recordCleanupFailure('SYNTHETIC_ROLE_DROP_FAILED'); }
     }
     try {
       const leftoverRoles = await admin.query(
         'SELECT rolname FROM pg_catalog.pg_roles WHERE rolname = ANY($1::text[])',
         [createdRoles],
       );
-      if (leftoverRoles.rowCount !== 0) failures += 1;
+      if (leftoverRoles.rowCount !== 0) recordCleanupFailure('SYNTHETIC_ROLES_REMAIN');
     } catch {
-      failures += 1;
+      recordCleanupFailure('SYNTHETIC_ROLE_CATALOG_CHECK_FAILED');
     }
   }
 
@@ -774,13 +786,20 @@ async function main() {
     });
     assert.equal(initialGate, 'UNREPRESENTED_WRITER_LOGIN');
 
-    markStage('apply-synthetic-login-fence');
-    for (const name of [roleNames.writerA, roleNames.writerB, roleNames.unexpectedWriter, roleNames.privilegedProbe]) {
-      await admin.query('ALTER ROLE ' + quoteIdent(name) + ' NOLOGIN');
+    const fencedRoles = [
+      { name: roleNames.writerA, label: 'writer-a' },
+      { name: roleNames.writerB, label: 'writer-b' },
+      { name: roleNames.unexpectedWriter, label: 'unrepresented-writer' },
+      { name: roleNames.privilegedProbe, label: 'privileged-probe' },
+    ];
+    for (const item of fencedRoles) {
+      markStage('apply-login-fence-' + item.label);
+      await admin.query('ALTER ROLE ' + quoteIdent(item.name) + ' NOLOGIN');
     }
     journal('login-fence-applied', { status: 'PASS' });
-    for (const name of [roleNames.writerA, roleNames.writerB, roleNames.unexpectedWriter, roleNames.privilegedProbe]) {
-      await assertLoginDenied(name);
+    for (const item of fencedRoles) {
+      markStage('verify-login-denial-' + item.label);
+      await assertLoginDenied(item.name);
     }
     journal('new-writer-logins-denied', { status: 'PASS', rolesLoginDenied: true });
 
@@ -925,6 +944,7 @@ async function run() {
         console.error('PRIMARY_FAILURE_CODE=' + (safeFailureCode || 'NONE'));
         console.error('JOURNAL_FAILURE_CODE=NONE');
         console.error('CLEANUP=' + (cleanupPassed ? 'PASS' : 'FAIL'));
+        console.error('CLEANUP_FAILURE_CODES=' + (cleanupFailureCodes.join(',') || 'NONE'));
       } else {
         console.log('WRITER_FREEZE_PG18=PASS');
         console.log('POSTGRESQL_MAJOR=18');
@@ -943,6 +963,7 @@ async function run() {
       console.error('PRIMARY_FAILURE_CODE=' + (safeFailureCode || 'NONE'));
       console.error('JOURNAL_FAILURE_CODE=' + journalFailureCode);
       console.error('CLEANUP=' + (cleanupPassed ? 'PASS' : 'FAIL'));
+      console.error('CLEANUP_FAILURE_CODES=' + (cleanupFailureCodes.join(',') || 'NONE'));
     } finally {
       if (admin) {
         try { await admin.end(); } catch {}
