@@ -171,7 +171,7 @@ async function verifyDisposableIdentity() {
   const result = await admin.query(
     'SELECT current_database() AS database_name, current_user AS role_name, ' +
     '(current_setting(\'server_version_num\'))::integer / 10000 AS major, ' +
-    'inet_server_addr()::text AS server_address, inet_server_port() AS server_port, ' +
+    'host(inet_server_addr()) AS server_address, inet_server_port() AS server_port, ' +
     'current_setting(\'data_directory\') AS data_directory, ' +
     'current_setting(\'max_prepared_transactions\')::integer AS max_prepared, ' +
     '(SELECT shobj_description(oid, \'pg_database\') FROM pg_catalog.pg_database WHERE datname = $1) AS comment',
