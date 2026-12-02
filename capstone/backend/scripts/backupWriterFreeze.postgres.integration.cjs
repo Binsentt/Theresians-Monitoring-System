@@ -451,7 +451,8 @@ async function verifyBackupReader(controllerClient) {
     [roleNames.backupReader],
   );
   assert.equal(Number(membership.rows[0].count), 0);
-  const privileges = await admin.query(
+  markStage('verify-backup-reader-target-object-privileges');
+  const privileges = await controllerClient.query(
     'SELECT pg_catalog.has_table_privilege($1, $2::regclass, \'SELECT\') AS can_select, ' +
     'pg_catalog.has_table_privilege($1, $2::regclass, \'INSERT\') AS can_insert, ' +
     'pg_catalog.has_table_privilege($1, $2::regclass, \'UPDATE\') AS can_update, ' +
