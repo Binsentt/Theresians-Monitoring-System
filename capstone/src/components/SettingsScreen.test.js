@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import SettingsScreen from './SettingsScreen';
+import { RecoveryModeContext } from './RecoveryModeContext';
 
 const mockNavigate = jest.fn();
 
@@ -73,6 +74,20 @@ describe('SettingsScreen dashboard layout', () => {
     expect(sidebar.dataset.activeItem).toBe('settings');
     expect(document.body.textContent).toContain('Settings');
     expect(document.body.querySelector('.back-btn')).toBeNull();
+  });
+
+  test('limited mode keeps profile viewing but hides blocked profile and password writes', async () => {
+    await act(async () => {
+      root.render(
+        <RecoveryModeContext.Provider value={{ loaded: true, available: true, mode: 'pre-026-limited', isLimitedMode: true }}>
+          <SettingsScreen />
+        </RecoveryModeContext.Provider>,
+      );
+    });
+
+    expect(container.textContent).toContain('My Profile');
+    expect(Array.from(container.querySelectorAll('.settings-sidebar .sidebar-btn')).some((button) => button.textContent.includes('Change Password'))).toBe(false);
+    expect(Array.from(container.querySelectorAll('button')).some((button) => button.textContent.includes('Edit Profile'))).toBe(false);
   });
 
   test('submits normal password changes with the current password to the authenticated server route', async () => {
@@ -163,7 +178,7 @@ describe('SettingsScreen dashboard layout', () => {
     });
 
     const passwordTab = Array.from(document.body.querySelectorAll('button'))
-      .find((button) => button.textContent.includes('Change Password'));
+      .find((button) => button.textContent.includes('Set Permanent Password'));
     await act(async () => {
       passwordTab.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });

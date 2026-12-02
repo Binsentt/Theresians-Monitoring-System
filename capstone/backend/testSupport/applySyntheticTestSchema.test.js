@@ -161,3 +161,65 @@ test('synthetic playtime fixture includes the migration 019 history-removal cont
     restore();
   }
 });
+
+test('synthetic account fixture includes the migration 020 OTP challenge contract', async () => {
+  const restore = setSafeTestEnvironment();
+  const sentinel = process.env.TQ_DISPOSABLE_DB_SENTINEL;
+  const calls = [];
+  try {
+    await applySyntheticTestSchema({
+      query: async (sql) => {
+        const text = String(sql);
+        calls.push(text);
+        if (text.includes('pg_catalog.pg_database')) {
+          return { rows: [{ database_name: 'tq_backend_test_ci', database_comment: `tq-disposable-ci:${sentinel}` }] };
+        }
+        return { rows: [] };
+      },
+    }, 'postgresql://postgres@127.0.0.1:5432/tq_backend_test_ci', { includeMigration026: false });
+
+    const otp020 = calls.find((sql) => sql.includes('ALTER TABLE public.accounts')
+      && sql.includes('ADD COLUMN IF NOT EXISTS otp_code_hash'));
+    assert.ok(otp020, 'the pre-026 fixture includes migration 020 authentication columns');
+    for (const field of [
+      'otp_code_hash VARCHAR(128)',
+      'otp_purpose VARCHAR(40)',
+      'otp_attempts INTEGER NOT NULL DEFAULT 0',
+      'otp_sent_at TIMESTAMPTZ',
+      'otp_challenge_id VARCHAR(64)',
+    ]) assert.ok(otp020.includes(field), `synthetic fixture includes ${field}`);
+    assert.ok(calls.some((sql) => sql.includes('accounts_otp_challenge_id_key')
+      && sql.includes('ON public.accounts(otp_challenge_id)')
+      && sql.includes('WHERE otp_challenge_id IS NOT NULL')));
+    assert.equal(calls.some((sql) => sql.includes('CREATE TABLE IF NOT EXISTS public.game_progress_save_commits')), false);
+  } finally {
+    restore();
+  }
+});
+
+test('synthetic schema helper can omit migration 026 for disposable pre-026 fixtures', async () => {
+  const restore = setSafeTestEnvironment();
+  const sentinel = process.env.TQ_DISPOSABLE_DB_SENTINEL;
+  const calls = [];
+  try {
+    await applySyntheticTestSchema({
+      query: async (sql) => {
+        const text = String(sql);
+        calls.push(text);
+        if (text.includes('pg_catalog.pg_database')) {
+          return { rows: [{ database_name: 'tq_backend_test_ci', database_comment: 'tq-disposable-ci:' + sentinel }] };
+        }
+        return { rows: [] };
+      },
+    }, 'postgresql://postgres@127.0.0.1:5432/tq_backend_test_ci', { includeMigration026: false });
+
+    assert.equal(
+      calls.some((sql) => sql.includes('CREATE TABLE IF NOT EXISTS public.game_progress_save_commits')),
+      false,
+      'pre-026 fixture must not create any migration-026 receipt table',
+    );
+    assert.ok(calls.some((sql) => sql.includes('CREATE TABLE IF NOT EXISTS public.student_game_progress')));
+  } finally {
+    restore();
+  }
+});

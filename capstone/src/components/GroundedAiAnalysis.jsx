@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Lightbulb, MapPin } from 'lucide-react';
 import { normalizeDisplayList, safeDisplayText } from './studentProgress.utils';
 import { buildStudentProgressDetailUrl } from './analyticsEndpoints';
 import { buildAuthHeaders } from './session.utils';
+import { useRecoveryMode } from './RecoveryModeContext';
 
 const InsightList = ({ title, icon: Icon, tone, items, description, emptyMessage, className = '' }) => (
   <div className={`student-dashboard-card student-insight-list ${className}`.trim()}>
@@ -88,7 +89,7 @@ const getGeneralRecentTrend = (value) => {
   return `Recent saved-result accuracy: last ${value.recent_result_count} valid results: ${formatEvidencePercentage(value.recent_accuracy)} vs ${formatEvidencePercentage(value.previous_accuracy)} in the preceding ${value.previous_result_count}${direction === 'unchanged' ? ' (unchanged).' : ` (${direction} ${magnitudeText} percentage points).`}`;
 };
 
-export default function GroundedAiAnalysis({ aiInsight, error = '', loading = false, onRefresh }) {
+export default function GroundedAiAnalysis({ aiInsight, error = '', loading = false, onRefresh, allowRefresh = true }) {
   const state = aiInsight && typeof aiInsight === 'object' ? aiInsight : {};
   const insight = state.insight && typeof state.insight === 'object' ? state.insight : null;
   const validResultCount = Number.isInteger(state.valid_result_count) ? state.valid_result_count : null;
@@ -125,7 +126,7 @@ export default function GroundedAiAnalysis({ aiInsight, error = '', loading = fa
   const showDeterministicEvidenceDisclosure = deterministicOnly
     && (strengths.length > 0 || weaknesses.length > 0 || recommendations.length > 0 || questInsights.length > 0 || generalSummary);
   const message = safeDisplayText(error || state.message, 'Grounded analysis is loading from recorded gameplay evidence.');
-  const showInsightAction = Boolean(onRefresh && !paused);
+  const showInsightAction = Boolean(onRefresh && allowRefresh && !paused);
   const insightActionLabel = loading
     ? 'Refreshing AI insight...'
     : (insight || noData)
@@ -324,6 +325,8 @@ const buildInsightUrl = (detailUrl) => {
 };
 
 export function StudentInsightsPanel({ students = [], role = 'admin' }) {
+  const { isLimitedMode, available } = useRecoveryMode();
+  const allowInsightGeneration = available && !isLimitedMode;
   const [selectedStudentId, setSelectedStudentId] = useState('');
   const [aiInsight, setAiInsight] = useState(null);
   const [error, setError] = useState('');
@@ -394,6 +397,7 @@ export function StudentInsightsPanel({ students = [], role = 'admin' }) {
           aiInsight={aiInsight}
           error={error}
           loading={loading}
+          allowRefresh={allowInsightGeneration}
           onRefresh={() => requestInsight(selectedStudentId, { regenerate: true })}
         />
       )}

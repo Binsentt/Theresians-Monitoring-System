@@ -1,6 +1,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LearningCycleResetAction } from './LearningCycleResetAction';
+import { RecoveryModeContext } from './RecoveryModeContext';
 
 const jsonResponse = (body, status = 200) => Promise.resolve({
   ok: status >= 200 && status < 300,
@@ -108,5 +109,17 @@ describe('LearningCycleResetAction', () => {
     expect(document.body.textContent).toContain('Resetting');
     expect(submitButton.disabled).toBe(true);
     await act(async () => resolveRequest(jsonResponse({ success: true })));
+  });
+
+  test('hides learning-cycle reset actions during limited recovery mode', async () => {
+    global.fetch = jest.fn();
+    await act(async () => root.render(
+      <RecoveryModeContext.Provider value={{ available: true, isLimitedMode: true }}>
+        <LearningCycleResetAction studentId={44} role="teacher" />
+      </RecoveryModeContext.Provider>,
+    ));
+
+    expect(container.querySelector('.table-reset-action')).toBeNull();
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });

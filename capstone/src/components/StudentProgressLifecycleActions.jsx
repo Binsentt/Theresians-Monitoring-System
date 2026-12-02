@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import ModalPortal from './ModalPortal';
 import { buildScopedApiUrl } from './analyticsEndpoints';
 import { buildAuthHeaders } from './session.utils';
+import { useRecoveryMode } from './RecoveryModeContext';
 
 const RESET_REASONS = ['New Lesson', 'Completed Current Lesson', 'New Grading Period', 'Testing Data Cleanup', 'Other'];
 const stopModalEvent = (event) => event.stopPropagation();
@@ -49,6 +50,7 @@ const LifecycleDialog = ({ children, onClose }) => (
 );
 
 export const StudentProgressResetAction = ({ role, onComplete, label: labelOverride, warning: warningOverride }) => {
+  const { isLimitedMode, available } = useRecoveryMode();
   const [open, setOpen] = useState(false);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [affectedCount, setAffectedCount] = useState(null);
@@ -58,6 +60,8 @@ export const StudentProgressResetAction = ({ role, onComplete, label: labelOverr
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const label = labelOverride || 'Reset All';
+
+  if (!available || isLimitedMode) return null;
 
   const close = (force = false) => {
     if (submitting && !force) return;

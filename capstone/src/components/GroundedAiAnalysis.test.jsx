@@ -89,6 +89,20 @@ describe('GroundedAiAnalysis', () => {
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
+  test('limited mode preserves cached insight display and removes regeneration action', async () => {
+    const onRefresh = jest.fn();
+    await act(async () => root.render(
+      <GroundedAiAnalysis
+        aiInsight={{ status: 'cached', insight: { performance_insight: 'Cached synthetic insight.' } }}
+        onRefresh={onRefresh}
+        allowRefresh={false}
+      />
+    ));
+
+    expect(container.textContent).toContain('Cached synthetic insight.');
+    expect(container.querySelector('.student-insight-action')).toBeNull();
+  });
+
   test('shows the paused contract, preserves genuine cached content, and offers no retry', async () => {
     await act(async () => root.render(
       <GroundedAiAnalysis

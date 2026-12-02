@@ -22,6 +22,7 @@ import { TablePrintButton } from './TablePrintButton';
 import { PrintableTableReport } from './PrintableTableReport';
 import { usePreparedReportPrint } from './usePreparedReportPrint';
 import GroundedAiAnalysis from './GroundedAiAnalysis';
+import { useRecoveryMode } from './RecoveryModeContext';
 import { LatestActivitySection, ScoreOverTimeSection } from './StudentProgressEvidence';
 import '../styles/studentprogress.css';
 
@@ -61,6 +62,7 @@ const buildInsightUrl = (detailUrl) => {
 };
 
 export default function StudentAnalytics() {
+  const { available: recoveryStatusAvailable, isLimitedMode } = useRecoveryMode();
   const { studentId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -508,6 +510,7 @@ export default function StudentAnalytics() {
             aiInsight={aiInsight}
             error={insightError}
             loading={insightLoading}
+            allowRefresh={recoveryStatusAvailable && !isLimitedMode}
             onRefresh={generateInsight}
           />
         </>

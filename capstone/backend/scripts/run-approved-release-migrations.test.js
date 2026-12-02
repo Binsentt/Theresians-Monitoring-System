@@ -10,6 +10,7 @@ const {
   buildApprovalPlan,
   parseVersionList,
   runApprovedReleaseMigrations,
+  assertSameTarget,
 } = require('./run-approved-release-migrations');
 
 function tempMigrationDir(t, migrationRows) {
@@ -34,7 +35,7 @@ function approvalEnv(pending, overrides = {}) {
   };
 }
 
-function fakeClient({ identity, ledgerRows, ledgerPresent = true, migration024Counts } = {}) {
+function fakeClient({ identity, ledgerRows, ledgerPresent = true, migration024Counts, failMigration } = {}) {
   const calls = [];
   const client = {
     connected: false,
@@ -48,6 +49,7 @@ function fakeClient({ identity, ledgerRows, ledgerPresent = true, migration024Co
     async query(sql, params = []) {
       const text = String(sql);
       calls.push({ sql: text, params });
+      if (failMigration && text.includes(failMigration)) throw new Error('synthetic migration failure');
       if (text.includes('current_database()')) return { rows: [identity] };
       if (text.includes("to_regclass('public.schema_migrations')")) {
         return { rows: [{ ledger_present: ledgerPresent }] };
@@ -160,6 +162,71 @@ test('rejects an unexpected database identity before applying SQL', async (t) =>
   assert.equal(client.ended, true);
 });
 
+test('database identity accepts PostgreSQL host-formatted IPv4 and IPv6 addresses', () => {
+  const plan = {
+    expectedDatabase: 'tq_operator_fixture',
+    expectedUser: 'release_operator',
+    expectedServerAddress: '127.0.0.1',
+    expectedServerPort: 5432,
+  };
+  assert.doesNotThrow(() => assertSameTarget(matchingIdentity(), plan));
+  assert.doesNotThrow(() => assertSameTarget({
+    ...matchingIdentity(),
+    server_address: '2001:db8::1',
+  }, { ...plan, expectedServerAddress: '2001:db8::1' }));
+});
+
+test('database identity rejects address, format, database, role, port, and missing-address mismatches', () => {
+  const plan = {
+    expectedDatabase: 'tq_operator_fixture',
+    expectedUser: 'release_operator',
+    expectedServerAddress: '127.0.0.1',
+    expectedServerPort: 5432,
+  };
+  const mismatches = [
+    ['incorrect IPv4 address', { server_address: '127.0.0.2' }],
+    ['incorrect IPv6 address', { server_address: '2001:db8::2' }],
+    ['CIDR-suffixed address', { server_address: '127.0.0.1/32' }],
+    ['missing address', { server_address: null }],
+    ['incorrect database', { database_name: 'other_database' }],
+    ['incorrect role', { database_user: 'other_role' }],
+    ['incorrect port', { server_port: 5433 }],
+  ];
+
+  for (const [description, overrides] of mismatches) {
+    assert.throws(
+      () => assertSameTarget({ ...matchingIdentity(), ...overrides }, plan),
+      /identity does not match/i,
+      description,
+    );
+  }
+});
+
+test('migration runner obtains a host-formatted address and rejects mismatches before migration SQL', async (t) => {
+  const dir = tempMigrationDir(t, [{ version: 18, file: '018_fixture.sql' }]);
+  const { client, calls } = fakeClient({
+    identity: { ...matchingIdentity(), server_address: '127.0.0.1/32' },
+    ledgerRows: [],
+  });
+
+  await assert.rejects(
+    runApprovedReleaseMigrations({
+      env: approvalEnv('18'),
+      databaseConfig: { host: 'fixture.invalid' },
+      migrationDir: dir,
+      migrations: [{ version: 18, file: '018_fixture.sql' }],
+      clientFactory: async () => client,
+    }),
+    /identity does not match/i,
+  );
+
+  const identityQuery = calls.find((call) => call.sql.includes('current_database()'));
+  assert.ok(identityQuery, 'the runner must query the database identity');
+  assert.match(identityQuery.sql, /host\(inet_server_addr\(\)\)\s+AS server_address/i);
+  assert.doesNotMatch(identityQuery.sql, /inet_server_addr\(\)::text/i);
+  assert.equal(calls.some((call) => call.sql.includes('-- fixture migration 18')), false);
+});
+
 test('stops safely when the migration ledger is missing', async (t) => {
   const dir = tempMigrationDir(t, [{ version: 18, file: '018_fixture.sql' }]);
   const { client, calls } = fakeClient({
@@ -246,6 +313,31 @@ test('applies only the approved pending migration versions after target and ledg
   assert.equal(client.ended, true);
 });
 
+test('approved migration gate releases both advisory-lock acquisitions when migration SQL fails', async (t) => {
+  const migrations = [{ version: 18, file: '018_fixture.sql' }];
+  const dir = tempMigrationDir(t, migrations);
+  const { client, calls } = fakeClient({
+    identity: matchingIdentity(),
+    ledgerRows: [],
+    failMigration: '-- fixture migration 18',
+  });
+
+  await assert.rejects(
+    runApprovedReleaseMigrations({
+      env: approvalEnv('18'),
+      databaseConfig: { host: 'fixture.invalid' },
+      migrationDir: dir,
+      migrations,
+      clientFactory: async () => client,
+    }),
+    /synthetic migration failure/,
+  );
+  assert.equal(calls.filter(({ sql }) => sql.includes('pg_advisory_lock')).length, 2);
+  assert.equal(calls.filter(({ sql }) => sql.includes('pg_advisory_unlock')).length, 2);
+  assert.equal(calls.some(({ sql }) => sql.includes('INSERT INTO public.schema_migrations')), false);
+  assert.equal(client.ended, true);
+});
+
 test('migration 024 cannot run without explicit approval, cascade review, and write-quiescence attestation', async (t) => {
   const dir = tempMigrationDir(t, [{ version: 24, file: '024_fixture.sql' }]);
   const { client, calls } = fakeClient({ identity: matchingIdentity(), ledgerRows: [] });
@@ -309,7 +401,7 @@ test('parses only sorted unique migration version lists', () => {
 test('Railway ordinary deploy config no longer invokes the migration command', () => {
   const railwayConfig = fs.readFileSync(path.resolve(__dirname, '../../railway.toml'), 'utf8');
   assert.doesNotMatch(railwayConfig, /preDeployCommand|migrate:release|RELEASE_MIGRATIONS_APPROVED/i);
-  assert.match(railwayConfig, /startCommand = "npm --prefix backend start"/);
+  assert.match(railwayConfig, /startCommand = "npm --prefix maintenance start"/);
   const runner = fs.readFileSync(path.join(__dirname, '../releaseMigrations.js'), 'utf8');
   assert.match(runner, /run-approved-release-migrations/);
 });
@@ -384,17 +476,33 @@ test('pre-026 constraint and index listings declare their own required-table sco
 
 test('disposable PostgreSQL harness scenario counters match the executed scenario inventory', () => {
   const harness = fs.readFileSync(path.join(__dirname, 'run-preflight-postgres-harness.cjs'), 'utf8');
-  const backupScenarioBoundary = harness.indexOf('const createSyntheticBackupProbe');
-  assert.notEqual(backupScenarioBoundary, -1, 'backup scenarios must follow the preflight scenarios');
+  const preflightScenarioBoundary = harness.indexOf('const missingBackupRoleAudit');
+  assert.notEqual(preflightScenarioBoundary, -1, 'backup-role scenarios must follow the preflight scenarios');
 
-  const preflightSection = harness.slice(0, backupScenarioBoundary);
-  const dynamicModeScenario = preflightSection.match(/for\s*\(const \[mode, phrase\] of \[([\s\S]*?)\]\)\s*\{[\s\S]*?recordScenario\(/);
+  const preflightSection = harness.slice(0, preflightScenarioBoundary);
+  const dynamicModeScenario = preflightSection.match(/for\s*\(const \[mode, phrase\] of \[([\s\S]*?)\]\)\s*\{\s*[\s\S]*?recordScenario\(/);
   assert.ok(dynamicModeScenario, 'the missing-table and missing-column scenarios must remain enumerated');
   const additionalDynamicRuns = (dynamicModeScenario[1].match(/^\s*\['[^']+'\s*,/gm) || []).length - 1;
-  const preflightScenarioCount = (preflightSection.match(/^\s*recordScenario\(/gm) || []).length + additionalDynamicRuns;
-  const totalScenarioCount = (harness.match(/^\s*recordScenario\(/gm) || []).length + additionalDynamicRuns;
-  assert.match(harness, new RegExp(`assert\\.equal\\(passedScenarioCount, ${preflightScenarioCount},`));
-  assert.match(harness, new RegExp(`assert\\.equal\\(passedScenarioCount, ${totalScenarioCount},`));
+  const receiptConstraintScenarioRuns = (preflightSection.match(/\nassertReceiptConstraintMismatch\(\{/g) || []).length;
+  // Two label-only helper bodies occur before this boundary; one is used by
+  // receiptConstraintScenarioRuns and the grant-option helper runs afterward.
+  const preflightScenarioCount = (preflightSection.match(/^\s*recordScenario\(/gm) || []).length
+    + additionalDynamicRuns + receiptConstraintScenarioRuns - 2;
+  assert.match(harness, new RegExp('assert\\.equal\\(passedScenarioCount, ' + preflightScenarioCount + ','));
+
+  const maintainBranchStart = harness.indexOf('if (serverVersionNumber >= 170000)');
+  const maintainBranchEnd = harness.indexOf('const createLoCompatProbe', maintainBranchStart);
+  const maintainBranch = harness.slice(maintainBranchStart, maintainBranchEnd);
+  assert.match(maintainBranch,
+    /if \(serverVersionNumber >= 170000\)[\s\S]*recordScenario\('MAINTAIN privilege is rejected on supported PostgreSQL versions'\);[\s\S]*\} else \{[\s\S]*recordScenario\('MAINTAIN privilege check is version-safe on PostgreSQL 16'\);/,
+    'exactly one PostgreSQL-version-specific MAINTAIN scenario runs per server');
+  const backupGrantOptionScenarioRuns = (harness.match(/^\s*assertBackupRoleGrantOptionRejected\(\{/gm) || []).length;
+  const maintainScenarioAlternatives = (maintainBranch.match(/^\s*recordScenario\(/gm) || []).length;
+  assert.equal(maintainScenarioAlternatives, 2, 'one PostgreSQL-version-specific MAINTAIN scenario must execute');
+  const totalScenarioCount = (harness.match(/^\s*recordScenario\(/gm) || []).length
+    + additionalDynamicRuns + receiptConstraintScenarioRuns + backupGrantOptionScenarioRuns
+    - 2 - (maintainScenarioAlternatives - 1);
+  assert.match(harness, new RegExp('assert\\.equal\\(passedScenarioCount, ' + totalScenarioCount + ','));
 });
 
 test('synthetic backup-role table and sequence grants target the database being audited', () => {
