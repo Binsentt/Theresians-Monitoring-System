@@ -162,6 +162,7 @@ test('Windows preflight uses bounded TLS connection and ordered no-retry process
   assert.match(processModule, /PSQL_DEADLINE_EXCEEDED/);
   assert.match(processModule, /PSQL_OVERALL_DEADLINE_EXCEEDED/);
   assert.match(processModule, /PSQL_EXIT_NONZERO/);
+  assert.match(processModule, /PSQL_STDERR_NONEMPTY/);
   assert.match(processModule, /no retry/);
   assert.match(processTests, /stalled connection simulation/);
   assert.match(processTests, /failed role audit must suppress the second session/);
