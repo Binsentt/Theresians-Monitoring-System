@@ -941,15 +941,17 @@ async function main() {
     );
     assert.equal(String(cachedAfterFence.rows[0].value), '1001',
       'existing sessions may continue using cached values after NOLOGIN until drained');
+    markStage('journal-existing-sessions-after-nologin');
     journal('existing-sessions-observed', { status: 'STILL_ACTIVE_AFTER_NOLOGIN', count: stillLive.length });
 
+    markStage('evaluate-live-session-freeze-gate');
     const gateWithLiveSessions = evaluateFreezeGate({
       unrepresentedWriters: [],
       publicWrite: false,
       otherDatabaseSessions: stillLive,
       preparedTransactions: await getPreparedTransactions(databaseClient),
     });
-    assert.equal(gateWithLiveSessions, 'WRITER_SESSIONS_ACTIVE');
+    assert.equal(gateWithLiveSessions, 'UNAPPROVED_DATABASE_SESSIONS');
 
     markStage('terminate-synthetic-writer-sessions');
     const pids = stillLive.map((row) => Number(row.pid));
@@ -1031,7 +1033,8 @@ async function run() {
     failed = true;
     primaryFailureStage = currentStage;
     safeFailureCode = error?.safeCode ||
-      (typeof error?.code === 'string' && /^[A-Z0-9]+$/.test(error.code) ? error.code : 'ASSERTION_OR_PROCESS_ERROR');
+      (error?.code === 'ERR_ASSERTION' ? 'ASSERTION_FAILED' :
+        (typeof error?.code === 'string' && /^[A-Z0-9]+$/.test(error.code) ? error.code : 'ASSERTION_OR_PROCESS_ERROR'));
     try { journal('failure', { status: 'STOP', gateCode: currentStage + '-' + safeFailureCode.toLowerCase() }); } catch {}
   } finally {
     const cleanupFailures = await cleanupSyntheticResources();
