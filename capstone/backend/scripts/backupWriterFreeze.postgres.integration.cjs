@@ -525,16 +525,30 @@ async function runDumpAndRestore(expectedSequence, sourceClient) {
   journal('writer-fence-held-through-restore', { status: 'PASS', rolesLoginDenied: true });
 }
 
+function journalValidationFailure(safeCode) {
+  return Object.assign(new Error('JOURNAL_VALIDATION_FAILED'), { safeCode: safeCode });
+}
+
 function verifyJournal() {
-  const content = fs.readFileSync(journalPath, 'utf8');
-  const lines = content.trimEnd().split('\n').map((line) => JSON.parse(line));
-  assert.ok(lines.length >= 10, 'journal must contain the complete synthetic execution and cleanup path');
-  assert.equal(lines[0].event, 'run-start');
-  assert.equal(lines[lines.length - 1].event, 'cleanup-complete');
+  let lines;
+  try {
+    const content = fs.readFileSync(journalPath, 'utf8');
+    lines = content.trimEnd().split('\n').map((line) => JSON.parse(line));
+  } catch {
+    throw journalValidationFailure('JOURNAL_JSON_OR_READ_INVALID');
+  }
+  if (lines.length < 10) throw journalValidationFailure('JOURNAL_EVENT_COUNT_INVALID');
+  if (lines[0].event !== 'run-start' || lines[lines.length - 1].event !== 'cleanup-complete') {
+    throw journalValidationFailure('JOURNAL_BOUNDARY_EVENT_INVALID');
+  }
   for (const line of lines) {
-    assert.equal(line.attemptId, attemptId);
-    assert.match(line.atUtc, /^\d{4}-\d\d-\d\dT.*Z$/);
-    assert.doesNotMatch(JSON.stringify(line), /password|connectionstring|databaseurl|student/i);
+    if (line.attemptId !== attemptId) throw journalValidationFailure('JOURNAL_ATTEMPT_BINDING_INVALID');
+    if (typeof line.atUtc !== 'string' || !/^\d{4}-\d\d-\d\dT.*Z$/.test(line.atUtc)) {
+      throw journalValidationFailure('JOURNAL_TIMESTAMP_INVALID');
+    }
+    if (/password|connectionstring|databaseurl|student/i.test(JSON.stringify(line))) {
+      throw journalValidationFailure('JOURNAL_SANITIZATION_FAILED');
+    }
   }
   const ordered = [
     'unrepresented-writer-detected',
@@ -553,7 +567,7 @@ function verifyJournal() {
   let previous = -1;
   for (const event of ordered) {
     const index = lines.findIndex((line) => line.event === event);
-    assert.ok(index > previous, 'journal phase order must include ' + event);
+    if (index <= previous) throw journalValidationFailure('JOURNAL_EVENT_ORDER_INVALID');
     previous = index;
   }
   return lines.length;
@@ -848,10 +862,13 @@ async function main() {
 
 async function run() {
   let safeFailureCode = '';
+  let primaryFailureStage = '';
+  let journalFailureCode = '';
   try {
     await main();
   } catch (error) {
     failed = true;
+    primaryFailureStage = currentStage;
     safeFailureCode = error?.safeCode ||
       (typeof error?.code === 'string' && /^[A-Z0-9]+$/.test(error.code) ? error.code : 'ASSERTION_OR_PROCESS_ERROR');
     try { journal('failure', { status: 'STOP', gateCode: currentStage + '-' + safeFailureCode.toLowerCase() }); } catch {}
@@ -860,16 +877,25 @@ async function run() {
     try { journal('cleanup-complete', { status: cleanupFailures === 0 ? 'PASS' : 'FAIL', count: cleanupFailures }); } catch { failed = true; }
     try {
       if (journalDescriptor !== null) {
-        fs.fsyncSync(journalDescriptor);
-        fs.closeSync(journalDescriptor);
+        try {
+          fs.fsyncSync(journalDescriptor);
+        } catch {
+          throw journalValidationFailure('JOURNAL_FLUSH_FAILED');
+        }
+        try {
+          fs.closeSync(journalDescriptor);
+        } catch {
+          throw journalValidationFailure('JOURNAL_CLOSE_FAILED');
+        }
         journalDescriptor = null;
       }
       const eventCount = verifyJournal();
       if (!cleanupPassed || cleanupFailures !== 0) failed = true;
       if (failed) {
         console.error('WRITER_FREEZE_PG18=FAIL');
-        console.error('STAGE=' + currentStage);
-        console.error('SAFE_FAILURE_CODE=' + (safeFailureCode || 'CLEANUP_OR_JOURNAL_FAILED'));
+        console.error('STAGE=' + (primaryFailureStage || currentStage));
+        console.error('PRIMARY_FAILURE_CODE=' + (safeFailureCode || 'NONE'));
+        console.error('JOURNAL_FAILURE_CODE=NONE');
         console.error('CLEANUP=' + (cleanupPassed ? 'PASS' : 'FAIL'));
       } else {
         console.log('WRITER_FREEZE_PG18=PASS');
@@ -881,10 +907,13 @@ async function run() {
         console.log('CLEANUP=PASS');
         console.log('PRODUCTION_CONNECTIONS=0');
       }
-    } catch {
+    } catch (error) {
       failed = true;
+      journalFailureCode = error?.safeCode || 'JOURNAL_VALIDATION_FAILED';
       console.error('WRITER_FREEZE_PG18=FAIL');
-      console.error('SAFE_FAILURE_CODE=JOURNAL_VALIDATION_FAILED');
+      console.error('STAGE=' + (primaryFailureStage || currentStage));
+      console.error('PRIMARY_FAILURE_CODE=' + (safeFailureCode || 'NONE'));
+      console.error('JOURNAL_FAILURE_CODE=' + journalFailureCode);
       console.error('CLEANUP=' + (cleanupPassed ? 'PASS' : 'FAIL'));
     } finally {
       if (admin) {
