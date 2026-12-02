@@ -987,26 +987,15 @@ async function main() {
       liveClients.delete(client);
     }
     markStage('verify-synthetic-writer-session-drain');
-    let sessionsAfterDrain;
-    try {
-      sessionsAfterDrain = await getUnapprovedDatabaseSessions(databaseClient);
-    } catch (error) {
-      const state = typeof error?.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code)
-        ? error.code
-        : 'UNKNOWN';
-      const routine = typeof error?.routine === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(error.routine)
-        ? error.routine.toUpperCase()
-        : 'UNKNOWN';
-      throw Object.assign(new Error('POST_TERMINATION_SESSION_CENSUS_FAILED'), {
-        safeCode: 'POST_TERMINATION_SESSION_CENSUS_SQLSTATE_' + state + '_ROUTINE_' + routine,
-      });
-    }
+    const sessionsAfterDrain = await getUnapprovedDatabaseSessions(databaseClient);
     assert.deepEqual(sessionsAfterDrain, []);
     journal('writer-sessions-drained', { status: 'PASS', count: 0 });
 
+    markStage('inspect-prepared-transaction-after-writer-drain');
     const prepared = await getPreparedTransactions(databaseClient);
     assert.deepEqual(prepared, [preparedGid],
       'prepared transaction must survive NOLOGIN and backend termination');
+    markStage('assert-prepared-transaction-blocks-freeze');
     const gateWithPrepared = evaluateFreezeGate({
       unrepresentedWriters: [],
       publicWrite: false,
@@ -1018,7 +1007,9 @@ async function main() {
 
     // Test-fixture cleanup only. A production operator must stop and obtain an
     // explicit business decision instead of auto-committing/rolling back GIDs.
-    await admin.query('ROLLBACK PREPARED ' + quoteLiteral(preparedGid));
+    markStage('rollback-synthetic-prepared-transaction-in-own-database');
+    await databaseClient.query('ROLLBACK PREPARED ' + quoteLiteral(preparedGid));
+    markStage('verify-synthetic-prepared-transaction-rollback');
     assert.deepEqual(await getPreparedTransactions(databaseClient), []);
     journal('test-only-prepared-transaction-rollback', { status: 'SYNTHETIC_CLEANUP_ONLY' });
 
