@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { isIP } = require('node:net');
 const { spawnSync } = require('node:child_process');
 const { Client } = require('pg');
 
@@ -120,6 +121,13 @@ function safeSqlState(error) {
   return typeof error?.code === 'string' && /^[A-Z0-9]+$/.test(error.code) ? error.code : 'NONE';
 }
 
+function serverAddressMismatchCode(address) {
+  if (address === null) return 'IDENTITY_SERVER_ADDRESS_MISSING';
+  if (address === '::1') return 'IDENTITY_SERVER_ADDRESS_IPV6_LOOPBACK';
+  if (address === '::ffff:127.0.0.1') return 'IDENTITY_SERVER_ADDRESS_MAPPED_LOOPBACK';
+  return isIP(address) ? 'IDENTITY_SERVER_ADDRESS_NON_LOOPBACK' : 'IDENTITY_SERVER_ADDRESS_INVALID';
+}
+
 function toolEnvironment() {
   const env = {
     PATH: process.env.PATH || '/usr/bin:/bin',
@@ -183,7 +191,9 @@ async function verifyDisposableIdentity() {
     throw Object.assign(new Error('DISPOSABLE_IDENTITY_CHECK_FAILED'), { safeCode: 'IDENTITY_POSTGRES_MAJOR_MISMATCH' });
   }
   if (row.server_address !== '127.0.0.1') {
-    throw Object.assign(new Error('DISPOSABLE_IDENTITY_CHECK_FAILED'), { safeCode: 'IDENTITY_SERVER_ADDRESS_MISMATCH' });
+    throw Object.assign(new Error('DISPOSABLE_IDENTITY_CHECK_FAILED'), {
+      safeCode: serverAddressMismatchCode(row.server_address),
+    });
   }
   if (Number(row.server_port) !== 5432) {
     throw Object.assign(new Error('DISPOSABLE_IDENTITY_CHECK_FAILED'), { safeCode: 'IDENTITY_SERVER_PORT_MISMATCH' });
