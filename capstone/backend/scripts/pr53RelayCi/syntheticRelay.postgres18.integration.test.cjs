@@ -15,6 +15,16 @@ const pgConfig = {
   connectionTimeoutMillis: 5000,
 };
 
+function waitForSocketClose(socket) {
+  if (socket.destroyed) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('SOCKET_CLOSE_TIMEOUT')), 3000);
+    socket.once('close', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
 function connectFailure(port) {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({ host: '127.0.0.1', port });
@@ -114,6 +124,7 @@ test('upstream refusal fails closed once and releases sockets and listener', { t
     assert.equal(events.filter(event => event === 'CLIENT_ACCEPTED').length, 1);
     assert.equal(events.filter(event => event === 'RELAY_UPSTREAM_ERROR').length, 1);
     assert.ok(events.includes('CLEANUP_COMPLETE'));
+    await waitForSocketClose(client);
     assert.equal(client.destroyed, true);
     await connectFailure(relayPort);
   } finally {
