@@ -542,9 +542,15 @@ async function runDumpAndRestore(expectedSequence, sourceClient) {
     'pg_dump must create one nonempty regular custom archive');
   const archiveSha256 = crypto.createHash('sha256').update(fs.readFileSync(archivePath)).digest('hex');
   const listing = runPgTool('pg_restore', ['--list', archivePath], 'pg-restore-list').stdout;
-  assert.ok(listing.includes('Schema: ' + schemaName), 'archive must include the synthetic schema');
-  assert.ok(listing.includes('Name: ' + tableName), 'archive must include the synthetic table');
-  assert.ok(listing.includes('Name: ' + sequenceName), 'archive must include the synthetic sequence');
+  const tocEntries = listing.split(/\r?\n/)
+    .filter((line) => /^\d+;\s/.test(line))
+    .map((line) => line.trim().split(/\s+/));
+  assert.ok(tocEntries.some((fields) => fields[3] === 'SCHEMA' && fields[4] === '-' && fields[5] === schemaName),
+    'archive must include the synthetic schema TOC entry');
+  assert.ok(tocEntries.some((fields) => fields[3] === 'TABLE' && fields[4] === schemaName && fields[5] === tableName),
+    'archive must include the synthetic table TOC entry');
+  assert.ok(tocEntries.some((fields) => fields[3] === 'SEQUENCE' && fields[4] === schemaName && fields[5] === sequenceName),
+    'archive must include the synthetic sequence TOC entry');
   journal('pg-dump-complete', { status: 'PASS', archiveSha256: archiveSha256 });
 
   const after = await readSequenceState(sourceClient, databaseName);
