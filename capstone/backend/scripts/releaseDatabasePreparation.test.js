@@ -312,8 +312,8 @@ test('pre-migration 026 SQL matches current source metadata and stays metadata-o
   assert.match(sql, /migration 026 is the expected pending migration/i);
   assert.match(sql, /partial or incompatible migration 026 objects exist/i);
   assert.match(sql, /17 tables and 274 columns/i);
-  assert.match(sql, /AS core_types_ok \\gset/);
-  assert.doesNotMatch(sql, /AS core_types_ok \\\\gset/);
+  assert.match(sql, /AS auth_types_ok \\gset/);
+  assert.doesNotMatch(sql, /AS auth_types_ok \\\\gset/);
   assert.doesNotMatch(sql, /^\s*(?:INSERT\s+INTO|UPDATE\s+\S|DELETE\s+FROM|TRUNCATE\b|CREATE\b|ALTER\b|DROP\b)\b/im);
   assert.doesNotMatch(sql, /SELECT\s+.+\s+FROM\s+public\.(?:accounts|game_results|playtime_sessions)\b/is);
 
