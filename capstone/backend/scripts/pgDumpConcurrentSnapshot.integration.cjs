@@ -98,7 +98,10 @@ function runPgTool(program, args, database, stage) {
     timeout: 120000, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
   });
   if (result.error) throw Object.assign(new Error('PostgreSQL utility failed at ' + stage), { cause: result.error });
-  assert.equal(result.status, 0, stage + ' must exit successfully');
+  if (result.status !== 0) {
+    const stderr = String(result.stderr || '').replace(/[\r\n\t]+/g, ' ').replace(/(?:postgres(?:ql)?:\/\/)[^\s]+/gi, '[redacted]').slice(0, 220);
+    throw new Error(`${stage} exited ${result.status}; stderr=${stderr || 'NONE'}`);
+  }
   return result.stdout || '';
 }
 
@@ -285,19 +288,24 @@ async function main() {
   runPgTool('pg_restore', ['--exit-on-error', '--no-owner', '--no-privileges', '--dbname=' + restoreDatabaseName, archivePath], 'postgres', 'isolated-pg-restore');
   const restored = connect(restoreDatabaseName, 'tq-pgdump-snapshot-restore-ci');
   await restored.connect();
+  currentStage = 'restore-snapshot-rows';
   const probe = await restored.query('SELECT id,left_value,right_value FROM ' + qualified(schemaName, 'snapshot_probe') + ' ORDER BY id');
   assert.deepEqual(probe.rows, [{ id: 1, left_value: 0, right_value: 0 }],
     'restore must reflect the exported pre-writer snapshot atomically: no half-update or concurrent insert');
+  currentStage = 'restore-sequence-backed-rows';
   const progress = await restored.query('SELECT id,payload FROM ' + qualified(schemaName, 'progress_rows'));
   assert.deepEqual(progress.rows, [{ id: '100', payload: 'pre-snapshot' }],
     'concurrent sequence-backed row committed after the exported snapshot must not appear in restored data');
+  currentStage = 'restore-primary-key-integrity';
   const keys = await restored.query(
     'SELECT count(*)::int AS row_count, count(DISTINCT id)::int AS distinct_count, max(id)::text AS max_id FROM ' + qualified(schemaName, 'progress_rows'));
   assert.equal(keys.rows[0].row_count, 1);
   assert.equal(keys.rows[0].distinct_count, 1, 'restored primary keys must be unique');
+  currentStage = 'restore-sequence-high-water';
   const restoredSequence = await restored.query('SELECT last_value::text, is_called FROM ' + qualified(schemaName, 'progress_seq'));
   assert.ok(Number(restoredSequence.rows[0].last_value) >= sourceHighWater,
     'archive sequence high-water mark must include the concurrent allocation observed before sequence capture');
+  currentStage = 'restore-sequence-next-value';
   const next = await restored.query('SELECT nextval(' + "'" + qualified(schemaName, 'progress_seq').replace(/'/g, "''") + "'" + '::regclass)::text AS value');
   assert.ok(Number(next.rows[0].value) > Number(keys.rows[0].max_id),
     'restored sequence must continue beyond every restored primary key');
@@ -376,8 +384,15 @@ main().then(async () => {
   console.log('SYNTHETIC_CLEANUP=PASS');
 }).catch(async (error) => {
   const errorType = error && error.name || 'Error';
+  const safeMessage = String(error && error.message || 'NONE')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/(?:postgres(?:ql)?:\/\/)[^\s]+/gi, '[redacted]')
+    .replace(/(?:[A-Za-z]:\\|\/tmp\/)[^\s,;]*/g, '[local-path]')
+    .slice(0, 280);
+  const safeCode = typeof error?.code === 'string' && /^[A-Z0-9]+$/.test(error.code) ? error.code : 'NONE';
   if (!cleanupPassed) { try { await cleanup(); } catch (_) { cleanupPassed = false; } }
   const stage = /^[a-z0-9-]+$/.test(currentStage) ? currentStage : 'unknown';
-  console.error(`FAIL: disposable pg_dump snapshot integration (stage=${stage}; error=${errorType}; cleanup=${cleanupPassed ? 'PASS' : 'FAIL'}).`);
+  console.error(`FAIL: disposable pg_dump snapshot integration (stage=${stage}; error=${errorType}; code=${safeCode}; reason=${safeMessage}; cleanup=${cleanupPassed ? 'PASS' : 'FAIL'}).`);
   process.exitCode = 1;
 });
+
