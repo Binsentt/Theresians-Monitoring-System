@@ -1328,7 +1328,7 @@ jobs:
             --env TQ_EXPECTED_POSTGRES_MAJOR=18 \
             --env TQ_DISPOSABLE_DB_SENTINEL="$TQ_DISPOSABLE_DB_SENTINEL" \
             postgres:18-bookworm bash capstone/backend/scripts/pgDumpAdmission.integration.sh
-      - name: Test combined PostgreSQL 18 writer fence, sequence, backup and restore
+      - name: Test PostgreSQL 18 writer fence and concurrent pg_dump snapshot recovery
         shell: bash
         env:
           TQ_DISPOSABLE_DB_SENTINEL: ${{ steps.start-postgres18.outputs.sentinel }}
@@ -1367,7 +1367,7 @@ jobs:
             --env TQ_DISPOSABLE_DB_SENTINEL="$TQ_DISPOSABLE_DB_SENTINEL" \
             --entrypoint /bin/sh \
             tq-writer-freeze-node-pg18:ci \
-            -ec 'node --version && pg_dump --version && pg_restore --version && exec node scripts/backupWriterFreeze.postgres.integration.cjs'
+            -ec 'node --version && pg_dump --version && pg_restore --version && node scripts/backupWriterFreeze.postgres.integration.cjs && exec node scripts/pgDumpConcurrentSnapshot.integration.cjs'
       - name: Run recovery migration 026 against disposable PostgreSQL 18
         shell: bash
         env:
