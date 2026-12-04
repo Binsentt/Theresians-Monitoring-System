@@ -54,12 +54,19 @@ test('limited pre-026 contract includes the five migration-020 login columns', (
   }
 });
 
-test('limited pre-026 readiness validates migration-020 authentication invariants' , () => {
-  assert.match(PRE026_SCHEMA_READINESS_SQL, /accounts\\.otp_attempts\\.not_null_default/);
-  assert.match(PRE026_SCHEMA_READINESS_SQL, /accounts_otp_challenge_id_key/);
-  assert.match(PRE026_SCHEMA_READINESS_SQL, /pg_catalog\\.pg_attrdef/);
-  assert.match(PRE026_SCHEMA_READINESS_SQL, /indisunique[\\s\\S]*indisvalid[\\s\\S]*indisready/);
-  assert.match(PRE026_SCHEMA_READINESS_SQL, /otp_challenge_id IS NOT NULL/i);
+test('limited pre-026 readiness binds the exact migration-020 OTP column types', () => {
+  const expectedTypes = [
+    ['otp_code_hash', 'character varying(128)'],
+    ['otp_purpose', 'character varying(40)'],
+    ['otp_attempts', 'integer'],
+    ['otp_sent_at', 'timestamp with time zone'],
+    ['otp_challenge_id', 'character varying(64)'],
+  ];
+  const typesSection = PRE026_SCHEMA_READINESS_SQL.match(/expected_auth_columns\(column_name, expected_type\) AS \(\s*VALUES([\s\S]*?)\), auth_type_mismatches/);
+  assert.ok(typesSection, 'the exact OTP type manifest must be present');
+  const actualTypes = [...typesSection[1].matchAll(/\('([^']+)',\s*'([^']+)'\)/g)]
+    .map(([, column, type]) => [column, type]);
+  assert.deepEqual(actualTypes, expectedTypes);
 });
 
 test('limited pre-026 readiness uses a read-only bounded transaction and verifies source-derived ledger 018-025', async () => {

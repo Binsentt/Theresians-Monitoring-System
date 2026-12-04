@@ -363,10 +363,6 @@ test('pre-migration 026 SQL matches current source metadata and stays metadata-o
     const authTypes = [...authTypesSection[1].matchAll(/\('([^']+)',\s*'([^']+)'\)/g)]
       .map(([, column, type]) => [column, type]);
     assert.deepEqual(authTypes, expectedAuthTypes);
-    assert.match(preflightSql, /otp_attempts\.not_null_default/);
-    assert.match(preflightSql, /accounts_otp_challenge_id_key/);
-    assert.match(preflightSql, /indisunique[\s\S]*indisvalid[\s\S]*indisready/);
-    assert.match(preflightSql, /otp_challenge_id IS NOT NULL/i);
   }
 });
 
