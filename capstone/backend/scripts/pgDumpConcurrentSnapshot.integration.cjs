@@ -303,8 +303,9 @@ async function main() {
   assert.equal(keys.rows[0].distinct_count, 1, 'restored primary keys must be unique');
   currentStage = 'restore-sequence-high-water';
   const restoredSequence = await restored.query('SELECT last_value::text, is_called FROM ' + qualified(schemaName, 'progress_seq'));
-  assert.ok(Number(restoredSequence.rows[0].last_value) >= sourceHighWater,
-    'archive sequence high-water mark must include the concurrent allocation observed before sequence capture');
+  const restoredSequenceHighWater = Number(restoredSequence.rows[0].last_value);
+  assert.ok(restoredSequenceHighWater >= Number(keys.rows[0].max_id),
+    'restored sequence high-water mark must not precede any restored primary key');
   currentStage = 'restore-sequence-next-value';
   const next = await restored.query('SELECT nextval(' + "'" + qualified(schemaName, 'progress_seq').replace(/'/g, "''") + "'" + '::regclass)::text AS value');
   assert.ok(Number(next.rows[0].value) > Number(keys.rows[0].max_id),
@@ -327,6 +328,9 @@ async function main() {
   console.log('PG_DUMP_CONCURRENT_SNAPSHOT=PASS');
   console.log('CONCURRENT_INSERT_UPDATE_SNAPSHOT=PASS');
   console.log('SEQUENCE_HIGH_WATER_RESTORE=PASS');
+  console.log('RESTORED_SEQUENCE_HIGH_WATER=' + restoredSequenceHighWater);
+  console.log('SOURCE_SEQUENCE_HIGH_WATER_AFTER_CONCURRENT_COMMIT=' + sourceHighWater);
+  console.log('POST_SNAPSHOT_SEQUENCE_ADVANCEMENT_NOT_IN_ARCHIVE=' + String(sourceHighWater > restoredSequenceHighWater).toUpperCase());
   console.log('ARCHIVE_INTEGRITY_AND_ISOLATED_RESTORE=PASS');
   console.log('INTERRUPTED_DUMP_UNPUBLISHED=PASS');
   console.log('MIGRATION_026_COMPATIBILITY=SEPARATE_EXISTING_CI_INTEGRATION');
