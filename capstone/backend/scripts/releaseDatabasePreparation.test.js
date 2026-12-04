@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { REQUIRED_SCHEMA } = require('../database/startupSchemaReadiness');
+const { PRE026_REQUIRED_SCHEMA } = require('../database/pre026LimitedReadiness');
 const { RELEASE_MIGRATIONS, migrationChecksum } = require('../releaseMigrations');
 
 const scripts = __dirname;
@@ -310,7 +311,7 @@ test('pre-migration 026 SQL matches current source metadata and stays metadata-o
   assert.match(sql, /migration 024 is pending/i);
   assert.match(sql, /migration 026 is the expected pending migration/i);
   assert.match(sql, /partial or incompatible migration 026 objects exist/i);
-  assert.match(sql, /17 tables and 269 columns/i);
+  assert.match(sql, /17 tables and 274 columns/i);
   assert.doesNotMatch(sql, /^\s*(?:INSERT\s+INTO|UPDATE\s+\S|DELETE\s+FROM|TRUNCATE\b|CREATE\b|ALTER\b|DROP\b)\b/im);
   assert.doesNotMatch(sql, /SELECT\s+.+\s+FROM\s+public\.(?:accounts|game_results|playtime_sessions)\b/is);
 
@@ -334,12 +335,37 @@ test('pre-migration 026 SQL matches current source metadata and stays metadata-o
   const requiredColumns = [...columnsSection[1].matchAll(/\('([^']+)', '([^']+)'\)/g)]
     .map(([, table, column]) => `${table}.${column}`)
     .sort();
-  const expectedColumns = Object.entries(REQUIRED_SCHEMA)
-    .filter(([table]) => table !== 'game_progress_save_commits')
+  const expectedColumns = Object.entries(PRE026_REQUIRED_SCHEMA)
     .flatMap(([table, columns]) => columns.map((column) => `${table}.${column}`))
     .sort();
-  assert.equal(expectedColumns.length, 269);
+  assert.equal(expectedColumns.length, 274);
   assert.deepEqual(requiredColumns, expectedColumns);
+
+  const backupSql = read('backup-release-state-preflight.sql');
+  const backupColumnsSection = backupSql.match(/expected_pre026_columns\(table_name, column_name\) AS \(\s*VALUES([\\s\\S]*?)\), pre026_schema_contract/);
+  assert.ok(backupColumnsSection, 'the backup classifier pre-026 column manifest must be present');
+  const backupColumns = [...backupColumnsSection[1].matchAll(/\('([^']+)', '([^']+)'\)/g)]
+    .map(([, table, column]) => `${table}.${column}`)
+    .sort();
+  assert.deepEqual(backupColumns, expectedColumns);
+  assert.match(backupSql, /present_column_count\s*=\s*274/);
+
+  const otpColumnTypes = [
+    ['accounts', 'otp_code_hash', 'character varying(128)'],
+    ['accounts', 'otp_purpose', 'character varying(40)'],
+    ['accounts', 'otp_attempts', 'integer'],
+    ['accounts', 'otp_sent_at', 'timestamp with time zone'],
+    ['accounts', 'otp_challenge_id', 'character varying(64)'],
+  ];
+  for (const preflightSql of [sql, backupSql]) {
+    const normalizedSql = preflightSql.replace(/\\s+/g, '');
+    for (const [table, column, type] of otpColumnTypes) {
+      assert.ok(
+        normalizedSql.includes(`('${table}','${column}','${type}')`),
+        `${table}.${column} must be type-checked against the application readiness contract`,
+      );
+    }
+  }
 });
 
 
