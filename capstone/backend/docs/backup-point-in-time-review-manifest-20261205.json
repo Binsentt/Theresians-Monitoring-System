@@ -1,0 +1,55 @@
+{
+  "format": "theresians-backup-point-in-time-review-manifest-v1",
+  "sourceBaselineCommit": "e8d8fda23e9c82da151c00103ce6adf46467499c",
+  "incorporatedDraftHead": "729d415a1f35d44a00c67d99818868204840b09c",
+  "reviewScope": "PR #57 schema-contract correction plus the point-in-time snapshot and restore-sequence validation policy delta",
+  "policy": "MVCC_EXPORTED_SNAPSHOT_WITH_RESTORE_VALIDATED_SEQUENCE_CONTINUATION_V1",
+  "artifacts": [
+    {
+      "path": "capstone/backend/database/pre026LimitedReadiness.test.js",
+      "sha256": "BB23FA670E4112AB228F8FE5B4E47A75ED059383848BEEA8FBDA853E1E629BA1"
+    },
+    {
+      "path": "capstone/backend/scripts/backup-release-state-preflight.sql",
+      "sha256": "9E5A51C61378BE80CBFB347B468F0309AD6C0BC110318FC59EE16B5D5157F776"
+    },
+    {
+      "path": "capstone/backend/scripts/release-migration-026-prerequisite-preflight.sql",
+      "sha256": "D2AAB81A7699DE82D4DF3833C0E00038E5978248EC9AFD09FD81A44EA2A46671"
+    },
+    {
+      "path": "capstone/backend/scripts/run-preflight-postgres-harness.cjs",
+      "sha256": "BC25084444139F34352D45D3B8294475EC75C3C74D8DE54FEFE29A14879AB3AF"
+    },
+    {
+      "path": "capstone/backend/scripts/backup-restore-rehearsal.ps1",
+      "sha256": "63D583414D9715B64094A21E2A5F90FA5025B0BADABCB0EF4041C1AF2A1D927C"
+    },
+    {
+      "path": "capstone/backend/scripts/backupRestoreRehearsal.validation.test.ps1",
+      "sha256": "D033ABD5834988FF30E6B79F04C31A67FDBCDFB6F7C1ECB57C8BD3D71AE3D3A6"
+    },
+    {
+      "path": "capstone/backend/scripts/pgDumpConcurrentSnapshot.integration.cjs",
+      "sha256": "0BD4ABE13203BAD5F8129F6BAF60EC2860004FCB315A6247C629DA7BB06BDA6C"
+    },
+    {
+      "path": "capstone/backend/scripts/releaseDatabasePreparation.test.js",
+      "sha256": "E30D3A5FE40EE231DDBC8CED9BF729C4B78A5FA73FAF6C77C47DD277C1C5FAE8"
+    },
+    {
+      "path": "capstone/backend/scripts/backup-sequence-safety-validation.sql",
+      "sha256": "83EA30EBFD5CF0BCE227315F6392884AA875F8966EDAE241E0C34F4A2D8DF88B"
+    },
+    {
+      "path": "capstone/backend/docs/database-release-preparation-operator-runbook.md",
+      "sha256": "8BC3113DF5E50D731CB42AD604DFCCB0C366025D783866822D88F62899B5D730"
+    },
+    {
+      "path": "capstone/backend/docs/production-recovery-review-handoff.md",
+      "sha256": "ED0E0C0A09B82ABF9A71FEF63F28C3E90440F05301B01CD0E8F1AED7880C9D28"
+    }
+  ],
+  "productionStatus": "NO_PRODUCTION_DATABASE_CONNECTION_OR_BACKUP_EXECUTED",
+  "requiredDecision": "INDEPENDENT_REVIEW_AND_SEPARATE_OPERATION_SPECIFIC_AUTHORIZATION"
+}

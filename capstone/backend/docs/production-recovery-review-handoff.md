@@ -499,3 +499,29 @@ define the database-versus-cluster boundary.
 No item in this evidence list is supplied by the disposable CI results or the
 read-only Railway inventory. No production configuration, credential,
 database, backup or migration was changed or accessed by this handover.
+
+## Point-in-time logical backup policy delta — 2026-12-05
+
+The isolated backup candidate distinguishes an MVCC-consistent logical
+snapshot from a no-loss production cutover. The new
+`CreateProductionPointInTimeSnapshotBackup` path keeps the original
+`CreateProductionBackup` hard-stop and requires a separately accepted policy,
+the existing exact-target and signed routine-review gates, and separately
+authorized production execution. It uses the exported repeatable-read snapshot
+for MVCC data, then leaves archive acceptance pending until isolated restore
+and the new pinned sequence-continuation validator both pass.
+
+The new validator is bound into the versioned backup manifest by SHA-256. It
+fails closed on user sequences that are cycling, unmapped, dependent on
+unsupported column types, outside dependent integer bounds, or unable to
+continue beyond restored values. Disposable PostgreSQL integration covers
+concurrent row snapshots, sequence high-water behavior, isolated restore, and
+unsafe sequence fixtures. These tests do not establish production writer
+quiescence, a zero-loss RPO, a routine side-effect attestation, or production
+backup acceptance. Transactions committed after the exported snapshot are
+outside this point-in-time archive. The no-loss cutover, live migration, and
+production restore gates remain unchanged.
+
+This delta and the exact resulting artifacts require their own applicable
+technical review before use. No production backup or database operation was
+performed while preparing it.

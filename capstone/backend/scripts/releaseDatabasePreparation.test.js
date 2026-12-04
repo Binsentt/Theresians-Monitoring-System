@@ -848,10 +848,46 @@ test('backup reviewer use registry rejects replay and is atomically create-new',
   assert.match(script, /useReceiptSha256/);
 });
 
+test('point-in-time backup is separately gated and the legacy full-fence action stays stopped', () => {
+  const script = read('backup-restore-rehearsal.ps1');
+  assert.match(script, /CreateProductionPointInTimeSnapshotBackup/);
+  assert.match(script, /AcceptPointInTimeSnapshotPolicy/);
+  assert.match(script, /if \(\$Action -eq 'CreateProductionBackup'\)\s*\{\s*throw 'STOP: legacy production backup remains disabled/i);
+  assert.match(script, /sourceSequenceStatePolicy = 'RESTORE_VALIDATED_SEQUENCE_CONTINUATION_V1'/);
+  assert.match(script, /No-loss cutover, migration, and live[- ]database replacement remain blocked/i);
+});
+
+test('isolated restore runs the pinned sequence audit before reporting successful acceptance', () => {
+  const script = read('backup-restore-rehearsal.ps1');
+  const restoreInvocation = script.indexOf('& $PgRestorePath @restoreArguments');
+  const sequenceAudit = script.indexOf('Invoke-BackupSequenceSafetyAudit $RestoreServiceName $restoreRole', restoreInvocation);
+  const acceptedOutput = script.indexOf('RESTORE_SEQUENCE_SAFETY=PASS', sequenceAudit);
+  assert.ok(restoreInvocation >= 0 && sequenceAudit > restoreInvocation && acceptedOutput > sequenceAudit,
+    'restore must validate sequence continuation before emitting its pass marker');
+  assert.match(script, /backup-sequence-safety-validation\.sql/);
+  assert.match(script, /sequenceSafetyValidatorSha256/);
+  assert.match(script, /format -cne 'theresians-logical-backup-manifest-v4'/);
+});
+
+test('restored-sequence audit rejects a next value outside each dependent integer column range', () => {
+  const sql = read('backup-sequence-safety-validation.sql');
+  const integration = read('pgDumpConcurrentSnapshot.integration.cjs');
+  assert.match(sql, /BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY/);
+  assert.match(sql, /dependent_type_minimum := NULL;[\s\S]*dependent_type_maximum := NULL;/);
+  assert.match(sql, /SEQUENCE_NEXT_VALUE_OUTSIDE_DEPENDENT_COLUMN_RANGE/);
+  assert.match(sql, /column_type_oid\s*=\s*21[\s\S]*-32768[\s\S]*32767/);
+  assert.match(sql, /column_type_oid\s*=\s*23[\s\S]*-2147483648[\s\S]*2147483647/);
+  assert.match(sql, /column_type_oid\s*=\s*20[\s\S]*-9223372036854775808[\s\S]*9223372036854775807/);
+  assert.match(integration, /a_smallint_bound_probe_seq[\s\S]*z_bigint_bound_probe_seq[\s\S]*SEQUENCE_TYPE_BOUNDS_RESET_BETWEEN_SEQUENCES=PASS/);
+  assert.equal([...integration.matchAll(/^\s*console\.log\('SEQUENCE_TYPE_BOUNDS_RESET_BETWEEN_SEQUENCES=PASS'\);$/gm)].length, 1,
+    'the sequence-bound regression must emit its success marker exactly once');
+});
+
 test('backup runbook keeps production dump hard-stopped until sequence writers are externally quiesced', () => {
   const script = read('backup-restore-rehearsal.ps1');
   const runbook = fs.readFileSync(path.join(scripts, '../docs/database-release-preparation-operator-runbook.md'), 'utf8');
-  assert.match(script, /production backup remains disabled[\s\S]*sequence state is non-MVCC/i);
+  assert.match(script, /legacy production backup remains disabled[\s\S]*sequence state is non-MVCC/i);
+  assert.match(script, /CreateProductionPointInTimeSnapshotBackup/);
   assert.match(runbook, /Website API replicas/i);
   assert.match(runbook, /in-process question-generation/i);
   assert.match(runbook, /administrative sessions/i);
@@ -893,9 +929,9 @@ test('backup restore readiness is separate from archive integrity and source ide
   assert.match(script, /Invoke-ReleaseStateAudit/);
   assert.match(script, /UNVERIFIED/);
   assert.doesNotMatch(script, /release_ledger_row_count.*?!==\s*'9'/s);
-  assert.match(script, /restored aggregate manifests matched the stored pre-dump reference/i);
-  assert.match(script, /MVCC source snapshot consistency: PASS/i);
-  assert.match(script, /sequence state remains subject to external write-quiescence/i);
+  assert.match(script, /isolated restore, snapshot integrity, and restored sequence-continuation audit completed/i);
+  assert.match(script, /MVCC schema\/table\/large-object snapshot consistency: PASS/i);
+  assert.match(script, /does not establish no-loss cutover or migration quiescence/i);
   assert.match(script, /Archive integrity and migration readiness are separate results/i);
   assert.doesNotMatch(script, /ExpectedSourceCommit\s*=/);
   assert.doesNotMatch(script, /release_ledger_row_count/);
@@ -966,13 +1002,13 @@ test('backup content integrity uses read-only aggregate manifests and compares r
   assert.doesNotMatch(sql, /^\s*(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|CALL)\b/im);
   assert.match(script, /sourceContentIntegrityBeforeDump\s*=\s*\$beforeIntegrity/);
   assert.match(script, /sourceContentIntegrityAfterDump\s*=\s*\$afterIntegrity/);
-  assert.match(script, /Test-ContentIntegrityEqual \$beforeIntegrity \$afterIntegrity/);
-  assert.match(script, /Test-ContentIntegrityEqual \$sourceIntegrity \$restoredIntegrity/);
+  assert.match(script, /Test-ContentSnapshotIntegrityEqual \$beforeIntegrity \$afterIntegrity/);
+  assert.match(script, /Test-ContentSnapshotIntegrityEqual \$sourceIntegrity \$restoredIntegrity/);
   assert.match(script, /retain the archive as unverified/);
-  assert.match(script, /isolated restore aggregate integrity does not match the source manifest/);
+  assert.match(script, /isolated restore schema, table, or large-object snapshot integrity does not match the stored snapshot/);
   assert.match(script, /sourceContentSnapshotPolicy = 'SHARED_EXPORTED_REPEATABLE_READ_SNAPSHOT_FOR_MVCC_DATA'/);
-  assert.match(script, /sourceContentSnapshotWarning = 'The aggregate manifests and pg_dump import one exported repeatable-read snapshot/);
-  assert.match(script, /production backup remains disabled[\s\S]*sequence state is non-MVCC and requires a separately reviewed, externally enforced write-quiescence procedure/i);
+  assert.match(script, /sourceContentSnapshotWarning = 'MVCC schema, table, and large-object data are bound to the exported repeatable-read snapshot/);
+  assert.match(script, /legacy production backup remains disabled[\s\S]*sequence state is non-MVCC/i);
   assert.match(script, /sourceContentSnapshotPolicy -cne 'SHARED_EXPORTED_REPEATABLE_READ_SNAPSHOT_FOR_MVCC_DATA'/);
   assert.match(harness, /invokeBackupContentIntegrity/);
   assert.match(harness, /TQ_EXPECTED_POSTGRES_MAJOR === '18'/);
@@ -1390,7 +1426,7 @@ test('synthetic HBA SQL errors expose only a bounded SQLSTATE diagnostic categor
   );
 });
 
-test('backup source audits and pg_dump share one exported snapshot while sequence state remains write-quiescence gated', () => {
+test('backup source audits and pg_dump share one exported snapshot while cutover remains separately write-quiescence gated', () => {
   const script = read('backup-restore-rehearsal.ps1');
   const integritySql = read('backup-restore-integrity-preflight.sql');
   const harness = read('run-preflight-postgres-harness.cjs');
@@ -1399,8 +1435,9 @@ test('backup source audits and pg_dump share one exported snapshot while sequenc
   assert.match(script, /pg_export_snapshot\(\)/);
   assert.match(script, /--snapshot=/);
   assert.match(script, /finally[\s\S]*?Stop-ExportedBackupSnapshot/);
-  assert.match(script, /sequence state[^\r\n]*(?:not|does not)[^\r\n]*MVCC/i);
-  assert.match(script, /production backup remains disabled[\s\S]*sequence/i);
+  assert.match(script, /sequence state is non-MVCC/i);
+  assert.match(script, /legacy production backup remains disabled[\s\S]*sequence/i);
+  assert.match(script, /no-loss cutover/i);
   assert.match(integritySql, /BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;/);
   assert.match(integritySql, /\bSET TRANSACTION SNAPSHOT :'snapshot_id';/);
   assert.match(harness, /postgres-exported-snapshot\.integration\.cjs/);

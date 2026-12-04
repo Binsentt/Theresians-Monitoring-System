@@ -254,10 +254,39 @@ and must own the private signing key and approval decision.
 
 ## 3. Sequence-state write quiescence
 
-The production backup script retains an unconditional hard-stop for
+The legacy production backup action retains an unconditional hard-stop for
 `CreateProductionBackup`. MVCC snapshots do not include sequence state. Do not
 remove this stop until a separate implementation and operational review prove
 an externally enforced writer freeze and before/after sequence evidence.
+
+### Candidate point-in-time archive policy (review and authorization required)
+
+The isolated recovery branch adds a separately named
+`CreateProductionPointInTimeSnapshotBackup` candidate. It uses the existing
+exported repeatable-read snapshot for MVCC schema/table/large-object data and
+records PostgreSQL's sequence values in the logical archive. Because sequence
+state is non-MVCC and may advance while writers continue, the archive remains
+unaccepted until it has been restored into an isolated PostgreSQL 18 target
+and the exact pinned `backup-sequence-safety-validation.sql` passes against
+that restored archive. The audit fails closed for cycling, unmapped, unsupported
+or out-of-range sequences and verifies the next value continues beyond the
+restored dependent integer data. The archive sidecar binds the validator hash;
+the restore produces a protected, sanitized sequence-audit receipt.
+
+This candidate is a point-in-time recovery artifact, not a no-loss cutover
+proof. Transactions committed after its exported snapshot are intentionally
+absent, and the isolated audit cannot prove that no production writes were
+lost. It does not authorize migration, restoration over live data, or cutover.
+The candidate is not production-approved: its exact source and policy delta
+still require the applicable independent review, current target-specific
+evidence, encrypted restricted storage verification, routine-inventory
+attestation, and a separate explicit production backup authorization. No
+production backup has been created by this candidate change.
+
+Keep the original `CreateProductionBackup` action hard-stopped. Use the
+external writer-quiescence procedure below for any separately approved
+no-loss backup/cutover or migration that requires a stable production write
+boundary.
 
 The Website being crashed or online does not prove writes have stopped. The
 current Railway snapshot reports one running Website replica. Known potential
@@ -280,8 +309,8 @@ external clients and writers, integrations, additional credentials,
 database triggers, extensions, or out-of-band jobs. The full live writer
 inventory is unknown.
 
-Before any future approved production dump, the owner/DBA must document and
-enforce a maintenance window in this order:
+Before any future approved legacy quiesced dump, no-loss cutover, or migration,
+the owner/DBA must document and enforce a maintenance window in this order:
 
 The sequence-state fingerprint must match exactly before and after the dump.
 
@@ -310,8 +339,9 @@ The sequence-state fingerprint must match exactly before and after the dump.
    digests differ, or the barrier is interrupted, stop and reject the backup.
 
 This is a proposed operational gate, not an implemented or tested production
-freeze mechanism. Sequence quiescence remains unsatisfied, so the existing
-script hard-stop remains necessary.
+freeze mechanism. Sequence quiescence remains unsatisfied. The legacy
+`CreateProductionBackup` hard-stop and all no-loss cutover/migration gates
+therefore remain necessary; the point-in-time candidate does not waive them.
 
 ## 4. Backup storage, size and integrity
 

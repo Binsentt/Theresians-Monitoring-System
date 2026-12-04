@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('CreateProductionBackup', 'RestoreIsolated')]
+  [ValidateSet('CreateProductionBackup', 'CreateProductionPointInTimeSnapshotBackup', 'RestoreIsolated')]
   [string]$Action,
 
   [string]$BackupServiceName = 'tq_prod_backup',
@@ -33,6 +33,7 @@ param(
   [string]$ExpectedProductionApplicationCommit,
   [switch]$EncryptedStorageConfirmed,
   [switch]$ExecuteApprovedProductionBackup,
+  [switch]$AcceptPointInTimeSnapshotPolicy,
   [switch]$ExecuteIsolatedRestore,
   [string]$PsqlPath = (Join-Path $env:ProgramFiles 'PostgreSQL\18\bin\psql.exe'),
   [string]$PgDumpPath = (Join-Path $env:ProgramFiles 'PostgreSQL\18\bin\pg_dump.exe'),
@@ -377,6 +378,35 @@ function Invoke-PsqlAudit([string]$Service, [string]$Role, [string]$SqlFile) {
   }
 }
 
+function Invoke-BackupSequenceSafetyAudit([string]$Service, [string]$Role) {
+  $validatorPath = Join-Path $PSScriptRoot 'backup-sequence-safety-validation.sql'
+  if (-not (Test-Path -LiteralPath $validatorPath -PathType Leaf)) {
+    throw 'STOP: restored sequence-safety validator is missing.'
+  }
+  $arguments = @(
+    '--dbname', "service=$Service", '-X', '-q', '-A', '-t',
+    '-v', 'ON_ERROR_STOP=1',
+    '-v', "expected_database=$ExpectedDatabase",
+    '-v', "expected_role=$Role",
+    '-v', "expected_server_address=$ExpectedServerAddress",
+    '-v', "expected_server_port=$ExpectedServerPort",
+    '-f', $validatorPath
+  )
+  $output = @(& $PsqlPath @arguments 2>$null)
+  $exitCode = $LASTEXITCODE
+  Assert-InteractivePassfileAbsent
+  if ($exitCode -ne 0) { throw 'STOP: isolated restore sequence-safety audit failed; restore acceptance is withheld.' }
+  $lines = @($output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+  if ($lines.Count -ne 1) { throw 'STOP: isolated sequence audit did not return exactly one marker.' }
+  $matchResult = [regex]::Match($lines[0], '^BACKUP_SEQUENCE_SAFETY=PASS[|]([0-9]+)[|]([a-f0-9]{64})$')
+  if (-not $matchResult.Success) { throw 'STOP: isolated sequence audit marker is malformed or not PASS.' }
+  return [pscustomobject]@{
+    SequenceCount = [long]$matchResult.Groups[1].Value
+    AuditSha256 = $matchResult.Groups[2].Value
+    ValidatorSha256 = (Get-FileHash -LiteralPath $validatorPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+  }
+}
+
 function Get-VerifiedBackupRoleReview([string]$RoutineInventorySha256) {
   if (-not $BackupRoleReviewEvidencePath -or $ExpectedBackupRoleReviewerKeySha256 -notmatch '^[A-Fa-f0-9]{64}$') {
     throw 'STOP: signed, unexpired independent backup-role side-effect review evidence and its separately approved key fingerprint are required.'
@@ -485,23 +515,24 @@ function Invoke-ContentIntegrityAudit([string]$Service, [string]$Role, [string]$
   }
 }
 
+function Test-ContentSnapshotIntegrityEqual([object]$Left, [object]$Right) {
+  foreach ($name in @('SchemaSha256', 'TableSha256', 'LargeObjectSha256')) {
+    if ([string]$Left.$name -notmatch '^[a-f0-9]{64}$' -or [string]$Left.$name -cne [string]$Right.$name) {
+      return $false
+    }
+  }
+  foreach ($name in @('TableCount', 'RowCount', 'LargeObjectCount', 'LargeObjectBytes')) {
+    if ([long]$Left.$name -ne [long]$Right.$name) { return $false }
+  }
+  return $true
+}
+
 function Get-TqSha256Text([string]$Value) {
   $sha = [System.Security.Cryptography.SHA256]::Create()
   try {
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($Value)
     return ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant()
   } finally { $sha.Dispose() }
-}
-
-function Test-ContentIntegrityEqual([object]$Left, [object]$Right) {
-  return $Left.ManifestSha256 -ceq $Right.ManifestSha256 -and
-    $Left.SchemaSha256 -ceq $Right.SchemaSha256 -and
-    $Left.TableSha256 -ceq $Right.TableSha256 -and
-    $Left.SequenceSha256 -ceq $Right.SequenceSha256 -and
-    $Left.LargeObjectSha256 -ceq $Right.LargeObjectSha256 -and
-    $Left.TableCount -eq $Right.TableCount -and $Left.RowCount -eq $Right.RowCount -and
-    $Left.SequenceCount -eq $Right.SequenceCount -and
-    $Left.LargeObjectCount -eq $Right.LargeObjectCount -and $Left.LargeObjectBytes -eq $Right.LargeObjectBytes
 }
 
 function Assert-StoragePath([string]$PathValue) {
@@ -576,6 +607,7 @@ $reviewedInputs = @(
   'capstone/backend/scripts/backup-restore-rehearsal.ps1',
   'capstone/backend/scripts/backupStorageSafety.validation.psm1',
   'capstone/backend/scripts/backup-restore-integrity-preflight.sql',
+  'capstone/backend/scripts/backup-sequence-safety-validation.sql',
   'capstone/backend/scripts/postgres-exported-snapshot.integration.cjs',
   'capstone/backend/scripts/backup-role-preflight.sql',
   'capstone/backend/scripts/backup-role-routine-review-export.sql',
@@ -591,7 +623,10 @@ if ($LASTEXITCODE -ne 0 -or $sourceStatus.Count -gt 0) {
   throw 'STOP: backup/preflight files or migrations are modified/untracked; use a clean reviewed release commit.'
 }
 if ($Action -eq 'CreateProductionBackup') {
-  throw 'STOP: production backup remains disabled. MVCC data can share an exported snapshot, but sequence state is non-MVCC and requires a separately reviewed, externally enforced write-quiescence procedure that this build does not implement.'
+  throw 'STOP: legacy production backup remains disabled until its external writer-quiescence contract is independently reviewed. Sequence state is non-MVCC.'
+}
+if ($Action -eq 'CreateProductionPointInTimeSnapshotBackup' -and -not $AcceptPointInTimeSnapshotPolicy) {
+  throw 'STOP: point-in-time backup requires explicit acceptance of the separately reviewed exported-snapshot and restore-sequence-validation policy.'
 }
 Import-Module -Name $storageSafetyModule -Force -ErrorAction Stop
 $connectionValidationModule = Join-Path $PSScriptRoot 'releasePreflightConnection.validation.psm1'
@@ -616,8 +651,9 @@ try {
   $env:PGCONNECT_TIMEOUT = '15'
   $toolVersions = Get-VerifiedToolVersions
 
-  if ($Action -eq 'CreateProductionBackup') {
+  if ($Action -eq 'CreateProductionPointInTimeSnapshotBackup') {
     if (-not $ExecuteApprovedProductionBackup) { throw 'STOP: add -ExecuteApprovedProductionBackup only after a separate, explicit backup approval.' }
+    if (-not $AcceptPointInTimeSnapshotPolicy) { throw 'STOP: explicitly accept the reviewed point-in-time backup policy before execution.' }
     if (-not $EncryptedStorageConfirmed) { throw 'STOP: confirm the external backup destination is encrypted and access-restricted.' }
     if ($ApprovalReference -notmatch '^[A-Za-z0-9._:/-]{3,128}$') { throw 'STOP: a separately approved change/reference ID is required.' }
     if (-not (Test-Path -LiteralPath $BackupDirectory -PathType Container)) { throw 'STOP: create and verify the encrypted backup directory before use.' }
@@ -680,8 +716,8 @@ try {
     Assert-ExportedBackupSnapshotAlive $script:ExportedBackupSnapshot
     $afterIntegrity = Invoke-ContentIntegrityAudit $BackupServiceName $backupRole $script:ExportedBackupSnapshot.SnapshotId
     Assert-ExportedBackupSnapshotAlive $script:ExportedBackupSnapshot
-    if (-not (Test-ContentIntegrityEqual $beforeIntegrity $afterIntegrity)) {
-      throw 'STOP: source aggregate integrity changed across the archive window; retain the archive as unverified and investigate concurrent changes.'
+    if (-not (Test-ContentSnapshotIntegrityEqual $beforeIntegrity $afterIntegrity)) {
+      throw 'STOP: schema, table, or large-object snapshot integrity changed across the archive window; retain the archive as unverified and investigate concurrent changes.'
     }
     & $PgRestorePath '--list' $archive 1> $tocPath 2> $listLog
     $listExit = $LASTEXITCODE
@@ -693,7 +729,7 @@ try {
     } else { 'UNAVAILABLE' }
     Write-NewProtectedTextFile $hashPath "$digest  $([System.IO.Path]::GetFileName($archive))`r`n"
     $metadata = [ordered]@{
-      format = 'theresians-logical-backup-manifest-v3'
+      format = 'theresians-logical-backup-manifest-v4'
       archiveFileName = [System.IO.Path]::GetFileName($archive)
       archiveSha256 = $digest
       createdAtUtc = [DateTime]::UtcNow.ToString('o')
@@ -720,8 +756,12 @@ try {
       sourceContentIntegrityBeforeDump = $beforeIntegrity
       sourceContentIntegrityAfterDump = $afterIntegrity
       sourceContentSnapshotPolicy = 'SHARED_EXPORTED_REPEATABLE_READ_SNAPSHOT_FOR_MVCC_DATA'
-      sourceSequenceStatePolicy = 'NON_MVCC_REQUIRES_EXTERNAL_WRITE_QUIESCENCE'
-      sourceContentSnapshotWarning = 'The aggregate manifests and pg_dump import one exported repeatable-read snapshot for MVCC data. PostgreSQL sequence state is non-MVCC and must remain quiescent under a separately reviewed, externally enforced procedure.'
+      sourceSequenceStatePolicy = 'RESTORE_VALIDATED_SEQUENCE_CONTINUATION_V1'
+      sequenceSafetyValidatorSha256 = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'backup-sequence-safety-validation.sql') -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+      sourceSnapshotIntegrityEqual = $true
+      backupAcceptance = 'PENDING_ISOLATED_RESTORE_SEQUENCE_VALIDATION'
+      noLossCutover = 'NOT_ESTABLISHED'
+      sourceContentSnapshotWarning = 'MVCC schema, table, and large-object data are bound to the exported repeatable-read snapshot. Sequence state is non-MVCC and is accepted only after the exact restored archive passes the pinned sequence-continuation audit. This point-in-time archive does not establish zero-loss cutover or migration quiescence.'
       restoreReleaseReadiness = $releaseReadiness
       restoreMetadataFingerprint = $metadataFingerprint
       databaseSizeBytes = [Math]::Max($beforeState.DatabaseSizeBytes, $afterState.DatabaseSizeBytes)
@@ -732,13 +772,14 @@ try {
       serverConfigurationIncluded = $false
       railwayConfigurationIncluded = $false
       extensionBinariesIncluded = $false
-      operatorNote = 'Not complete disaster-recovery coverage. MVCC data shares an exported snapshot; production backup acceptance remains blocked until non-MVCC sequence state is protected by a separately reviewed, externally enforced write-quiescence procedure. Separately reviewed role/extension/configuration recreation and recovery steps remain required.'
+      operatorNote = 'Point-in-time database archive only; it excludes database-global roles, memberships, tablespaces, server/Railway configuration, and extension binaries. Isolated restore and sequence-continuation validation are required before archive acceptance. This archive does not establish no-loss migration/cutover; those operations retain separate writer-quiescence and authorization gates.'
     }
     Write-NewProtectedTextFile $metadataPath (($metadata | ConvertTo-Json -Depth 6) + "`r`n")
     foreach ($artifact in @($archive, $dumpLog, $tocPath, $listLog, $hashPath, $metadataPath)) { Assert-ArtifactAcl $artifact 'ReadWrite' }
-    Write-Output "PASS: custom archive created and TOC validated. SHA256=$digest"
+    Write-Output "PASS: point-in-time candidate archive created and TOC validated; isolated restore acceptance remains pending. SHA256=$digest"
     Write-Output "Restore-integrity metadata comparison status: $(if ($metadataFingerprint -match '^[a-f0-9]{32}$' -and $beforeIntegrity.ManifestSha256 -ceq $afterIntegrity.ManifestSha256) { 'AVAILABLE' } else { 'UNVERIFIED' })."
-    Write-Output 'MVCC source snapshot consistency: PASS. Sequence state remains subject to external write-quiescence and is not covered by the MVCC snapshot.'
+    Write-Output 'MVCC schema/table/large-object snapshot consistency: PASS. Sequence continuation must pass the isolated restored-archive audit before backup acceptance.'
+    Write-Output 'No-loss cutover, migration, and live-database replacement remain blocked pending their separately reviewed writer-quiescence and authorization requirements.'
     Write-Output "Release readiness: $releaseReadiness. No schema repair or migration was run."
     Write-Output 'Archive scope excludes database-global roles, memberships, tablespaces, server/Railway configuration, and extension binaries; do not describe it as complete disaster recovery.'
     Write-Output 'Keep the archive, manifest, digest, and logs only in the verified encrypted restricted destination; apply a separately approved retention and secure-disposal policy.'
@@ -769,23 +810,33 @@ try {
     Assert-ArtifactAcl $metadataPath 'ReadOnly'
     try { $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json -ErrorAction Stop }
     catch { throw 'STOP: backup metadata sidecar is invalid.' }
-    if ($metadata.format -cne 'theresians-logical-backup-manifest-v3' -or
+    $sequenceValidatorPath = Join-Path $PSScriptRoot 'backup-sequence-safety-validation.sql'
+    $sequenceValidatorHash = (Get-FileHash -LiteralPath $sequenceValidatorPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+    $snapshotBefore = [pscustomobject]$metadata.sourceContentIntegrityBeforeDump
+    $snapshotAfter = [pscustomobject]$metadata.sourceContentIntegrityAfterDump
+    if ($metadata.format -cne 'theresians-logical-backup-manifest-v4' -or
         $metadata.archiveSha256 -ine $actualDigest -or
         $metadata.productionApplicationCommit -cne $ExpectedProductionApplicationCommit -or
         $metadata.toolSourceCommit -cne $ExpectedToolSourceCommit -or
         $metadata.sourceContentSnapshotPolicy -cne 'SHARED_EXPORTED_REPEATABLE_READ_SNAPSHOT_FOR_MVCC_DATA' -or
-        $metadata.sourceSequenceStatePolicy -cne 'NON_MVCC_REQUIRES_EXTERNAL_WRITE_QUIESCENCE' -or
+        $metadata.sourceSequenceStatePolicy -cne 'RESTORE_VALIDATED_SEQUENCE_CONTINUATION_V1' -or
         $metadata.sourceContentSnapshotWarning -notmatch 'sequence state is non-MVCC' -or
+        $metadata.sequenceSafetyValidatorSha256 -cne $sequenceValidatorHash -or
+        $metadata.sourceSnapshotIntegrityEqual -ne $true -or
+        $metadata.backupAcceptance -cne 'PENDING_ISOLATED_RESTORE_SEQUENCE_VALIDATION' -or
+        $metadata.noLossCutover -cne 'NOT_ESTABLISHED' -or
         $metadata.sourceContentIntegrityBeforeDump.ManifestSha256 -notmatch '^[a-f0-9]{64}$' -or
-        $metadata.sourceContentIntegrityBeforeDump.ManifestSha256 -cne $metadata.sourceContentIntegrityAfterDump.ManifestSha256 -or
+        $metadata.sourceContentIntegrityAfterDump.ManifestSha256 -notmatch '^[a-f0-9]{64}$' -or
+        -not (Test-ContentSnapshotIntegrityEqual $snapshotBefore $snapshotAfter) -or
         $metadata.restoreReleaseReadiness -notin @('PRE_MIGRATION_026', 'POST_MIGRATION_026', 'UNVERIFIED')) {
-      throw 'STOP: backup metadata does not match the verified archive and pinned tool/application source commits.'
+      throw 'STOP: backup metadata does not match the verified archive, snapshot contract, sequence validator, and pinned tool/application source commits.'
     }
     $tocPath = "$archive.restore-input.toc.txt"
     $tocLog = "$archive.restore-input-list.log"
     $restoreLog = "$archive.restore.log"
     $restoreErrorLog = "$archive.restore-error.log"
-    foreach ($artifact in @($tocPath, $tocLog, $restoreLog, $restoreErrorLog)) {
+    $restoreSequenceAuditPath = "$archive.restore-sequence-safety.json"
+    foreach ($artifact in @($tocPath, $tocLog, $restoreLog, $restoreErrorLog, $restoreSequenceAuditPath)) {
       if (Test-Path -LiteralPath $artifact) { throw 'STOP: refusing to overwrite a restore verification log.' }
     }
     & $PgRestorePath '--list' $archive 1> $tocPath 2> $tocLog
@@ -847,11 +898,29 @@ ROLLBACK;
 
     Assert-ArtifactAcl $restoreLog 'ReadWrite'
     Assert-ArtifactAcl $restoreErrorLog 'ReadWrite'
+    $env:PGOPTIONS = '-c default_transaction_read_only=on -c statement_timeout=30000 -c lock_timeout=2000'
+    $sequenceAudit = Invoke-BackupSequenceSafetyAudit $RestoreServiceName $restoreRole
+    $sequenceAuditEvidence = [ordered]@{
+      format = 'theresians-restored-sequence-safety-v1'
+      status = 'PASS'
+      archiveSha256 = $actualDigest
+      validatorSha256 = $sequenceAudit.ValidatorSha256
+      database = $restoreDatabase
+      role = $restoreRole
+      serverAddress = $ExpectedServerAddress
+      serverPort = $ExpectedServerPort
+      sequenceCount = $sequenceAudit.SequenceCount
+      auditSha256 = $sequenceAudit.AuditSha256
+      verifiedAtUtc = [DateTime]::UtcNow.ToString('o')
+      noLossCutover = 'NOT_ESTABLISHED'
+    }
+    Write-NewProtectedTextFile $restoreSequenceAuditPath (($sequenceAuditEvidence | ConvertTo-Json -Depth 4) + "`r`n")
+    Assert-ArtifactAcl $restoreSequenceAuditPath 'ReadWrite'
     $restoredState = Invoke-ReleaseStateAudit $RestoreServiceName $restoreRole
     $restoredIntegrity = Invoke-ContentIntegrityAudit $RestoreServiceName $restoreRole
     $sourceIntegrity = [pscustomobject]$metadata.sourceContentIntegrityBeforeDump
-    if (-not (Test-ContentIntegrityEqual $sourceIntegrity $restoredIntegrity)) {
-      throw 'STOP: isolated restore aggregate integrity does not match the source manifest; do not accept this restore rehearsal.'
+    if (-not (Test-ContentSnapshotIntegrityEqual $sourceIntegrity $restoredIntegrity)) {
+      throw 'STOP: isolated restore schema, table, or large-object snapshot integrity does not match the stored snapshot; do not accept this restore rehearsal.'
     }
     $expectedFingerprint = [string]$metadata.restoreMetadataFingerprint
     $metadataMatches = $expectedFingerprint -match '^[a-f0-9]{32}$' -and
@@ -859,8 +928,10 @@ ROLLBACK;
       $restoredState.Readiness -ceq [string]$metadata.restoreReleaseReadiness
     $metadataStatus = if ($metadataMatches) { 'PASS' } else { 'UNVERIFIED' }
     $readinessStatus = if ($metadataMatches) { $restoredState.Readiness } else { 'UNVERIFIED' }
-    Write-Output 'PASS: archive digest/TOC checks and transactional isolated restore completed; restored aggregate manifests matched the stored pre-dump reference.'
-    Write-Output 'The stored source manifest and pg_dump shared one exported repeatable-read snapshot for MVCC data; sequence state remains separately gated by write-quiescence.'
+    Write-Output 'PASS: archive digest/TOC checks, transactional isolated restore, snapshot integrity, and restored sequence-continuation audit completed.'
+    Write-Output ('RESTORE_SEQUENCE_SAFETY=PASS; SEQUENCES={0}; AUDIT_SHA256={1}' -f $sequenceAudit.SequenceCount, $sequenceAudit.AuditSha256)
+    Write-Output 'MVCC data uses the shared exported repeatable-read snapshot; sequence continuation was separately checked against every mapped restored integer column.'
+    Write-Output 'This point-in-time restore does not establish no-loss cutover or migration quiescence.'
     Write-Output 'Restore integrity and release-schema readiness remain separate results.'
     Write-Output "Read-only source/restore catalog metadata comparison: $metadataStatus."
     Write-Output "Migration release readiness: $readinessStatus. Archive integrity and migration readiness are separate results."
