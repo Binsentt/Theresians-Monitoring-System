@@ -148,8 +148,13 @@ WITH required_columns(table_name, column_name) AS (
     ('accounts', 'mobile_number'),
     ('accounts', 'must_change_password'),
     ('accounts', 'name'),
+    ('accounts', 'otp_attempts'),
+    ('accounts', 'otp_challenge_id'),
     ('accounts', 'otp_code'),
+    ('accounts', 'otp_code_hash'),
     ('accounts', 'otp_expires_at'),
+    ('accounts', 'otp_purpose'),
+    ('accounts', 'otp_sent_at'),
     ('accounts', 'parent_id'),
     ('accounts', 'password'),
     ('accounts', 'progress_archive_reason'),
@@ -411,11 +416,11 @@ SELECT (SELECT COUNT(DISTINCT table_name) FROM schema_contract WHERE relation_oi
        (SELECT COUNT(DISTINCT table_name) FROM schema_contract WHERE relation_oid IS NULL)::integer AS missing_table_count,
        (SELECT COUNT(*) FROM schema_contract WHERE relation_oid IS NOT NULL AND attnum IS NULL)::integer AS missing_column_count \gset
 \echo 'Pre-026 schema counts: present_tables=:present_required_table_count present_columns=:present_required_column_count missing_tables=:missing_table_count missing_columns=:missing_column_count'
-SELECT (:present_required_table_count::integer=17 AND :present_required_column_count::integer=269 AND :missing_table_count::integer=0 AND :missing_column_count::integer=0) AS base_schema_ok \gset
+SELECT (:present_required_table_count::integer=17 AND :present_required_column_count::integer=274 AND :missing_table_count::integer=0 AND :missing_column_count::integer=0) AS base_schema_ok \gset
 \if :base_schema_ok
-  \echo 'Pre-migration startup contract is 17 tables and 269 columns.'
+  \echo 'Pre-migration startup contract is 17 tables and 274 columns.'
 \else
-  \echo 'STOP: pre-migration schema does not match the 17-table/269-column baseline.'
+  \echo 'STOP: pre-migration schema does not match the 17-table/274-column baseline.'
   ROLLBACK;
   SELECT 'pre-026 preflight stopped: base schema contract mismatch'::integer;
 \endif
@@ -423,6 +428,9 @@ WITH expected_types(table_name, column_name, expected_data_type) AS (
   VALUES
     ('accounts','id','integer'),('accounts','game_student_id','character varying'),
     ('accounts','current_learning_cycle_version','integer'),('accounts','session_version','integer'),
+    ('accounts','otp_code_hash','character varying'),('accounts','otp_purpose','character varying'),
+    ('accounts','otp_attempts','integer'),('accounts','otp_sent_at','timestamp with time zone'),
+    ('accounts','otp_challenge_id','character varying'),
     ('activity_logs','id','integer'),('activity_logs','student_id','integer'),
     ('activity_logs','activity_timestamp','timestamp with time zone'),
     ('game_results','id','integer'),('game_results','resolved_student_id','integer'),
@@ -441,14 +449,41 @@ WITH expected_types(table_name, column_name, expected_data_type) AS (
   LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid AND a.attname=e.column_name AND a.attnum>0 AND NOT a.attisdropped
   LEFT JOIN pg_catalog.pg_type t ON t.oid=a.atttypid
   WHERE a.attname IS NULL OR t.oid IS NULL OR pg_catalog.format_type(t.oid,NULL) IS DISTINCT FROM e.expected_data_type
+), expected_auth_types(column_name, expected_data_type) AS (
+  VALUES
+    ('otp_code_hash', 'character varying(128)'),
+    ('otp_purpose', 'character varying(40)'),
+    ('otp_attempts', 'integer'),
+    ('otp_sent_at', 'timestamp with time zone'),
+    ('otp_challenge_id', 'character varying(64)')
+), auth_type_mismatches AS (
+  SELECT expected.column_name
+  FROM expected_auth_types AS expected
+  LEFT JOIN pg_catalog.pg_namespace AS namespace ON namespace.nspname = 'public'
+  LEFT JOIN pg_catalog.pg_class AS relation
+    ON relation.relnamespace = namespace.oid AND relation.relname = 'accounts'
+   AND relation.relkind IN ('r', 'p')
+  LEFT JOIN pg_catalog.pg_attribute AS attribute
+    ON attribute.attrelid = relation.oid AND attribute.attname = expected.column_name
+   AND attribute.attnum > 0 AND NOT attribute.attisdropped
+  WHERE attribute.attname IS NULL
+     OR pg_catalog.format_type(attribute.atttypid, attribute.atttypmod) IS DISTINCT FROM expected.expected_data_type
 )
-SELECT NOT EXISTS (SELECT 1 FROM type_mismatches) AS core_types_ok \gset
+SELECT NOT EXISTS (SELECT 1 FROM type_mismatches) AS core_types_ok \\gset
 \if :core_types_ok
   \echo 'Pre-026 core types match the current release contract.'
 \else
   \echo 'STOP: pre-026 core column type mismatch.'
   ROLLBACK;
   SELECT 'pre-026 preflight stopped: core type mismatch'::integer;
+\endif
+SELECT NOT EXISTS (SELECT 1 FROM auth_type_mismatches) AS auth_types_ok \gset
+\if :auth_types_ok
+  \echo 'Pre-026 OTP column types match Migration 020.'
+\else
+  \echo 'STOP: pre-026 OTP column type mismatch.'
+  ROLLBACK;
+  SELECT 'pre-026 preflight stopped: OTP column type mismatch'::integer;
 \endif
 SELECT COALESCE((SELECT t.oid='pg_catalog.varchar'::regtype AND a.atttypmod=12 AND pg_catalog.format_type(t.oid,a.atttypmod)='character varying(8)'
   FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class r ON r.relnamespace=n.oid JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid
