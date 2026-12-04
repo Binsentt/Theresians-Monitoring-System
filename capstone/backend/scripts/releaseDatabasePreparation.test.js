@@ -312,6 +312,8 @@ test('pre-migration 026 SQL matches current source metadata and stays metadata-o
   assert.match(sql, /migration 026 is the expected pending migration/i);
   assert.match(sql, /partial or incompatible migration 026 objects exist/i);
   assert.match(sql, /17 tables and 274 columns/i);
+  assert.match(sql, /AS core_types_ok \\gset/);
+  assert.doesNotMatch(sql, /AS core_types_ok \\\\gset/);
   assert.doesNotMatch(sql, /^\s*(?:INSERT\s+INTO|UPDATE\s+\S|DELETE\s+FROM|TRUNCATE\b|CREATE\b|ALTER\b|DROP\b)\b/im);
   assert.doesNotMatch(sql, /SELECT\s+.+\s+FROM\s+public\.(?:accounts|game_results|playtime_sessions)\b/is);
 
@@ -350,6 +352,10 @@ test('pre-migration 026 SQL matches current source metadata and stays metadata-o
   assert.deepEqual(backupColumns, expectedColumns);
   assert.match(backupSql, /present_column_count\s*=\s*274/);
 
+  const preflightHarness = read('run-preflight-postgres-harness.cjs');
+  assert.match(preflightHarness, /020_add_auth_otp_challenge_security\.sql/,
+    'the disposable pre-026 schema must apply the source Migration 020 that creates the OTP contract');
+
   const expectedAuthTypes = [
     ['otp_code_hash', 'character varying(128)'],
     ['otp_purpose', 'character varying(40)'],
@@ -358,7 +364,7 @@ test('pre-migration 026 SQL matches current source metadata and stays metadata-o
     ['otp_challenge_id', 'character varying(64)'],
   ];
   for (const preflightSql of [sql, backupSql]) {
-    const authTypesSection = preflightSql.match(/expected_auth_types\(column_name, expected_data_type\) AS \(\s*VALUES([\s\S]*?)\), auth_type_mismatches/);
+    const authTypesSection = preflightSql.match(/expected_auth_types\(column_name, expected_data_type\) AS \(\s*VALUES([\s\S]*?)\), (?:pre026_)?auth_type_mismatches/);
     assert.ok(authTypesSection, 'the exact migration-020 authentication type manifest must be present');
     const authTypes = [...authTypesSection[1].matchAll(/\('([^']+)',\s*'([^']+)'\)/g)]
       .map(([, column, type]) => [column, type]);
