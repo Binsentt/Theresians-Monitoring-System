@@ -469,7 +469,8 @@ WITH expected_types(table_name, column_name, expected_data_type) AS (
   WHERE attribute.attname IS NULL
      OR pg_catalog.format_type(attribute.atttypid, attribute.atttypmod) IS DISTINCT FROM expected.expected_data_type
 )
-SELECT NOT EXISTS (SELECT 1 FROM type_mismatches) AS core_types_ok \gset
+SELECT NOT EXISTS (SELECT 1 FROM type_mismatches) AS core_types_ok,
+       NOT EXISTS (SELECT 1 FROM auth_type_mismatches) AS auth_types_ok \gset
 \if :core_types_ok
   \echo 'Pre-026 core types match the current release contract.'
 \else
@@ -477,7 +478,6 @@ SELECT NOT EXISTS (SELECT 1 FROM type_mismatches) AS core_types_ok \gset
   ROLLBACK;
   SELECT 'pre-026 preflight stopped: core type mismatch'::integer;
 \endif
-SELECT NOT EXISTS (SELECT 1 FROM auth_type_mismatches) AS auth_types_ok \gset
 \if :auth_types_ok
   \echo 'Pre-026 OTP column types match Migration 020.'
 \else

@@ -352,6 +352,8 @@ test('pre-migration 026 SQL matches current source metadata and stays metadata-o
   assert.deepEqual(backupColumns, expectedColumns);
   assert.match(backupSql, /present_column_count\s*=\s*274/);
 
+  assert.match(sql, /SELECT NOT EXISTS \(SELECT 1 FROM type_mismatches\) AS core_types_ok,\s*NOT EXISTS \(SELECT 1 FROM auth_type_mismatches\) AS auth_types_ok \\gset/i,
+    'core and OTP type results must be captured within the CTE statement scope');
   const preflightHarness = read('run-preflight-postgres-harness.cjs');
   assert.match(preflightHarness, /020_add_auth_otp_challenge_security\.sql/,
     'the disposable pre-026 schema must apply the source Migration 020 that creates the OTP contract');
