@@ -342,7 +342,7 @@ test('pre-migration 026 SQL matches current source metadata and stays metadata-o
   assert.deepEqual(requiredColumns, expectedColumns);
 
   const backupSql = read('backup-release-state-preflight.sql');
-  const backupColumnsSection = backupSql.match(/expected_pre026_columns\(table_name, column_name\) AS \(\s*VALUES([\\s\\S]*?)\), pre026_schema_contract/);
+  const backupColumnsSection = backupSql.match(/expected_pre026_columns\(table_name, column_name\) AS \(\s*VALUES([\s\S]*?)\), pre026_schema_contract/);
   assert.ok(backupColumnsSection, 'the backup classifier pre-026 column manifest must be present');
   const backupColumns = [...backupColumnsSection[1].matchAll(/\('([^']+)', '([^']+)'\)/g)]
     .map(([, table, column]) => `${table}.${column}`)
@@ -350,21 +350,23 @@ test('pre-migration 026 SQL matches current source metadata and stays metadata-o
   assert.deepEqual(backupColumns, expectedColumns);
   assert.match(backupSql, /present_column_count\s*=\s*274/);
 
-  const otpColumnTypes = [
-    ['accounts', 'otp_code_hash', 'character varying(128)'],
-    ['accounts', 'otp_purpose', 'character varying(40)'],
-    ['accounts', 'otp_attempts', 'integer'],
-    ['accounts', 'otp_sent_at', 'timestamp with time zone'],
-    ['accounts', 'otp_challenge_id', 'character varying(64)'],
+  const expectedAuthTypes = [
+    ['otp_code_hash', 'character varying(128)'],
+    ['otp_purpose', 'character varying(40)'],
+    ['otp_attempts', 'integer'],
+    ['otp_sent_at', 'timestamp with time zone'],
+    ['otp_challenge_id', 'character varying(64)'],
   ];
   for (const preflightSql of [sql, backupSql]) {
-    const normalizedSql = preflightSql.replace(/\\s+/g, '');
-    for (const [table, column, type] of otpColumnTypes) {
-      assert.ok(
-        normalizedSql.includes(`('${table}','${column}','${type}')`),
-        `${table}.${column} must be type-checked against the application readiness contract`,
-      );
-    }
+    const authTypesSection = preflightSql.match(/expected_auth_types\(column_name, expected_data_type\) AS \(\s*VALUES([\s\S]*?)\), auth_type_mismatches/);
+    assert.ok(authTypesSection, 'the exact migration-020 authentication type manifest must be present');
+    const authTypes = [...authTypesSection[1].matchAll(/\('([^']+)',\s*'([^']+)'\)/g)]
+      .map(([, column, type]) => [column, type]);
+    assert.deepEqual(authTypes, expectedAuthTypes);
+    assert.match(preflightSql, /otp_attempts\.not_null_default/);
+    assert.match(preflightSql, /accounts_otp_challenge_id_key/);
+    assert.match(preflightSql, /indisunique[\s\S]*indisvalid[\s\S]*indisready/);
+    assert.match(preflightSql, /otp_challenge_id IS NOT NULL/i);
   }
 });
 
@@ -1081,7 +1083,7 @@ test('backup state classifier enforces the exact ledger and current 026 schema c
     'the ledger primary-key backing index must be valid and ready');
   assert.match(sql, /pg_get_expr[\s\S]*applied_at|applied_at[\s\S]*pg_get_expr/,
     'ledger applied_at must retain its canonical default expression');
-  assert.match(sql, /present_table_count\s*=\s*17[\s\S]*present_column_count\s*=\s*269/,
+  assert.match(sql, /present_table_count\s*=\s*17[\s\S]*present_column_count\s*=\s*274/,
     'pre-026 readiness must include the complete current-main schema baseline');
   assert.match(sql, /teacher_class_assignments_validate_teacher/,
     'pre-026 readiness must include the required enabled teacher-assignment trigger');
@@ -1094,7 +1096,7 @@ test('backup state classifier enforces the exact ledger and current 026 schema c
 });
 
 
-test('backup classifier mirrors the canonical 269-column and core-type manifests', () => {
+test('backup classifier mirrors the canonical 274-column and core-type manifests', () => {
   const source = read('release-migration-026-prerequisite-preflight.sql');
   const backup = read('backup-release-state-preflight.sql');
   const manifestRows = (text, ctePattern, tuplePattern) => {
@@ -1112,7 +1114,7 @@ test('backup classifier mirrors the canonical 269-column and core-type manifests
     /expected_pre026_columns\(table_name, column_name\) AS \(\s*VALUES([\s\S]*?)\), pre026_schema_contract/,
     /\('([^']+)',\s*'([^']+)'\)/g,
   );
-  assert.equal(sourceColumns.length, 269);
+  assert.equal(sourceColumns.length, 274);
   assert.deepEqual(backupColumns, sourceColumns);
 
   const sourceTypes = manifestRows(
