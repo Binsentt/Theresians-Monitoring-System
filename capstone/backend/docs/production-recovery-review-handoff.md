@@ -531,3 +531,13 @@ performed while preparing it.
 This review-candidate delta keeps the production admission and backup behavior unchanged. It makes the expected-failure source-contract assertion tolerate either braced or unbraced `result.error` guards while still requiring process-error rejection, null signal, PostgreSQL exit status 3, and the expected SQL marker. It also adds bounded numeric context to the in-flight startup assertion: expected and observed remaining sessions, missing allowlisted sessions, in-flight startups, and prepared transactions. No PID, role, credential, or production evidence is emitted.
 
 The prior PostgreSQL 18 run did not preserve the actual observed session count, so the in-flight accounting cause remains undetermined until this exact-head diagnostic run. The strict expected count remains four; this delta does not change admission logic or relax the production backup hard-stop. No production connection or operation is part of this validation.
+
+## PR #57 exact-head CI follow-up — 2026-12-05
+
+Exact-head run `47484269434` on `399c5e49cb8ed221bcce568bf1ac2540c9155805` verified the corrected spawn-error contract on the backend path, and the PostgreSQL 18 writer-admission test reached and passed the strict `remainingSessionCount = 4` assertion. The earlier failure's actual count remains unknown; this passing run does not establish why that earlier sample differed.
+
+Two follow-up defects were identified. The added Windows source-contract assertions initially read the in-flight startup block from the snapshot integration string instead of the dedicated writer-admission source; the test now reads the correct file. The PostgreSQL 18 snapshot integration then exposed a fixture-cleanup `42P01`: after `ALTER SEQUENCE ... OWNED BY`, dropping the owning table automatically removes the sequence, so the subsequent explicit `DROP SEQUENCE` was redundant. All affected owned-sequence fixtures now remove only the owning table, and each cleanup has a distinct stage. The production SQL and writer-admission implementation are unchanged.
+
+On that run, PostgreSQL 18 writer-barrier cases passed 12/12, writer-admission passed the exact-count assertion, writer-sequence-quiescence passed 9/9, pg_dump admission passed 7/7, and the pg_dump concurrent-snapshot scenario passed its snapshot and archive/restore assertions through the owned-sequence cleanup defect. PostgreSQL 18 Migration 026 remained skipped after the snapshot integration failed. No production connection or operation was performed.
+
+This handoff binds the correction candidate's updated artifact manifest. The production backup hard-stop, independent routine attestation, restore, migration, and deployment gates remain in force.

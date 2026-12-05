@@ -886,6 +886,7 @@ test('restored-sequence audit rejects a next value outside each dependent intege
 test('sequence audit target mismatch stops psql with a nonzero status', () => {
   const sql = read('backup-sequence-safety-validation.sql');
   const integration = read('pgDumpConcurrentSnapshot.integration.cjs');
+  const writerAdmission = read('writerAdmission.integration.cjs');
   const targetGate = sql.slice(0, sql.indexOf('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'));
   assert.match(targetGate, /\\set ON_ERROR_STOP on/i);
   assert.match(targetGate, /BACKUP_SEQUENCE_SAFETY=FAIL\|TARGET_OR_SERVER_IDENTITY_MISMATCH/);
@@ -904,18 +905,34 @@ test('sequence audit target mismatch stops psql with a nonzero status', () => {
   assert.match(integration, /expectedFailureCode:\s*'TARGET_OR_SERVER_IDENTITY_MISMATCH'/);
   assert.match(integration, /TARGET_OR_SERVER_IDENTITY_MISMATCH[\s\S]*result\.stdout/,
     'the integration must validate the target mismatch marker from stdout');
-  const startupAccountingStart = integration.indexOf("stage = 'in-flight-startup-accounting';");
-  const startupAccountingEnd = integration.indexOf("stage = 'all-normal-admissions-denied';", startupAccountingStart);
+  const startupAccountingStart = writerAdmission.indexOf("stage = 'in-flight-startup-accounting';");
+  const startupAccountingEnd = writerAdmission.indexOf("stage = 'all-normal-admissions-denied';", startupAccountingStart);
   assert.ok(startupAccountingStart >= 0 && startupAccountingEnd > startupAccountingStart,
     'the in-flight startup accounting scenario must remain present');
-  const startupAccounting = integration.slice(startupAccountingStart, startupAccountingEnd);
-  assert.match(integration, /function boundedCount\(value\)\s*\{\s*return Number\.isSafeInteger\(value\) && value >= 0 \? String\(value\) : 'invalid';\s*\}/);
+  const startupAccounting = writerAdmission.slice(startupAccountingStart, startupAccountingEnd);
+  assert.match(writerAdmission, /function boundedCount\(value\)\s*\{\s*return Number\.isSafeInteger\(value\) && value >= 0 \? String\(value\) : 'invalid';\s*\}/);
   assert.match(startupAccounting, /assert\.equal\(observedAdmission\.remainingSessionCount,\s*4,/);
   assert.match(startupAccounting, /expectedRemainingSessionCount=4/);
   assert.match(startupAccounting, /observedRemainingSessionCount=\$\{boundedCount\(observedAdmission\.remainingSessionCount\)\}/);
   assert.match(startupAccounting, /missingAllowedSessionCount=\$\{boundedCount\(observedAdmission\.missingAllowedSessionCount\)\}/);
   assert.match(startupAccounting, /inFlightStartupCount=\$\{boundedCount\(observedAdmission\.inFlightStartupCount\)\}/);
   assert.match(startupAccounting, /preparedTransactionCount=\$\{boundedCount\(observedAdmission\.preparedTransactionCount\)\}/);
+  const cleanupStages = [
+    ['restore-sequence-per-sequence-type-bounds-cleanup', ['a_smallint_bound_probe_seq', 'z_bigint_bound_probe_seq']],
+    ['restore-sequence-dependent-type-cleanup', ['text_probe_seq']],
+    ['restore-sequence-dependent-range-cleanup', ['smallint_probe_seq']],
+  ];
+  for (const [stageName, ownedSequenceNames] of cleanupStages) {
+    const stageStart = integration.indexOf(`currentStage = '${stageName}';`);
+    const nextStage = integration.indexOf("currentStage = '", stageStart + 1);
+    assert.ok(stageStart >= 0 && nextStage > stageStart, `owned-sequence cleanup stage is required: ${stageName}`);
+    const cleanupBlock = integration.slice(stageStart, nextStage);
+    assert.match(cleanupBlock, /DROP TABLE/);
+    for (const sequenceName of ownedSequenceNames) {
+      assert.doesNotMatch(cleanupBlock, new RegExp('DROP SEQUENCE[^\\n]*' + sequenceName),
+        'dropping an OWNED BY table must not be followed by a redundant sequence drop');
+    }
+  }
 });
 
 test('backup runbook keeps production dump hard-stopped until sequence writers are externally quiesced', () => {

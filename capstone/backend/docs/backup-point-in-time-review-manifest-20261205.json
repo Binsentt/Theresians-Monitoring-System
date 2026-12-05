@@ -2,7 +2,7 @@
   "format": "theresians-backup-point-in-time-review-manifest-v2",
   "sourceBaselineCommit": "e8d8fda23e9c82da151c00103ce6adf46467499c",
   "incorporatedDraftHead": "cd9b6f0e5fa85da9a58420449e76449cda9ec0d0",
-  "reviewScope": "PR #57 pre-026 schema contract and MVCC snapshot/restore-sequence policy delta; bounded sanitized psql status, signal, spawn-error, and stderr diagnostics; and sequence-dependency query correction removing redundant DISTINCT while retaining UNION deduplication and deterministic ordering; syntax-tolerant spawn-error contract and bounded sanitized PostgreSQL 18 in-flight accounting diagnostics",
+  "reviewScope": "PR #57 pre-026 schema contract and MVCC snapshot/restore-sequence policy delta; bounded sanitized psql status, signal, spawn-error, and stderr diagnostics; and sequence-dependency query correction removing redundant DISTINCT while retaining UNION deduplication and deterministic ordering; syntax-tolerant spawn-error contract and bounded sanitized PostgreSQL 18 in-flight accounting diagnostics; fix writer-admission regression fixture binding and PostgreSQL 18 owned-sequence cleanup defect established by 42P01 evidence",
   "policy": "MVCC_EXPORTED_SNAPSHOT_WITH_RESTORE_VALIDATED_SEQUENCE_CONTINUATION_V1",
   "artifacts": [
     {
@@ -31,11 +31,11 @@
     },
     {
       "path": "capstone/backend/scripts/pgDumpConcurrentSnapshot.integration.cjs",
-      "sha256": "2ACC0600DB05B4FA5AF013E9772A3E2242244A173CB647F8B32F8A72CB3EA2D2"
+      "sha256": "0A59C71849B0BAAC56324873A03709048CCCA93E133F07FF958FCDF60E9F5634"
     },
     {
       "path": "capstone/backend/scripts/releaseDatabasePreparation.test.js",
-      "sha256": "A6EFA130DE8EEA7BA7D229928BEB1CE558D6E1CAB793F1826F9419A17FDDCAF2"
+      "sha256": "EE2F01770DAD3092F421906A946D7C11E93E34410DF3CB21228A827FD8F41151"
     },
     {
       "path": "capstone/backend/scripts/backup-sequence-safety-validation.sql",
@@ -47,7 +47,7 @@
     },
     {
       "path": "capstone/backend/docs/production-recovery-review-handoff.md",
-      "sha256": "D0A4E713651DB7AFB65FFC1CFD4B8B842AC87B3B199E1E8B4A4D07E3EBE5E15B"
+      "sha256": "BEE0080258FF7B80207AC66533862B12DD4A77A5CD749126CD117F0A1EBF6EB7"
     },
     {
       "path": "capstone/backend/scripts/writerAdmission.integration.cjs",

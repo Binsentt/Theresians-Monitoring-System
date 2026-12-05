@@ -405,10 +405,11 @@ async function main() {
   const perSequenceBoundsAudit = runSequenceSafetyAudit(restoreDatabaseName, { stage: 'sequence-audit-per-sequence-bounds' });
   assert.equal(perSequenceBoundsAudit.count, 3,
     'each sequence must use its own dependent-column range rather than retaining another sequence type bound');
+  currentStage = 'restore-sequence-per-sequence-type-bounds-cleanup';
   await restored.query('DROP TABLE ' + qualified(schemaName, 'a_smallint_bound_probe'));
-  await restored.query('DROP SEQUENCE ' + qualified(schemaName, 'a_smallint_bound_probe_seq'));
+  
   await restored.query('DROP TABLE ' + qualified(schemaName, 'z_bigint_bound_probe'));
-  await restored.query('DROP SEQUENCE ' + qualified(schemaName, 'z_bigint_bound_probe_seq'));
+  
 
   currentStage = 'restore-sequence-rewind-rejection';
   await restored.query('SELECT pg_catalog.setval($1::regclass, $2::bigint, false)', [
@@ -449,8 +450,9 @@ async function main() {
     stage: 'sequence-audit-dependent-type-rejection',
     expectedFailureCode: 'DEPENDENT_COLUMN_TYPE_UNSUPPORTED',
   });
+  currentStage = 'restore-sequence-dependent-type-cleanup';
   await restored.query('DROP TABLE ' + qualified(schemaName, 'text_probe'));
-  await restored.query('DROP SEQUENCE ' + qualified(schemaName, 'text_probe_seq'));
+  
 
   currentStage = 'restore-sequence-dependent-range-rejection';
   await restored.query('CREATE SEQUENCE ' + qualified(schemaName, 'smallint_probe_seq') + ' AS bigint');
@@ -465,8 +467,9 @@ async function main() {
     stage: 'sequence-audit-dependent-range-rejection',
     expectedFailureCode: 'SEQUENCE_NEXT_VALUE_OUTSIDE_DEPENDENT_COLUMN_RANGE',
   });
+  currentStage = 'restore-sequence-dependent-range-cleanup';
   await restored.query('DROP TABLE ' + qualified(schemaName, 'smallint_probe'));
-  await restored.query('DROP SEQUENCE ' + qualified(schemaName, 'smallint_probe_seq'));
+  
 
   currentStage = 'restore-sequence-safety-audit-cleanup';
   const finalSequenceAudit = runSequenceSafetyAudit(restoreDatabaseName);
