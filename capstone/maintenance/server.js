@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const { applyRailwayHsts } = require('../shared/railwayHsts');
 
 const PAGE_PATH = path.join(__dirname, 'public', 'index.html');
 const PAGE = fs.readFileSync(PAGE_PATH, 'utf8');
@@ -32,6 +33,7 @@ function createMaintenanceHandler(page = PAGE) {
   };
 
   return (request, response) => {
+    applyRailwayHsts(request, response);
     for (const [name, value] of Object.entries(securityHeaders)) {
       response.setHeader(name, value);
     }

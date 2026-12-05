@@ -1,4 +1,5 @@
 const express = require('express');
+const { createRailwayHstsMiddleware } = require('../shared/railwayHsts');
 const cors = require('cors');
 const path = require('path');
 const dns = require('dns');
@@ -222,6 +223,7 @@ const {
 } = require('./websiteSession.service');
 
 const app = express();
+app.use(createRailwayHstsMiddleware());
 const pre026LimitedModeEnabled = resolvePre026LimitedMode(process.env);
 const port = process.env.PORT || 5000;
 const JWT_SECRET = resolveJwtSecret();

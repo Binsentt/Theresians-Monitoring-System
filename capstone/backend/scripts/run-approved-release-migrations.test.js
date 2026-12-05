@@ -401,7 +401,7 @@ test('parses only sorted unique migration version lists', () => {
 test('Railway ordinary deploy config no longer invokes the migration command', () => {
   const railwayConfig = fs.readFileSync(path.resolve(__dirname, '../../railway.toml'), 'utf8');
   assert.doesNotMatch(railwayConfig, /preDeployCommand|migrate:release|RELEASE_MIGRATIONS_APPROVED/i);
-  assert.match(railwayConfig, /startCommand = "npm --prefix maintenance start"/);
+  assert.match(railwayConfig, /startCommand = "npm --prefix backend start"/);
   const runner = fs.readFileSync(path.join(__dirname, '../releaseMigrations.js'), 'utf8');
   assert.match(runner, /run-approved-release-migrations/);
 });
