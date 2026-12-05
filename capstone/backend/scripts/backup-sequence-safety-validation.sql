@@ -73,7 +73,7 @@ BEGIN
     dependent_type_maximum := NULL;
 
     FOR dependency_record IN
-      SELECT DISTINCT table_namespace.nspname AS table_schema,
+      SELECT table_namespace.nspname AS table_schema,
              table_relation.relname AS table_name,
              table_attribute.attname AS column_name,
              table_attribute.atttypid AS column_type_oid

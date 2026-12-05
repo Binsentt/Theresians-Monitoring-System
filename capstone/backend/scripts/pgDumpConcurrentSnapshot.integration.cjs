@@ -105,6 +105,22 @@ function runPgTool(program, args, database, stage) {
   return result.stdout || '';
 }
 
+function formatSequenceAuditFailureContext(result) {
+  const processResult = result && typeof result === 'object' ? result : {};
+  const status = Number.isInteger(processResult.status) ? String(processResult.status) : 'NONE';
+  const signal = typeof processResult.signal === 'string' && /^[A-Z0-9]+$/i.test(processResult.signal)
+    ? processResult.signal.toUpperCase() : 'NONE';
+  const spawnCode = processResult.error && typeof processResult.error.code === 'string' && /^[A-Z0-9]+$/i.test(processResult.error.code)
+    ? processResult.error.code.toUpperCase() : 'NONE';
+  const stderr = String(processResult.stderr || '')
+    .replace(/(?:postgres(?:ql)?:\/\/)[^\s'"]+/gi, '[redacted-connection-string]')
+    .replace(/\b(?:password|passwd|passfile|sslkey|sslcert|token|secret)\s*[=:]\s*[^\s,;]+/gi, '[redacted-secret]')
+    .replace(/(?:[A-Za-z]:\\|\/tmp\/)[^\s,;]*/g, '[local-path]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .slice(0, 220);
+  return 'exitStatus=' + status + '; signal=' + signal + '; spawnErrorCode=' + spawnCode + '; stderr=' + (stderr || 'NONE');
+}
+
 function runSequenceSafetyAudit(database, options = {}) {
   currentStage = options.stage || 'restore-sequence-safety-audit';
   const expectedDatabase = options.expectedDatabase || database;
@@ -128,9 +144,11 @@ function runSequenceSafetyAudit(database, options = {}) {
   });
 
   if (options.expectedFailureCode) {
-    if (result.error) throw Object.assign(new Error('sequence audit psql process failed'), { cause: result.error });
-    assert.equal(result.signal, null, 'a signal-terminated sequence audit is a process failure, not an expected rejection');
-    assert.equal(result.status, 3, 'an ON_ERROR_STOP SQL rejection must return psql status 3');
+    if (result.error) {
+      throw Object.assign(new Error('sequence audit psql process failed; ' + formatSequenceAuditFailureContext(result)), { cause: result.error });
+    }
+    assert.equal(result.signal, null, 'a signal-terminated sequence audit is a process failure, not an expected rejection; ' + formatSequenceAuditFailureContext(result));
+    assert.equal(result.status, 3, 'an ON_ERROR_STOP SQL rejection must return psql status 3; ' + formatSequenceAuditFailureContext(result));
     if (options.expectedFailureCode === 'TARGET_OR_SERVER_IDENTITY_MISMATCH') {
       assert.match(String(result.stdout || ''),
         /BACKUP_SEQUENCE_SAFETY=FAIL\|TARGET_OR_SERVER_IDENTITY_MISMATCH/);
@@ -141,8 +159,10 @@ function runSequenceSafetyAudit(database, options = {}) {
     return null;
   }
 
-  if (result.error) throw Object.assign(new Error('sequence audit psql process failed'), { cause: result.error });
-  assert.equal(result.status, 0, 'restored sequence validation must complete without error');
+  if (result.error) {
+      throw Object.assign(new Error('sequence audit psql process failed; ' + formatSequenceAuditFailureContext(result)), { cause: result.error });
+    }
+  assert.equal(result.status, 0, 'restored sequence validation must complete without error; ' + formatSequenceAuditFailureContext(result));
   const markerLines = String(result.stdout || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   assert.equal(markerLines.length, 1, 'sequence audit must return exactly one result marker');
   const marker = /^BACKUP_SEQUENCE_SAFETY=PASS\|(0|[1-9][0-9]*)\|([a-f0-9]{64})$/.exec(markerLines[0]);

@@ -1,8 +1,8 @@
 {
   "format": "theresians-backup-point-in-time-review-manifest-v2",
   "sourceBaselineCommit": "e8d8fda23e9c82da151c00103ce6adf46467499c",
-  "incorporatedDraftHead": "440107f8709a83d9e31351f9a7fa50b0c15444d0",
-  "reviewScope": "PR #57 schema-contract correction, point-in-time snapshot and restore-sequence validation policy delta, and fail-closed PostgreSQL target-mismatch exit correction",
+  "incorporatedDraftHead": "cd9b6f0e5fa85da9a58420449e76449cda9ec0d0",
+  "reviewScope": "PR #57 pre-026 schema contract and MVCC snapshot/restore-sequence policy delta; bounded sanitized psql status, signal, spawn-error, and stderr diagnostics; and sequence-dependency query correction removing redundant DISTINCT while retaining UNION deduplication and deterministic ordering",
   "policy": "MVCC_EXPORTED_SNAPSHOT_WITH_RESTORE_VALIDATED_SEQUENCE_CONTINUATION_V1",
   "artifacts": [
     {
@@ -31,7 +31,7 @@
     },
     {
       "path": "capstone/backend/scripts/pgDumpConcurrentSnapshot.integration.cjs",
-      "sha256": "6EA2CDC733B910505C09B71BDD6DF26A1D5EF43A3D1F4C4D6E278F9D7E53F45D"
+      "sha256": "2ACC0600DB05B4FA5AF013E9772A3E2242244A173CB647F8B32F8A72CB3EA2D2"
     },
     {
       "path": "capstone/backend/scripts/releaseDatabasePreparation.test.js",
@@ -39,7 +39,7 @@
     },
     {
       "path": "capstone/backend/scripts/backup-sequence-safety-validation.sql",
-      "sha256": "76C9481FBF2C12ED7148955B3E0E3B2F1E9C0F59C3ACDCA56BEB7ACD426A965B"
+      "sha256": "FABCBC2D16485DD8145A9EA9B1E9CA94DB64F531907E65187F38B2C7C65C9FE6"
     },
     {
       "path": "capstone/backend/docs/database-release-preparation-operator-runbook.md",
