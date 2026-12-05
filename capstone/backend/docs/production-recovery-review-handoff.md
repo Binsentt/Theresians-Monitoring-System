@@ -525,3 +525,9 @@ production restore gates remain unchanged.
 This delta and the exact resulting artifacts require their own applicable
 technical review before use. No production backup or database operation was
 performed while preparing it.
+
+## PR #57 CI follow-up — 2026-12-05
+
+This review-candidate delta keeps the production admission and backup behavior unchanged. It makes the expected-failure source-contract assertion tolerate either braced or unbraced `result.error` guards while still requiring process-error rejection, null signal, PostgreSQL exit status 3, and the expected SQL marker. It also adds bounded numeric context to the in-flight startup assertion: expected and observed remaining sessions, missing allowlisted sessions, in-flight startups, and prepared transactions. No PID, role, credential, or production evidence is emitted.
+
+The prior PostgreSQL 18 run did not preserve the actual observed session count, so the in-flight accounting cause remains undetermined until this exact-head diagnostic run. The strict expected count remains four; this delta does not change admission logic or relax the production backup hard-stop. No production connection or operation is part of this validation.

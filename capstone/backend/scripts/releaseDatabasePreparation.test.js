@@ -893,15 +893,29 @@ test('sequence audit target mismatch stops psql with a nonzero status', () => {
     'the target mismatch branch must make psql exit nonzero instead of relying on a quit status argument');
   assert.doesNotMatch(targetGate, /\\quit\s+3\b/,
     'psql \\quit does not accept an exit status');
-  assert.match(integration, /if \(options\.expectedFailureCode\)\s*\{\s*if \(result\.error\) throw/s,
+  const expectedFailureBlock = integration.match(/if\s*\(options\.expectedFailureCode\)\s*\{([\s\S]{0,1400}?)\n\s*return null;\s*\n\s*\}/);
+  assert.ok(expectedFailureBlock, 'expected SQL failure handling must have a bounded, inspectable source block');
+  assert.match(expectedFailureBlock[1], /if\s*\(\s*result\.error\s*\)\s*(?:\{\s*)?throw\b/,
     'a spawn error or timeout must not be accepted as an expected SQL validation failure');
-  assert.match(integration, /assert\.equal\(result\.signal, null,/,
+  assert.match(expectedFailureBlock[1], /assert\.equal\(result\.signal,\s*null,/ ,
     'a signal-terminated psql process must not satisfy an expected failure case');
-  assert.match(integration, /assert\.equal\(result\.status, 3,/,
+  assert.match(expectedFailureBlock[1], /assert\.equal\(result\.status,\s*3,/ ,
     'expected SQL validation errors must return psql ON_ERROR_STOP status 3');
   assert.match(integration, /expectedFailureCode:\s*'TARGET_OR_SERVER_IDENTITY_MISMATCH'/);
   assert.match(integration, /TARGET_OR_SERVER_IDENTITY_MISMATCH[\s\S]*result\.stdout/,
     'the integration must validate the target mismatch marker from stdout');
+  const startupAccountingStart = integration.indexOf("stage = 'in-flight-startup-accounting';");
+  const startupAccountingEnd = integration.indexOf("stage = 'all-normal-admissions-denied';", startupAccountingStart);
+  assert.ok(startupAccountingStart >= 0 && startupAccountingEnd > startupAccountingStart,
+    'the in-flight startup accounting scenario must remain present');
+  const startupAccounting = integration.slice(startupAccountingStart, startupAccountingEnd);
+  assert.match(integration, /function boundedCount\(value\)\s*\{\s*return Number\.isSafeInteger\(value\) && value >= 0 \? String\(value\) : 'invalid';\s*\}/);
+  assert.match(startupAccounting, /assert\.equal\(observedAdmission\.remainingSessionCount,\s*4,/);
+  assert.match(startupAccounting, /expectedRemainingSessionCount=4/);
+  assert.match(startupAccounting, /observedRemainingSessionCount=\$\{boundedCount\(observedAdmission\.remainingSessionCount\)\}/);
+  assert.match(startupAccounting, /missingAllowedSessionCount=\$\{boundedCount\(observedAdmission\.missingAllowedSessionCount\)\}/);
+  assert.match(startupAccounting, /inFlightStartupCount=\$\{boundedCount\(observedAdmission\.inFlightStartupCount\)\}/);
+  assert.match(startupAccounting, /preparedTransactionCount=\$\{boundedCount\(observedAdmission\.preparedTransactionCount\)\}/);
 });
 
 test('backup runbook keeps production dump hard-stopped until sequence writers are externally quiesced', () => {
