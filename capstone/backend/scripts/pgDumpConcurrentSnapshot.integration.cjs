@@ -384,6 +384,10 @@ async function main() {
   });
   const sequenceAudit = runSequenceSafetyAudit(restoreDatabaseName);
   assert.equal(sequenceAudit.count, 1, 'every synthetic user sequence must be included in the continuation audit');
+  const sequenceAuditState = await restored.query(
+    'SELECT last_value::text, is_called FROM ' + qualified(schemaName, 'progress_seq'));
+  assert.equal(sequenceAuditState.rows[0].is_called, true,
+    'sequence audit baseline follows nextval and must retain a called state');
 
   currentStage = 'restore-sequence-per-sequence-type-bounds';
   await restored.query('CREATE SEQUENCE ' + qualified(schemaName, 'a_smallint_bound_probe_seq') + ' AS bigint');
@@ -419,8 +423,10 @@ async function main() {
     stage: 'sequence-audit-rewind-rejection',
     expectedFailureCode: 'SEQUENCE_NEXT_VALUE_NOT_ABOVE_RESTORED_DATA',
   });
-  await restored.query('SELECT pg_catalog.setval($1::regclass, $2::bigint, true)', [
-    qualified(schemaName, 'progress_seq'), restoredSequenceHighWater,
+  await restored.query('SELECT pg_catalog.setval($1::regclass, $2::bigint, $3::boolean)', [
+    qualified(schemaName, 'progress_seq'),
+    sequenceAuditState.rows[0].last_value,
+    sequenceAuditState.rows[0].is_called,
   ]);
 
   currentStage = 'restore-sequence-unowned-rejection';

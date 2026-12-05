@@ -541,3 +541,12 @@ Two follow-up defects were identified. The added Windows source-contract asserti
 On that run, PostgreSQL 18 writer-barrier cases passed 12/12, writer-admission passed the exact-count assertion, writer-sequence-quiescence passed 9/9, pg_dump admission passed 7/7, and the pg_dump concurrent-snapshot scenario passed its snapshot and archive/restore assertions through the owned-sequence cleanup defect. PostgreSQL 18 Migration 026 remained skipped after the snapshot integration failed. No production connection or operation was performed.
 
 This handoff binds the correction candidate's updated artifact manifest. The production backup hard-stop, independent routine attestation, restore, migration, and deployment gates remain in force.
+
+
+## PR #57 exact-head CI follow-up — 2026-12-05 (60399ec1e72784c35f05c5e518719268dbfc9fca)
+
+Exact-head runs 47485466975 (Frontend Node 20) and 47485466990 (Pre-026 PostgreSQL 18 integration) passed. In isolated backend run 47485466962, the Windows connection-validation and backend jobs passed. The PostgreSQL 18 preflight passed 104/104 scenarios, backup-integrity passed 6/6, writer-barrier passed 12/12, writer-admission passed 16/16, writer-sequence quiescence passed 9/9, and pg_dump admission passed 7 assertions with fixture cleanup.
+
+The concurrent-snapshot restore reached the final sequence-audit digest comparison and failed because the negative rewind fixture restored the pre-nextval high-water value. The audit digest was captured after nextval, so the test left the synthetic sequence in a different state than the state being compared. The correction captures the exact audited last_value and is_called values after nextval and restores both after the negative fixture. The existing final digest equality assertion now serves as the regression check. This change is confined to the disposable PostgreSQL integration fixture; production SQL, writer admission, and the backup hard-stop are unchanged.
+
+No production connection, backup, restore, migration, credential/role change, Railway configuration change, or deployment was performed. The corrected candidate requires a new exact-head CI run.
