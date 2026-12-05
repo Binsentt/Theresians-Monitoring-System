@@ -499,3 +499,54 @@ define the database-versus-cluster boundary.
 No item in this evidence list is supplied by the disposable CI results or the
 read-only Railway inventory. No production configuration, credential,
 database, backup or migration was changed or accessed by this handover.
+
+## Point-in-time logical backup policy delta — 2026-12-05
+
+The isolated backup candidate distinguishes an MVCC-consistent logical
+snapshot from a no-loss production cutover. The new
+`CreateProductionPointInTimeSnapshotBackup` path keeps the original
+`CreateProductionBackup` hard-stop and requires a separately accepted policy,
+the existing exact-target and signed routine-review gates, and separately
+authorized production execution. It uses the exported repeatable-read snapshot
+for MVCC data, then leaves archive acceptance pending until isolated restore
+and the new pinned sequence-continuation validator both pass.
+
+The new validator is bound into the versioned backup manifest by SHA-256. It
+fails closed on user sequences that are cycling, unmapped, dependent on
+unsupported column types, outside dependent integer bounds, or unable to
+continue beyond restored values. Disposable PostgreSQL integration covers
+concurrent row snapshots, sequence high-water behavior, isolated restore, and
+unsafe sequence fixtures. These tests do not establish production writer
+quiescence, a zero-loss RPO, a routine side-effect attestation, or production
+backup acceptance. Transactions committed after the exported snapshot are
+outside this point-in-time archive. The no-loss cutover, live migration, and
+production restore gates remain unchanged.
+
+This delta and the exact resulting artifacts require their own applicable
+technical review before use. No production backup or database operation was
+performed while preparing it.
+
+## PR #57 CI follow-up — 2026-12-05
+
+This review-candidate delta keeps the production admission and backup behavior unchanged. It makes the expected-failure source-contract assertion tolerate either braced or unbraced `result.error` guards while still requiring process-error rejection, null signal, PostgreSQL exit status 3, and the expected SQL marker. It also adds bounded numeric context to the in-flight startup assertion: expected and observed remaining sessions, missing allowlisted sessions, in-flight startups, and prepared transactions. No PID, role, credential, or production evidence is emitted.
+
+The prior PostgreSQL 18 run did not preserve the actual observed session count, so the in-flight accounting cause remains undetermined until this exact-head diagnostic run. The strict expected count remains four; this delta does not change admission logic or relax the production backup hard-stop. No production connection or operation is part of this validation.
+
+## PR #57 exact-head CI follow-up — 2026-12-05
+
+Exact-head run `47484269434` on `399c5e49cb8ed221bcce568bf1ac2540c9155805` verified the corrected spawn-error contract on the backend path, and the PostgreSQL 18 writer-admission test reached and passed the strict `remainingSessionCount = 4` assertion. The earlier failure's actual count remains unknown; this passing run does not establish why that earlier sample differed.
+
+Two follow-up defects were identified. The added Windows source-contract assertions initially read the in-flight startup block from the snapshot integration string instead of the dedicated writer-admission source; the test now reads the correct file. The PostgreSQL 18 snapshot integration then exposed a fixture-cleanup `42P01`: after `ALTER SEQUENCE ... OWNED BY`, dropping the owning table automatically removes the sequence, so the subsequent explicit `DROP SEQUENCE` was redundant. All affected owned-sequence fixtures now remove only the owning table, and each cleanup has a distinct stage. The production SQL and writer-admission implementation are unchanged.
+
+On that run, PostgreSQL 18 writer-barrier cases passed 12/12, writer-admission passed the exact-count assertion, writer-sequence-quiescence passed 9/9, pg_dump admission passed 7/7, and the pg_dump concurrent-snapshot scenario passed its snapshot and archive/restore assertions through the owned-sequence cleanup defect. PostgreSQL 18 Migration 026 remained skipped after the snapshot integration failed. No production connection or operation was performed.
+
+This handoff binds the correction candidate's updated artifact manifest. The production backup hard-stop, independent routine attestation, restore, migration, and deployment gates remain in force.
+
+
+## PR #57 exact-head CI follow-up — 2026-12-05 (60399ec1e72784c35f05c5e518719268dbfc9fca)
+
+Exact-head runs 47485466975 (Frontend Node 20) and 47485466990 (Pre-026 PostgreSQL 18 integration) passed. In isolated backend run 47485466962, the Windows connection-validation and backend jobs passed. The PostgreSQL 18 preflight passed 104/104 scenarios, backup-integrity passed 6/6, writer-barrier passed 12/12, writer-admission passed 16/16, writer-sequence quiescence passed 9/9, and pg_dump admission passed 7 assertions with fixture cleanup.
+
+The concurrent-snapshot restore reached the final sequence-audit digest comparison and failed because the negative rewind fixture restored the pre-nextval high-water value. The audit digest was captured after nextval, so the test left the synthetic sequence in a different state than the state being compared. The correction captures the exact audited last_value and is_called values after nextval and restores both after the negative fixture. The existing final digest equality assertion now serves as the regression check. This change is confined to the disposable PostgreSQL integration fixture; production SQL, writer admission, and the backup hard-stop are unchanged.
+
+No production connection, backup, restore, migration, credential/role change, Railway configuration change, or deployment was performed. The corrected candidate requires a new exact-head CI run.

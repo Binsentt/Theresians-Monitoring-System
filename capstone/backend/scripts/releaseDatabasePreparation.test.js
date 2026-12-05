@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { REQUIRED_SCHEMA } = require('../database/startupSchemaReadiness');
+const { PRE026_REQUIRED_SCHEMA } = require('../database/pre026LimitedReadiness');
 const { RELEASE_MIGRATIONS, migrationChecksum } = require('../releaseMigrations');
 
 const scripts = __dirname;
@@ -310,7 +311,9 @@ test('pre-migration 026 SQL matches current source metadata and stays metadata-o
   assert.match(sql, /migration 024 is pending/i);
   assert.match(sql, /migration 026 is the expected pending migration/i);
   assert.match(sql, /partial or incompatible migration 026 objects exist/i);
-  assert.match(sql, /17 tables and 269 columns/i);
+  assert.match(sql, /17 tables and 274 columns/i);
+  assert.match(sql, /AS auth_types_ok \\gset/);
+  assert.doesNotMatch(sql, /AS auth_types_ok \\\\gset/);
   assert.doesNotMatch(sql, /^\s*(?:INSERT\s+INTO|UPDATE\s+\S|DELETE\s+FROM|TRUNCATE\b|CREATE\b|ALTER\b|DROP\b)\b/im);
   assert.doesNotMatch(sql, /SELECT\s+.+\s+FROM\s+public\.(?:accounts|game_results|playtime_sessions)\b/is);
 
@@ -334,12 +337,41 @@ test('pre-migration 026 SQL matches current source metadata and stays metadata-o
   const requiredColumns = [...columnsSection[1].matchAll(/\('([^']+)', '([^']+)'\)/g)]
     .map(([, table, column]) => `${table}.${column}`)
     .sort();
-  const expectedColumns = Object.entries(REQUIRED_SCHEMA)
-    .filter(([table]) => table !== 'game_progress_save_commits')
+  const expectedColumns = Object.entries(PRE026_REQUIRED_SCHEMA)
     .flatMap(([table, columns]) => columns.map((column) => `${table}.${column}`))
     .sort();
-  assert.equal(expectedColumns.length, 269);
+  assert.equal(expectedColumns.length, 274);
   assert.deepEqual(requiredColumns, expectedColumns);
+
+  const backupSql = read('backup-release-state-preflight.sql');
+  const backupColumnsSection = backupSql.match(/expected_pre026_columns\(table_name, column_name\) AS \(\s*VALUES([\s\S]*?)\), pre026_schema_contract/);
+  assert.ok(backupColumnsSection, 'the backup classifier pre-026 column manifest must be present');
+  const backupColumns = [...backupColumnsSection[1].matchAll(/\('([^']+)', '([^']+)'\)/g)]
+    .map(([, table, column]) => `${table}.${column}`)
+    .sort();
+  assert.deepEqual(backupColumns, expectedColumns);
+  assert.match(backupSql, /present_column_count\s*=\s*274/);
+
+  assert.match(sql, /SELECT NOT EXISTS \(SELECT 1 FROM type_mismatches\) AS core_types_ok,\s*NOT EXISTS \(SELECT 1 FROM auth_type_mismatches\) AS auth_types_ok \\gset/i,
+    'core and OTP type results must be captured within the CTE statement scope');
+  const preflightHarness = read('run-preflight-postgres-harness.cjs');
+  assert.match(preflightHarness, /020_add_auth_otp_challenge_security\.sql/,
+    'the disposable pre-026 schema must apply the source Migration 020 that creates the OTP contract');
+
+  const expectedAuthTypes = [
+    ['otp_code_hash', 'character varying(128)'],
+    ['otp_purpose', 'character varying(40)'],
+    ['otp_attempts', 'integer'],
+    ['otp_sent_at', 'timestamp with time zone'],
+    ['otp_challenge_id', 'character varying(64)'],
+  ];
+  for (const preflightSql of [sql, backupSql]) {
+    const authTypesSection = preflightSql.match(/expected_auth_types\(column_name, expected_data_type\) AS \(\s*VALUES([\s\S]*?)\), (?:pre026_)?auth_type_mismatches/);
+    assert.ok(authTypesSection, 'the exact migration-020 authentication type manifest must be present');
+    const authTypes = [...authTypesSection[1].matchAll(/\('([^']+)',\s*'([^']+)'\)/g)]
+      .map(([, column, type]) => [column, type]);
+    assert.deepEqual(authTypes, expectedAuthTypes);
+  }
 });
 
 
@@ -816,10 +848,98 @@ test('backup reviewer use registry rejects replay and is atomically create-new',
   assert.match(script, /useReceiptSha256/);
 });
 
+test('point-in-time backup is separately gated and the legacy full-fence action stays stopped', () => {
+  const script = read('backup-restore-rehearsal.ps1');
+  assert.match(script, /CreateProductionPointInTimeSnapshotBackup/);
+  assert.match(script, /AcceptPointInTimeSnapshotPolicy/);
+  assert.match(script, /if \(\$Action -eq 'CreateProductionBackup'\)\s*\{\s*throw 'STOP: legacy production backup remains disabled/i);
+  assert.match(script, /sourceSequenceStatePolicy = 'RESTORE_VALIDATED_SEQUENCE_CONTINUATION_V1'/);
+  assert.match(script, /No-loss cutover, migration, and live[- ]database replacement remain blocked/i);
+});
+
+test('isolated restore runs the pinned sequence audit before reporting successful acceptance', () => {
+  const script = read('backup-restore-rehearsal.ps1');
+  const restoreInvocation = script.indexOf('& $PgRestorePath @restoreArguments');
+  const sequenceAudit = script.indexOf('Invoke-BackupSequenceSafetyAudit $RestoreServiceName $restoreRole', restoreInvocation);
+  const acceptedOutput = script.indexOf('RESTORE_SEQUENCE_SAFETY=PASS', sequenceAudit);
+  assert.ok(restoreInvocation >= 0 && sequenceAudit > restoreInvocation && acceptedOutput > sequenceAudit,
+    'restore must validate sequence continuation before emitting its pass marker');
+  assert.match(script, /backup-sequence-safety-validation\.sql/);
+  assert.match(script, /sequenceSafetyValidatorSha256/);
+  assert.match(script, /format -cne 'theresians-logical-backup-manifest-v4'/);
+});
+
+test('restored-sequence audit rejects a next value outside each dependent integer column range', () => {
+  const sql = read('backup-sequence-safety-validation.sql');
+  const integration = read('pgDumpConcurrentSnapshot.integration.cjs');
+  assert.match(sql, /BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY/);
+  assert.match(sql, /dependent_type_minimum := NULL;[\s\S]*dependent_type_maximum := NULL;/);
+  assert.match(sql, /SEQUENCE_NEXT_VALUE_OUTSIDE_DEPENDENT_COLUMN_RANGE/);
+  assert.match(sql, /column_type_oid\s*=\s*21[\s\S]*-32768[\s\S]*32767/);
+  assert.match(sql, /column_type_oid\s*=\s*23[\s\S]*-2147483648[\s\S]*2147483647/);
+  assert.match(sql, /column_type_oid\s*=\s*20[\s\S]*-9223372036854775808[\s\S]*9223372036854775807/);
+  assert.match(integration, /a_smallint_bound_probe_seq[\s\S]*z_bigint_bound_probe_seq[\s\S]*SEQUENCE_TYPE_BOUNDS_RESET_BETWEEN_SEQUENCES=PASS/);
+  assert.equal([...integration.matchAll(/^\s*console\.log\('SEQUENCE_TYPE_BOUNDS_RESET_BETWEEN_SEQUENCES=PASS'\);$/gm)].length, 1,
+    'the sequence-bound regression must emit its success marker exactly once');
+});
+
+test('sequence audit target mismatch stops psql with a nonzero status', () => {
+  const sql = read('backup-sequence-safety-validation.sql');
+  const integration = read('pgDumpConcurrentSnapshot.integration.cjs');
+  const writerAdmission = read('writerAdmission.integration.cjs');
+  const targetGate = sql.slice(0, sql.indexOf('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'));
+  assert.match(targetGate, /\\set ON_ERROR_STOP on/i);
+  assert.match(targetGate, /BACKUP_SEQUENCE_SAFETY=FAIL\|TARGET_OR_SERVER_IDENTITY_MISMATCH/);
+  assert.match(targetGate, /SELECT\s+1\s*\/\s*0\s*;/,
+    'the target mismatch branch must make psql exit nonzero instead of relying on a quit status argument');
+  assert.doesNotMatch(targetGate, /\\quit\s+3\b/,
+    'psql \\quit does not accept an exit status');
+  const expectedFailureBlock = integration.match(/if\s*\(options\.expectedFailureCode\)\s*\{([\s\S]{0,1400}?)\n\s*return null;\s*\n\s*\}/);
+  assert.ok(expectedFailureBlock, 'expected SQL failure handling must have a bounded, inspectable source block');
+  assert.match(expectedFailureBlock[1], /if\s*\(\s*result\.error\s*\)\s*(?:\{\s*)?throw\b/,
+    'a spawn error or timeout must not be accepted as an expected SQL validation failure');
+  assert.match(expectedFailureBlock[1], /assert\.equal\(result\.signal,\s*null,/ ,
+    'a signal-terminated psql process must not satisfy an expected failure case');
+  assert.match(expectedFailureBlock[1], /assert\.equal\(result\.status,\s*3,/ ,
+    'expected SQL validation errors must return psql ON_ERROR_STOP status 3');
+  assert.match(integration, /expectedFailureCode:\s*'TARGET_OR_SERVER_IDENTITY_MISMATCH'/);
+  assert.match(integration, /TARGET_OR_SERVER_IDENTITY_MISMATCH[\s\S]*result\.stdout/,
+    'the integration must validate the target mismatch marker from stdout');
+  const startupAccountingStart = writerAdmission.indexOf("stage = 'in-flight-startup-accounting';");
+  const startupAccountingEnd = writerAdmission.indexOf("stage = 'all-normal-admissions-denied';", startupAccountingStart);
+  assert.ok(startupAccountingStart >= 0 && startupAccountingEnd > startupAccountingStart,
+    'the in-flight startup accounting scenario must remain present');
+  const startupAccounting = writerAdmission.slice(startupAccountingStart, startupAccountingEnd);
+  assert.match(writerAdmission, /function boundedCount\(value\)\s*\{\s*return Number\.isSafeInteger\(value\) && value >= 0 \? String\(value\) : 'invalid';\s*\}/);
+  assert.match(startupAccounting, /assert\.equal\(observedAdmission\.remainingSessionCount,\s*4,/);
+  assert.match(startupAccounting, /expectedRemainingSessionCount=4/);
+  assert.match(startupAccounting, /observedRemainingSessionCount=\$\{boundedCount\(observedAdmission\.remainingSessionCount\)\}/);
+  assert.match(startupAccounting, /missingAllowedSessionCount=\$\{boundedCount\(observedAdmission\.missingAllowedSessionCount\)\}/);
+  assert.match(startupAccounting, /inFlightStartupCount=\$\{boundedCount\(observedAdmission\.inFlightStartupCount\)\}/);
+  assert.match(startupAccounting, /preparedTransactionCount=\$\{boundedCount\(observedAdmission\.preparedTransactionCount\)\}/);
+  const cleanupStages = [
+    ['restore-sequence-per-sequence-type-bounds-cleanup', ['a_smallint_bound_probe_seq', 'z_bigint_bound_probe_seq']],
+    ['restore-sequence-dependent-type-cleanup', ['text_probe_seq']],
+    ['restore-sequence-dependent-range-cleanup', ['smallint_probe_seq']],
+  ];
+  for (const [stageName, ownedSequenceNames] of cleanupStages) {
+    const stageStart = integration.indexOf(`currentStage = '${stageName}';`);
+    const nextStage = integration.indexOf("currentStage = '", stageStart + 1);
+    assert.ok(stageStart >= 0 && nextStage > stageStart, `owned-sequence cleanup stage is required: ${stageName}`);
+    const cleanupBlock = integration.slice(stageStart, nextStage);
+    assert.match(cleanupBlock, /DROP TABLE/);
+    for (const sequenceName of ownedSequenceNames) {
+      assert.doesNotMatch(cleanupBlock, new RegExp('DROP SEQUENCE[^\\n]*' + sequenceName),
+        'dropping an OWNED BY table must not be followed by a redundant sequence drop');
+    }
+  }
+});
+
 test('backup runbook keeps production dump hard-stopped until sequence writers are externally quiesced', () => {
   const script = read('backup-restore-rehearsal.ps1');
   const runbook = fs.readFileSync(path.join(scripts, '../docs/database-release-preparation-operator-runbook.md'), 'utf8');
-  assert.match(script, /production backup remains disabled[\s\S]*sequence state is non-MVCC/i);
+  assert.match(script, /legacy production backup remains disabled[\s\S]*sequence state is non-MVCC/i);
+  assert.match(script, /CreateProductionPointInTimeSnapshotBackup/);
   assert.match(runbook, /Website API replicas/i);
   assert.match(runbook, /in-process question-generation/i);
   assert.match(runbook, /administrative sessions/i);
@@ -861,9 +981,9 @@ test('backup restore readiness is separate from archive integrity and source ide
   assert.match(script, /Invoke-ReleaseStateAudit/);
   assert.match(script, /UNVERIFIED/);
   assert.doesNotMatch(script, /release_ledger_row_count.*?!==\s*'9'/s);
-  assert.match(script, /restored aggregate manifests matched the stored pre-dump reference/i);
-  assert.match(script, /MVCC source snapshot consistency: PASS/i);
-  assert.match(script, /sequence state remains subject to external write-quiescence/i);
+  assert.match(script, /isolated restore, snapshot integrity, and restored sequence-continuation audit completed/i);
+  assert.match(script, /MVCC schema\/table\/large-object snapshot consistency: PASS/i);
+  assert.match(script, /does not establish no-loss cutover or migration quiescence/i);
   assert.match(script, /Archive integrity and migration readiness are separate results/i);
   assert.doesNotMatch(script, /ExpectedSourceCommit\s*=/);
   assert.doesNotMatch(script, /release_ledger_row_count/);
@@ -934,13 +1054,13 @@ test('backup content integrity uses read-only aggregate manifests and compares r
   assert.doesNotMatch(sql, /^\s*(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|CALL)\b/im);
   assert.match(script, /sourceContentIntegrityBeforeDump\s*=\s*\$beforeIntegrity/);
   assert.match(script, /sourceContentIntegrityAfterDump\s*=\s*\$afterIntegrity/);
-  assert.match(script, /Test-ContentIntegrityEqual \$beforeIntegrity \$afterIntegrity/);
-  assert.match(script, /Test-ContentIntegrityEqual \$sourceIntegrity \$restoredIntegrity/);
+  assert.match(script, /Test-ContentSnapshotIntegrityEqual \$beforeIntegrity \$afterIntegrity/);
+  assert.match(script, /Test-ContentSnapshotIntegrityEqual \$sourceIntegrity \$restoredIntegrity/);
   assert.match(script, /retain the archive as unverified/);
-  assert.match(script, /isolated restore aggregate integrity does not match the source manifest/);
+  assert.match(script, /isolated restore schema, table, or large-object snapshot integrity does not match the stored snapshot/);
   assert.match(script, /sourceContentSnapshotPolicy = 'SHARED_EXPORTED_REPEATABLE_READ_SNAPSHOT_FOR_MVCC_DATA'/);
-  assert.match(script, /sourceContentSnapshotWarning = 'The aggregate manifests and pg_dump import one exported repeatable-read snapshot/);
-  assert.match(script, /production backup remains disabled[\s\S]*sequence state is non-MVCC and requires a separately reviewed, externally enforced write-quiescence procedure/i);
+  assert.match(script, /sourceContentSnapshotWarning = 'MVCC schema, table, and large-object data are bound to the exported repeatable-read snapshot/);
+  assert.match(script, /legacy production backup remains disabled[\s\S]*sequence state is non-MVCC/i);
   assert.match(script, /sourceContentSnapshotPolicy -cne 'SHARED_EXPORTED_REPEATABLE_READ_SNAPSHOT_FOR_MVCC_DATA'/);
   assert.match(harness, /invokeBackupContentIntegrity/);
   assert.match(harness, /TQ_EXPECTED_POSTGRES_MAJOR === '18'/);
@@ -1055,7 +1175,7 @@ test('backup state classifier enforces the exact ledger and current 026 schema c
     'the ledger primary-key backing index must be valid and ready');
   assert.match(sql, /pg_get_expr[\s\S]*applied_at|applied_at[\s\S]*pg_get_expr/,
     'ledger applied_at must retain its canonical default expression');
-  assert.match(sql, /present_table_count\s*=\s*17[\s\S]*present_column_count\s*=\s*269/,
+  assert.match(sql, /present_table_count\s*=\s*17[\s\S]*present_column_count\s*=\s*274/,
     'pre-026 readiness must include the complete current-main schema baseline');
   assert.match(sql, /teacher_class_assignments_validate_teacher/,
     'pre-026 readiness must include the required enabled teacher-assignment trigger');
@@ -1068,7 +1188,7 @@ test('backup state classifier enforces the exact ledger and current 026 schema c
 });
 
 
-test('backup classifier mirrors the canonical 269-column and core-type manifests', () => {
+test('backup classifier mirrors the canonical 274-column and core-type manifests', () => {
   const source = read('release-migration-026-prerequisite-preflight.sql');
   const backup = read('backup-release-state-preflight.sql');
   const manifestRows = (text, ctePattern, tuplePattern) => {
@@ -1086,7 +1206,7 @@ test('backup classifier mirrors the canonical 269-column and core-type manifests
     /expected_pre026_columns\(table_name, column_name\) AS \(\s*VALUES([\s\S]*?)\), pre026_schema_contract/,
     /\('([^']+)',\s*'([^']+)'\)/g,
   );
-  assert.equal(sourceColumns.length, 269);
+  assert.equal(sourceColumns.length, 274);
   assert.deepEqual(backupColumns, sourceColumns);
 
   const sourceTypes = manifestRows(
@@ -1358,7 +1478,7 @@ test('synthetic HBA SQL errors expose only a bounded SQLSTATE diagnostic categor
   );
 });
 
-test('backup source audits and pg_dump share one exported snapshot while sequence state remains write-quiescence gated', () => {
+test('backup source audits and pg_dump share one exported snapshot while cutover remains separately write-quiescence gated', () => {
   const script = read('backup-restore-rehearsal.ps1');
   const integritySql = read('backup-restore-integrity-preflight.sql');
   const harness = read('run-preflight-postgres-harness.cjs');
@@ -1367,8 +1487,9 @@ test('backup source audits and pg_dump share one exported snapshot while sequenc
   assert.match(script, /pg_export_snapshot\(\)/);
   assert.match(script, /--snapshot=/);
   assert.match(script, /finally[\s\S]*?Stop-ExportedBackupSnapshot/);
-  assert.match(script, /sequence state[^\r\n]*(?:not|does not)[^\r\n]*MVCC/i);
-  assert.match(script, /production backup remains disabled[\s\S]*sequence/i);
+  assert.match(script, /sequence state is non-MVCC/i);
+  assert.match(script, /legacy production backup remains disabled[\s\S]*sequence/i);
+  assert.match(script, /no-loss cutover/i);
   assert.match(integritySql, /BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;/);
   assert.match(integritySql, /\bSET TRANSACTION SNAPSHOT :'snapshot_id';/);
   assert.match(harness, /postgres-exported-snapshot\.integration\.cjs/);

@@ -19,6 +19,10 @@ let cleanup = 'not-started';
 
 function passed(message) { count += 1; console.log(`PASS: ${message}`); }
 
+function boundedCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? String(value) : 'invalid';
+}
+
 async function clientFor(database, user = 'postgres') {
   // Candidate guard must precede loading the driver or connecting.
   candidate.assertCiEnvironment();
@@ -314,7 +318,16 @@ async function main() {
     const delayedOutcome = await delayedResult;
     assert.equal(delayedOutcome.connected, true, 'a startup that passed the flag check before closure can finish after closure');
     await delayed.query('SELECT 1');
-    assert.equal((await candidate.inspectAdmission(control)).remainingSessionCount, 4);
+    const observedAdmission = await candidate.inspectAdmission(control);
+    const accountingContext = [
+      'expectedRemainingSessionCount=4',
+      `observedRemainingSessionCount=${boundedCount(observedAdmission.remainingSessionCount)}`,
+      `missingAllowedSessionCount=${boundedCount(observedAdmission.missingAllowedSessionCount)}`,
+      `inFlightStartupCount=${boundedCount(observedAdmission.inFlightStartupCount)}`,
+      `preparedTransactionCount=${boundedCount(observedAdmission.preparedTransactionCount)}`,
+    ].join(' ');
+    assert.equal(observedAdmission.remainingSessionCount, 4,
+      'pre-gate startup must be reflected in exact admission accounting; ' + accountingContext);
     await end(delayed);
     passed('startup lock blocks readiness before pg_stat_activity publication; a pre-gate connection can finish after closure');
 

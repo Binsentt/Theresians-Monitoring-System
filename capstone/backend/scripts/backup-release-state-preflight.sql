@@ -345,8 +345,13 @@ WITH expected(version, filename, source_sha256) AS (
     ('accounts', 'mobile_number'),
     ('accounts', 'must_change_password'),
     ('accounts', 'name'),
+    ('accounts', 'otp_attempts'),
+    ('accounts', 'otp_challenge_id'),
     ('accounts', 'otp_code'),
+    ('accounts', 'otp_code_hash'),
     ('accounts', 'otp_expires_at'),
+    ('accounts', 'otp_purpose'),
+    ('accounts', 'otp_sent_at'),
     ('accounts', 'parent_id'),
     ('accounts', 'password'),
     ('accounts', 'progress_archive_reason'),
@@ -614,6 +619,9 @@ WITH expected(version, filename, source_sha256) AS (
   VALUES
 ('accounts','id','integer'),('accounts','game_student_id','character varying'),
     ('accounts','current_learning_cycle_version','integer'),('accounts','session_version','integer'),
+    ('accounts','otp_code_hash','character varying'),('accounts','otp_purpose','character varying'),
+    ('accounts','otp_attempts','integer'),('accounts','otp_sent_at','timestamp with time zone'),
+    ('accounts','otp_challenge_id','character varying'),
     ('activity_logs','id','integer'),('activity_logs','student_id','integer'),
     ('activity_logs','activity_timestamp','timestamp with time zone'),
     ('game_results','id','integer'),('game_results','resolved_student_id','integer'),
@@ -637,13 +645,33 @@ WITH expected(version, filename, source_sha256) AS (
   LEFT JOIN pg_catalog.pg_type AS data_type ON data_type.oid = attribute.atttypid
   WHERE attribute.attname IS NULL OR data_type.oid IS NULL
      OR pg_catalog.format_type(data_type.oid, NULL) IS DISTINCT FROM expected.expected_data_type
+), expected_auth_types(column_name, expected_data_type) AS (
+  VALUES
+    ('otp_code_hash', 'character varying(128)'),
+    ('otp_purpose', 'character varying(40)'),
+    ('otp_attempts', 'integer'),
+    ('otp_sent_at', 'timestamp with time zone'),
+    ('otp_challenge_id', 'character varying(64)')
+), pre026_auth_type_mismatches AS (
+  SELECT expected.column_name
+  FROM expected_auth_types AS expected
+  LEFT JOIN pg_catalog.pg_namespace AS namespace ON namespace.nspname = 'public'
+  LEFT JOIN pg_catalog.pg_class AS relation
+    ON relation.relnamespace = namespace.oid AND relation.relname = 'accounts'
+   AND relation.relkind IN ('r', 'p')
+  LEFT JOIN pg_catalog.pg_attribute AS attribute
+    ON attribute.attrelid = relation.oid AND attribute.attname = expected.column_name
+   AND attribute.attnum > 0 AND NOT attribute.attisdropped
+  WHERE attribute.attname IS NULL
+     OR pg_catalog.format_type(attribute.atttypid, attribute.atttypmod) IS DISTINCT FROM expected.expected_data_type
 ), pre026_schema_ok AS (
   SELECT
     schema_contract.present_table_count = 17
-    AND schema_contract.present_column_count = 269
+    AND schema_contract.present_column_count = 274
     AND schema_contract.missing_table_column_count = 0
     AND schema_contract.missing_column_count = 0
     AND NOT EXISTS (SELECT 1 FROM pre026_type_mismatches)
+    AND NOT EXISTS (SELECT 1 FROM pre026_auth_type_mismatches)
     AND COALESCE((
       SELECT data_type.oid = 'pg_catalog.varchar'::regtype
          AND attribute.atttypmod = 12

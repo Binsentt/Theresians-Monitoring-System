@@ -105,6 +105,71 @@ function runPgTool(program, args, database, stage) {
   return result.stdout || '';
 }
 
+function formatSequenceAuditFailureContext(result) {
+  const processResult = result && typeof result === 'object' ? result : {};
+  const status = Number.isInteger(processResult.status) ? String(processResult.status) : 'NONE';
+  const signal = typeof processResult.signal === 'string' && /^[A-Z0-9]+$/i.test(processResult.signal)
+    ? processResult.signal.toUpperCase() : 'NONE';
+  const spawnCode = processResult.error && typeof processResult.error.code === 'string' && /^[A-Z0-9]+$/i.test(processResult.error.code)
+    ? processResult.error.code.toUpperCase() : 'NONE';
+  const stderr = String(processResult.stderr || '')
+    .replace(/(?:postgres(?:ql)?:\/\/)[^\s'"]+/gi, '[redacted-connection-string]')
+    .replace(/\b(?:password|passwd|passfile|sslkey|sslcert|token|secret)\s*[=:]\s*[^\s,;]+/gi, '[redacted-secret]')
+    .replace(/(?:[A-Za-z]:\\|\/tmp\/)[^\s,;]*/g, '[local-path]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .slice(0, 220);
+  return 'exitStatus=' + status + '; signal=' + signal + '; spawnErrorCode=' + spawnCode + '; stderr=' + (stderr || 'NONE');
+}
+
+function runSequenceSafetyAudit(database, options = {}) {
+  currentStage = options.stage || 'restore-sequence-safety-audit';
+  const expectedDatabase = options.expectedDatabase || database;
+  const sqlPath = path.join(__dirname, 'backup-sequence-safety-validation.sql');
+  const result = spawnSync('psql', [
+    '--no-password', '--dbname=host=127.0.0.1 port=5432 user=postgres dbname=' + database,
+    '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
+    '-v', 'expected_database=' + expectedDatabase,
+    '-v', 'expected_role=postgres',
+    '-v', 'expected_server_address=127.0.0.1',
+    '-v', 'expected_server_port=5432',
+    '-f', sqlPath,
+  ], {
+    cwd: tempDirectory,
+    env: toolEnv(database),
+    encoding: 'utf8',
+    timeout: 30000,
+    maxBuffer: 1024 * 1024,
+    shell: false,
+    windowsHide: true,
+  });
+
+  if (options.expectedFailureCode) {
+    if (result.error) {
+      throw Object.assign(new Error('sequence audit psql process failed; ' + formatSequenceAuditFailureContext(result)), { cause: result.error });
+    }
+    assert.equal(result.signal, null, 'a signal-terminated sequence audit is a process failure, not an expected rejection; ' + formatSequenceAuditFailureContext(result));
+    assert.equal(result.status, 3, 'an ON_ERROR_STOP SQL rejection must return psql status 3; ' + formatSequenceAuditFailureContext(result));
+    if (options.expectedFailureCode === 'TARGET_OR_SERVER_IDENTITY_MISMATCH') {
+      assert.match(String(result.stdout || ''),
+        /BACKUP_SEQUENCE_SAFETY=FAIL\|TARGET_OR_SERVER_IDENTITY_MISMATCH/);
+    } else {
+      assert.match(String(result.stderr || ''),
+        new RegExp('TQ_BACKUP_SEQUENCE_UNSAFE:' + options.expectedFailureCode));
+    }
+    return null;
+  }
+
+  if (result.error) {
+      throw Object.assign(new Error('sequence audit psql process failed; ' + formatSequenceAuditFailureContext(result)), { cause: result.error });
+    }
+  assert.equal(result.status, 0, 'restored sequence validation must complete without error; ' + formatSequenceAuditFailureContext(result));
+  const markerLines = String(result.stdout || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  assert.equal(markerLines.length, 1, 'sequence audit must return exactly one result marker');
+  const marker = /^BACKUP_SEQUENCE_SAFETY=PASS\|(0|[1-9][0-9]*)\|([a-f0-9]{64})$/.exec(markerLines[0]);
+  assert.ok(marker, 'sequence audit marker must include a count and SHA-256 digest');
+  return { count: Number(marker[1]), sha256: marker[2] };
+}
+
 function startDump(database, file, snapshot) {
   const args = [
     '--format=custom', '--compress=0', '--no-owner', '--no-privileges', '--verbose',
@@ -310,6 +375,112 @@ async function main() {
   const next = await restored.query('SELECT nextval(' + "'" + qualified(schemaName, 'progress_seq').replace(/'/g, "''") + "'" + '::regclass)::text AS value');
   assert.ok(Number(next.rows[0].value) > Number(keys.rows[0].max_id),
     'restored sequence must continue beyond every restored primary key');
+
+  currentStage = 'restore-sequence-safety-audit';
+  runSequenceSafetyAudit(restoreDatabaseName, {
+    expectedDatabase: 'tq_wrong_target_' + SENTINEL.slice(0, 12),
+    stage: 'sequence-audit-target-binding',
+    expectedFailureCode: 'TARGET_OR_SERVER_IDENTITY_MISMATCH',
+  });
+  const sequenceAudit = runSequenceSafetyAudit(restoreDatabaseName);
+  assert.equal(sequenceAudit.count, 1, 'every synthetic user sequence must be included in the continuation audit');
+  const sequenceAuditState = await restored.query(
+    'SELECT last_value::text, is_called FROM ' + qualified(schemaName, 'progress_seq'));
+  assert.equal(sequenceAuditState.rows[0].is_called, true,
+    'sequence audit baseline follows nextval and must retain a called state');
+
+  currentStage = 'restore-sequence-per-sequence-type-bounds';
+  await restored.query('CREATE SEQUENCE ' + qualified(schemaName, 'a_smallint_bound_probe_seq') + ' AS bigint');
+  await restored.query('CREATE TABLE ' + qualified(schemaName, 'a_smallint_bound_probe') +
+    ' (id smallint NOT NULL DEFAULT nextval(' + "'" + qualified(schemaName, 'a_smallint_bound_probe_seq').replace(/'/g, "''") + "'" + '::regclass)::smallint)');
+  await restored.query('ALTER SEQUENCE ' + qualified(schemaName, 'a_smallint_bound_probe_seq') +
+    ' OWNED BY ' + qualified(schemaName, 'a_smallint_bound_probe') + '.id');
+  await restored.query('SELECT pg_catalog.setval($1::regclass, 10, true)', [
+    qualified(schemaName, 'a_smallint_bound_probe_seq'),
+  ]);
+  await restored.query('CREATE SEQUENCE ' + qualified(schemaName, 'z_bigint_bound_probe_seq') + ' AS bigint');
+  await restored.query('CREATE TABLE ' + qualified(schemaName, 'z_bigint_bound_probe') +
+    ' (id bigint NOT NULL DEFAULT nextval(' + "'" + qualified(schemaName, 'z_bigint_bound_probe_seq').replace(/'/g, "''") + "'" + '::regclass))');
+  await restored.query('ALTER SEQUENCE ' + qualified(schemaName, 'z_bigint_bound_probe_seq') +
+    ' OWNED BY ' + qualified(schemaName, 'z_bigint_bound_probe') + '.id');
+  await restored.query('SELECT pg_catalog.setval($1::regclass, 32768, true)', [
+    qualified(schemaName, 'z_bigint_bound_probe_seq'),
+  ]);
+  const perSequenceBoundsAudit = runSequenceSafetyAudit(restoreDatabaseName, { stage: 'sequence-audit-per-sequence-bounds' });
+  assert.equal(perSequenceBoundsAudit.count, 3,
+    'each sequence must use its own dependent-column range rather than retaining another sequence type bound');
+  currentStage = 'restore-sequence-per-sequence-type-bounds-cleanup';
+  await restored.query('DROP TABLE ' + qualified(schemaName, 'a_smallint_bound_probe'));
+  
+  await restored.query('DROP TABLE ' + qualified(schemaName, 'z_bigint_bound_probe'));
+  
+
+  currentStage = 'restore-sequence-rewind-rejection';
+  await restored.query('SELECT pg_catalog.setval($1::regclass, $2::bigint, false)', [
+    qualified(schemaName, 'progress_seq'), keys.rows[0].max_id,
+  ]);
+  runSequenceSafetyAudit(restoreDatabaseName, {
+    stage: 'sequence-audit-rewind-rejection',
+    expectedFailureCode: 'SEQUENCE_NEXT_VALUE_NOT_ABOVE_RESTORED_DATA',
+  });
+  await restored.query('SELECT pg_catalog.setval($1::regclass, $2::bigint, $3::boolean)', [
+    qualified(schemaName, 'progress_seq'),
+    sequenceAuditState.rows[0].last_value,
+    sequenceAuditState.rows[0].is_called,
+  ]);
+
+  currentStage = 'restore-sequence-unowned-rejection';
+  await restored.query('CREATE SEQUENCE ' + qualified(schemaName, 'unowned_probe'));
+  runSequenceSafetyAudit(restoreDatabaseName, {
+    stage: 'sequence-audit-unowned-rejection',
+    expectedFailureCode: 'SEQUENCE_HAS_NO_DEPENDENT_INTEGER_COLUMN',
+  });
+  await restored.query('DROP SEQUENCE ' + qualified(schemaName, 'unowned_probe'));
+
+  currentStage = 'restore-sequence-cycle-rejection';
+  await restored.query('CREATE SEQUENCE ' + qualified(schemaName, 'cycle_probe') +
+    ' AS bigint MINVALUE 1 MAXVALUE 2 START WITH 1 CYCLE');
+  runSequenceSafetyAudit(restoreDatabaseName, {
+    stage: 'sequence-audit-cycle-rejection',
+    expectedFailureCode: 'CYCLING_SEQUENCE_UNSUPPORTED',
+  });
+  await restored.query('DROP SEQUENCE ' + qualified(schemaName, 'cycle_probe'));
+
+  currentStage = 'restore-sequence-dependent-type-rejection';
+  await restored.query('CREATE SEQUENCE ' + qualified(schemaName, 'text_probe_seq'));
+  await restored.query('CREATE TABLE ' + qualified(schemaName, 'text_probe') +
+    ' (id text NOT NULL DEFAULT nextval(' + "'" + qualified(schemaName, 'text_probe_seq').replace(/'/g, "''") + "'" + '::regclass)::text)');
+  await restored.query('ALTER SEQUENCE ' + qualified(schemaName, 'text_probe_seq') +
+    ' OWNED BY ' + qualified(schemaName, 'text_probe') + '.id');
+  runSequenceSafetyAudit(restoreDatabaseName, {
+    stage: 'sequence-audit-dependent-type-rejection',
+    expectedFailureCode: 'DEPENDENT_COLUMN_TYPE_UNSUPPORTED',
+  });
+  currentStage = 'restore-sequence-dependent-type-cleanup';
+  await restored.query('DROP TABLE ' + qualified(schemaName, 'text_probe'));
+  
+
+  currentStage = 'restore-sequence-dependent-range-rejection';
+  await restored.query('CREATE SEQUENCE ' + qualified(schemaName, 'smallint_probe_seq') + ' AS bigint');
+  await restored.query('CREATE TABLE ' + qualified(schemaName, 'smallint_probe') +
+    ' (id smallint NOT NULL DEFAULT nextval(' + "'" + qualified(schemaName, 'smallint_probe_seq').replace(/'/g, "''") + "'" + '::regclass)::smallint)');
+  await restored.query('ALTER SEQUENCE ' + qualified(schemaName, 'smallint_probe_seq') +
+    ' OWNED BY ' + qualified(schemaName, 'smallint_probe') + '.id');
+  await restored.query('SELECT pg_catalog.setval($1::regclass, 32767, true)', [
+    qualified(schemaName, 'smallint_probe_seq'),
+  ]);
+  runSequenceSafetyAudit(restoreDatabaseName, {
+    stage: 'sequence-audit-dependent-range-rejection',
+    expectedFailureCode: 'SEQUENCE_NEXT_VALUE_OUTSIDE_DEPENDENT_COLUMN_RANGE',
+  });
+  currentStage = 'restore-sequence-dependent-range-cleanup';
+  await restored.query('DROP TABLE ' + qualified(schemaName, 'smallint_probe'));
+  
+
+  currentStage = 'restore-sequence-safety-audit-cleanup';
+  const finalSequenceAudit = runSequenceSafetyAudit(restoreDatabaseName);
+  assert.deepEqual(finalSequenceAudit, sequenceAudit,
+    'temporary negative fixtures must not alter the validated archive sequence audit');
   await close(restored);
   fs.unlinkSync(archivePath);
 
@@ -328,6 +499,9 @@ async function main() {
   console.log('PG_DUMP_CONCURRENT_SNAPSHOT=PASS');
   console.log('CONCURRENT_INSERT_UPDATE_SNAPSHOT=PASS');
   console.log('SEQUENCE_HIGH_WATER_RESTORE=PASS');
+  console.log('RESTORE_SEQUENCE_CONTINUATION_VALIDATION=PASS; SEQUENCES=' + sequenceAudit.count + '; AUDIT_SHA256=' + sequenceAudit.sha256);
+  console.log('SEQUENCE_TYPE_BOUNDS_RESET_BETWEEN_SEQUENCES=PASS');
+  console.log('RESTORE_SEQUENCE_UNSAFE_STATES_REJECTED=PASS; CASES=5');
   console.log('RESTORED_SEQUENCE_HIGH_WATER=' + restoredSequenceHighWater);
   console.log('SOURCE_SEQUENCE_HIGH_WATER_AFTER_CONCURRENT_COMMIT=' + sourceHighWater);
   console.log('POST_SNAPSHOT_SEQUENCE_ADVANCEMENT_NOT_IN_ARCHIVE=' + String(sourceHighWater > restoredSequenceHighWater).toUpperCase());
@@ -336,7 +510,8 @@ async function main() {
   console.log('MIGRATION_026_COMPATIBILITY=SEPARATE_EXISTING_CI_INTEGRATION');
   console.log('SYNTHETIC_ARCHIVE_SHA256=' + archiveSha256);
   console.log('PRODUCTION_CONNECTIONS=0');
-  console.log('PRODUCTION_BACKUP_HARD_STOP=RETAINED');
+  console.log('PRODUCTION_BACKUP_POLICY_TEST=POINT_IN_TIME_SNAPSHOT_WITH_RESTORE_SEQUENCE_VALIDATION');
+  console.log('PRODUCTION_BACKUP_EXECUTION=NOT_ATTEMPTED; PRODUCTION_CONNECTIONS=0; NO_LOSS_CUTOVER=NOT_ESTABLISHED');
 }
 
 async function cleanup() {

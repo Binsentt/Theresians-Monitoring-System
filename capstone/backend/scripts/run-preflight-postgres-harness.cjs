@@ -474,6 +474,10 @@ function fixtureSql(mode) {
       .map((column) => `${column} ${sqlType(table, column, mode)}${column === 'id' ? ' PRIMARY KEY' : ''}`);
     statements.push(`CREATE TABLE public.${table} (${definitions.join(', ')});`);
   }
+  statements.push(fs.readFileSync(
+    require('node:path').join(__dirname, '../migrations/020_add_auth_otp_challenge_security.sql'),
+    'utf8',
+  ));
   statements.push(`
     ALTER TABLE public.student_game_progress
       ADD CONSTRAINT fixture_progress_student_fk FOREIGN KEY (student_id)
@@ -1053,11 +1057,11 @@ recordScenario('pending migration 024 stops from ledger metadata before applicat
 
 const preMigration026 = invokePreMigration026(CASES.preMigration026);
 assert.equal(preMigration026.status, 0, `valid pre-026 schema must pass using the restricted role: ${preMigration026.stderr}\n${preMigration026.stdout}`);
-assert.match(preMigration026.stdout, /Pre-migration startup contract is 17 tables and 269 columns/);
+assert.match(preMigration026.stdout, /Pre-migration startup contract is 17 tables and 274 columns/);
 assert.match(preMigration026.stdout, /Migration 026 is the expected pending migration/);
 assert.match(preMigration026.stdout, /PASS: pre-026 metadata prerequisites verified/);
 assert.doesNotMatch(preMigration026.stderr, /permission denied for table/i);
-recordScenario('pre-migration 026 baseline passes with exactly 17 tables, 269 columns, and metadata-only access');
+recordScenario('pre-migration 026 baseline passes with exactly 17 tables, 274 columns, and metadata-only access');
 
 const preMigrationStartup = invokeStartupReadiness(CASES.preMigration026);
 assert.equal(preMigrationStartup.status, 0, preMigrationStartup.stderr);

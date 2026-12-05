@@ -54,6 +54,21 @@ test('limited pre-026 contract includes the five migration-020 login columns', (
   }
 });
 
+test('limited pre-026 readiness binds the exact migration-020 OTP column types', () => {
+  const expectedTypes = [
+    ['otp_code_hash', 'character varying(128)'],
+    ['otp_purpose', 'character varying(40)'],
+    ['otp_attempts', 'integer'],
+    ['otp_sent_at', 'timestamp with time zone'],
+    ['otp_challenge_id', 'character varying(64)'],
+  ];
+  const typesSection = PRE026_SCHEMA_READINESS_SQL.match(/expected_auth_columns\(column_name, expected_type\) AS \(\s*VALUES([\s\S]*?)\), auth_type_mismatches/);
+  assert.ok(typesSection, 'the exact OTP type manifest must be present');
+  const actualTypes = [...typesSection[1].matchAll(/\('([^']+)',\s*'([^']+)'\)/g)]
+    .map(([, column, type]) => [column, type]);
+  assert.deepEqual(actualTypes, expectedTypes);
+});
+
 test('limited pre-026 readiness uses a read-only bounded transaction and verifies source-derived ledger 018-025', async () => {
   const fixture = fakePool();
   const result = await assertPre026LimitedSchemaReady(fixture.pool, { migrationDir: sourceDir });
