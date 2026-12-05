@@ -14,7 +14,7 @@ SELECT current_database() = :'expected_database'
 \if :tq_sequence_target_valid
 \else
 \echo BACKUP_SEQUENCE_SAFETY=FAIL|TARGET_OR_SERVER_IDENTITY_MISMATCH
-\quit 3
+SELECT 1 / 0;
 \endif
 
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;

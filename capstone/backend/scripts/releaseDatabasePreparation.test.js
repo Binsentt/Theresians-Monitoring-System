@@ -883,6 +883,27 @@ test('restored-sequence audit rejects a next value outside each dependent intege
     'the sequence-bound regression must emit its success marker exactly once');
 });
 
+test('sequence audit target mismatch stops psql with a nonzero status', () => {
+  const sql = read('backup-sequence-safety-validation.sql');
+  const integration = read('pgDumpConcurrentSnapshot.integration.cjs');
+  const targetGate = sql.slice(0, sql.indexOf('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'));
+  assert.match(targetGate, /\\set ON_ERROR_STOP on/i);
+  assert.match(targetGate, /BACKUP_SEQUENCE_SAFETY=FAIL\|TARGET_OR_SERVER_IDENTITY_MISMATCH/);
+  assert.match(targetGate, /SELECT\s+1\s*\/\s*0\s*;/,
+    'the target mismatch branch must make psql exit nonzero instead of relying on a quit status argument');
+  assert.doesNotMatch(targetGate, /\\quit\s+3\b/,
+    'psql \\quit does not accept an exit status');
+  assert.match(integration, /if \(options\.expectedFailureCode\)\s*\{\s*if \(result\.error\) throw/s,
+    'a spawn error or timeout must not be accepted as an expected SQL validation failure');
+  assert.match(integration, /assert\.equal\(result\.signal, null,/,
+    'a signal-terminated psql process must not satisfy an expected failure case');
+  assert.match(integration, /assert\.equal\(result\.status, 3,/,
+    'expected SQL validation errors must return psql ON_ERROR_STOP status 3');
+  assert.match(integration, /expectedFailureCode:\s*'TARGET_OR_SERVER_IDENTITY_MISMATCH'/);
+  assert.match(integration, /TARGET_OR_SERVER_IDENTITY_MISMATCH[\s\S]*result\.stdout/,
+    'the integration must validate the target mismatch marker from stdout');
+});
+
 test('backup runbook keeps production dump hard-stopped until sequence writers are externally quiesced', () => {
   const script = read('backup-restore-rehearsal.ps1');
   const runbook = fs.readFileSync(path.join(scripts, '../docs/database-release-preparation-operator-runbook.md'), 'utf8');

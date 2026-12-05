@@ -128,9 +128,16 @@ function runSequenceSafetyAudit(database, options = {}) {
   });
 
   if (options.expectedFailureCode) {
-    assert.ok(result.status !== 0, 'unsafe restored sequence state must reject the isolated restore');
-    assert.match(String(result.stderr || ''),
-      new RegExp('TQ_BACKUP_SEQUENCE_UNSAFE:' + options.expectedFailureCode));
+    if (result.error) throw Object.assign(new Error('sequence audit psql process failed'), { cause: result.error });
+    assert.equal(result.signal, null, 'a signal-terminated sequence audit is a process failure, not an expected rejection');
+    assert.equal(result.status, 3, 'an ON_ERROR_STOP SQL rejection must return psql status 3');
+    if (options.expectedFailureCode === 'TARGET_OR_SERVER_IDENTITY_MISMATCH') {
+      assert.match(String(result.stdout || ''),
+        /BACKUP_SEQUENCE_SAFETY=FAIL\|TARGET_OR_SERVER_IDENTITY_MISMATCH/);
+    } else {
+      assert.match(String(result.stderr || ''),
+        new RegExp('TQ_BACKUP_SEQUENCE_UNSAFE:' + options.expectedFailureCode));
+    }
     return null;
   }
 
@@ -353,7 +360,7 @@ async function main() {
   runSequenceSafetyAudit(restoreDatabaseName, {
     expectedDatabase: 'tq_wrong_target_' + SENTINEL.slice(0, 12),
     stage: 'sequence-audit-target-binding',
-    expectedFailureCode: 'TARGET_IDENTITY_MISMATCH',
+    expectedFailureCode: 'TARGET_OR_SERVER_IDENTITY_MISMATCH',
   });
   const sequenceAudit = runSequenceSafetyAudit(restoreDatabaseName);
   assert.equal(sequenceAudit.count, 1, 'every synthetic user sequence must be included in the continuation audit');
