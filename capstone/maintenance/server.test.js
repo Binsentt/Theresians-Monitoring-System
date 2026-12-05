@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-function request(method, url) {
+function request(method, url, requestHeaders = {}) {
   const { createMaintenanceHandler } = require('./server');
   const response = {
     headers: {},
@@ -12,7 +12,7 @@ function request(method, url) {
     setHeader(name, value) { this.headers[name.toLowerCase()] = value; },
     end(body) { this.body = body; },
   };
-  createMaintenanceHandler()({ method, url }, response);
+  createMaintenanceHandler()({ method, url, headers: requestHeaders }, response);
   return response;
 }
 
@@ -23,6 +23,8 @@ test('GET / returns a no-store temporary maintenance page with restrictive heade
   assert.equal(response.headers['cache-control'], 'no-store');
   assert.equal(response.headers['x-content-type-options'], 'nosniff');
   assert.equal(response.headers['x-frame-options'], 'DENY');
+  assert.equal(response.headers['permissions-policy'], 'camera=(), microphone=(), geolocation=()');
+  assert.equal(response.headers['referrer-policy'], 'no-referrer');
   assert.match(response.body.toString('utf8'), /temporary maintenance/i);
   assert.match(response.body.toString('utf8'), /sign-in, account services, monitoring, and game features are temporarily unavailable/i);
   assert.equal(response.headers['content-security-policy'].includes("default-src 'none'"), true);
@@ -33,6 +35,21 @@ test('HEAD / returns headers without an HTML body', () => {
   assert.equal(response.statusCode, 200);
   assert.equal(response.body, undefined);
   assert.ok(Number(response.headers['content-length']) > 0);
+});
+
+test('maintenance responses include staged HSTS only when Railway reports HTTPS', () => {
+  const httpsResponse = request('GET', '/', { 'x-forwarded-proto': 'https' });
+  assert.equal(httpsResponse.headers['strict-transport-security'], 'max-age=86400');
+
+  const httpResponse = request('GET', '/', { 'x-forwarded-proto': 'http' });
+  assert.equal(httpResponse.headers['strict-transport-security'], undefined);
+
+  const directResponse = request('GET', '/');
+  assert.equal(directResponse.headers['strict-transport-security'], undefined);
+
+  const httpsNotFound = request('GET', '/missing', { 'x-forwarded-proto': 'https' });
+  assert.equal(httpsNotFound.statusCode, 404);
+  assert.equal(httpsNotFound.headers['strict-transport-security'], 'max-age=86400');
 });
 
 test('non-GET methods are rejected without accepting a business route', () => {
