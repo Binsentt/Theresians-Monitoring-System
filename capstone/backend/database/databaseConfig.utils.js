@@ -1,9 +1,16 @@
+'use strict';
+
+const { buildDatabaseTlsOptions } = require('./databaseTlsConfig.utils');
+
 const buildDatabaseConfig = (env = process.env) => {
-  if (env.DATABASE_URL) {
-    return {
-      connectionString: env.DATABASE_URL,
-      ssl: env.DB_SSL === "true" ? { rejectUnauthorized: false } : false,
-    };
+  if (env.NODE_ENV === 'production' && !String(env.DATABASE_URL || '').trim()) {
+    throw new Error('DATABASE_URL is required in production');
+  }
+
+  const databaseUrl = String(env.DATABASE_URL || '');
+  const ssl = buildDatabaseTlsOptions(env, databaseUrl);
+  if (databaseUrl) {
+    return { connectionString: databaseUrl, ssl };
   }
 
   return {
@@ -12,9 +19,8 @@ const buildDatabaseConfig = (env = process.env) => {
     password: env.PGPASSWORD || "",
     database: env.PGDATABASE || "Capstone",
     port: Number(env.PGPORT) || 5432,
+    ...(env.DB_SSL === 'true' ? { ssl } : {}),
   };
 };
 
-module.exports = {
-  buildDatabaseConfig,
-};
+module.exports = { buildDatabaseConfig };

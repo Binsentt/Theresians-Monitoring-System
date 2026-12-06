@@ -355,7 +355,7 @@ describe('LessonQuestionManager upload and trash controls', () => {
     expect(completed.generation_completed_count).toBe(50);
   });
 
-  test('lesson generation offers only canonical topics for its selected Grade and Difficulty', async () => {
+  test('lesson upload does not require a manual Mathematics Topic selection', async () => {
     await act(async () => {
       root.render(<LessonQuestionManager />);
     });
@@ -374,7 +374,7 @@ describe('LessonQuestionManager upload and trash controls', () => {
     expect(document.body.textContent).toContain('Grade 6');
     expect(document.body.textContent).not.toContain('Grade 1-2');
     expect(document.body.textContent).toContain('Difficulty');
-    expect(getUploadModal().textContent).not.toContain('Select Mathematics topic');
+    expect(getUploadModal().textContent).not.toContain('Mathematics Topic');
     expect(selects).toHaveLength(3);
 
     await act(async () => {
@@ -394,23 +394,13 @@ describe('LessonQuestionManager upload and trash controls', () => {
       setSelectValue(getUploadModalSelects()[2], 'lesson');
     });
 
-    expect(getUploadModal().textContent).toContain('Select Mathematics topic');
-    expect(getUploadModalSelects()).toHaveLength(4);
-    expect(Array.from(getUploadModalSelects()[3].options).map((option) => option.value)).toEqual([
-      '', 'basic_addition', 'subtraction', 'shapes', 'place_value',
-    ]);
-
-    await act(async () => {
-      setSelectValue(getUploadModalSelects()[3], 'basic_addition');
-      setSelectValue(getUploadModalSelects()[1], 'Normal');
-    });
-    expect(getUploadModalSelects()[3].value).toBe('');
-    expect(Array.from(getUploadModalSelects()[3].options).map((option) => option.value)).toEqual([
-      '', 'addition', 'multiplication', 'word_problems',
-    ]);
+    expect(getUploadModal().textContent).not.toContain('Select Mathematics topic');
+    expect(getUploadModal().textContent).toContain('Topics are identified from clear headings in the uploaded lesson material.');
+    expect(getUploadModalSelects()).toHaveLength(3);
+    expect(getUploadModal().querySelector('input[name="expected_question_count"]')).toBeTruthy();
   });
 
-  test('blocks lesson generation until a canonical Mathematics topic is selected', async () => {
+  test('lesson upload submits grade, difficulty, count, and file without topic fields', async () => {
     await act(async () => root.render(<LessonQuestionManager />));
     await act(async () => clickByText(container, 'New'));
     await act(async () => clickByText(container, 'Upload File'));
@@ -426,10 +416,19 @@ describe('LessonQuestionManager upload and trash controls', () => {
       getUploadModal().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
 
-    expect(getUploadModal().textContent).toContain('Select a canonical Mathematics topic for the selected Grade and Difficulty.');
-    expect(global.fetch.mock.calls.some(([url, options]) => (
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    const uploadCall = global.fetch.mock.calls.find(([url, options]) => (
       String(url).endsWith('/api/learning-files/upload') && options?.method === 'POST'
-    ))).toBe(false);
+    ));
+    expect(uploadCall).toBeTruthy();
+    const payload = uploadCall[1].body;
+    expect(payload.get('grade_level')).toBe('Grade 1');
+    expect(payload.get('difficulty')).toBe('Easy');
+    expect(payload.get('expected_question_count')).toBe('3');
+    expect(payload.get('file').name).toBe('untagged-lesson.pdf');
+    expect(payload.get('topic_id')).toBeNull();
+    expect(payload.get('math_topic')).toBeNull();
   });
 
   test('renders the upload dialog in a viewport portal and removes it when cancelled', async () => {
@@ -775,7 +774,6 @@ describe('LessonQuestionManager upload and trash controls', () => {
       setSelectValue(selects[0], 'Grade 1');
       setSelectValue(selects[1], 'Easy');
       setSelectValue(selects[2], 'lesson');
-      setSelectValue(getUploadModalSelects()[3], 'basic_addition');
       const countField = getUploadModal().querySelector('input[name="expected_question_count"]');
       expect(countField.type).toBe('number');
       expect(countField.placeholder).toBe('Enter question count');
@@ -865,7 +863,6 @@ describe('LessonQuestionManager upload and trash controls', () => {
       const selects = getUploadModalSelects();
       setSelectValue(selects[0], 'Grade 1');
       setSelectValue(selects[1], 'Easy');
-      setSelectValue(getUploadModalSelects()[3], 'basic_addition');
       const countField = getUploadModal().querySelector('input[name="expected_question_count"]');
       setFieldValue(countField, '50');
       const fileInput = document.body.querySelector('input[type="file"]');
@@ -884,8 +881,8 @@ describe('LessonQuestionManager upload and trash controls', () => {
     ));
     expect(lessonRequests).toHaveLength(1);
     expect(lessonRequests[0][1].body.get('expected_question_count')).toBe('50');
-    expect(lessonRequests[0][1].body.get('topic_id')).toBe('basic_addition');
-    expect(lessonRequests[0][1].body.get('math_topic')).toBe('Basic Addition');
+    expect(lessonRequests[0][1].body.get('topic_id')).toBeNull();
+    expect(lessonRequests[0][1].body.get('math_topic')).toBeNull();
     expect(lessonRequests[0][1].headers).toEqual(expect.objectContaining({
       Authorization: 'Bearer lesson-manager-token',
       'Idempotency-Key': expect.stringMatching(/^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$/),
@@ -919,7 +916,6 @@ describe('LessonQuestionManager upload and trash controls', () => {
       const selects = getUploadModalSelects();
       setSelectValue(selects[0], 'Grade 3');
       setSelectValue(selects[1], 'Normal');
-      setSelectValue(getUploadModalSelects()[3], 'fractions');
       const countField = getUploadModal().querySelector('input[name="expected_question_count"]');
       setFieldValue(countField, '50');
       const fileInput = getUploadModal().querySelector('input[type="file"]');
@@ -971,8 +967,8 @@ describe('LessonQuestionManager upload and trash controls', () => {
 
     expect(getUploadModal().textContent).not.toContain('Reusable Lesson PDF or PPTX Source');
     expect(getUploadModal().textContent).not.toContain('Reusable arithmetic lesson');
-    expect(getUploadModalSelects()).toHaveLength(4);
-    expect(getUploadModal().textContent).toContain('Select Mathematics topic');
+    expect(getUploadModalSelects()).toHaveLength(3);
+    expect(getUploadModal().textContent).not.toContain('Select Mathematics topic');
   });
 
   test('prioritizes DOCX and PDF documents for Teacher Fixed Questions uploads', async () => {

@@ -1168,10 +1168,12 @@ test('lesson upload fails gracefully and persists a failed source record without
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lesson-upload-test-'));
   const tempPdf = path.join(tempDir, 'lesson.pdf');
+  const uploadsDir = path.join(__dirname, 'uploads');
+  const uploadsBefore = new Set(fs.readdirSync(uploadsDir));
   fs.writeFileSync(tempPdf, '%PDF-1.4\nLesson about basic addition');
   const priorKey = process.env.OPENAI_API_KEY;
   delete process.env.OPENAI_API_KEY;
-  parsedPdfText = 'Addition combines quantities using counters.';
+  parsedPdfText = 'Topic: Basic Addition\nAddition combines quantities using counters.';
   nextUploadedFile = {
     path: tempPdf,
     originalname: 'lesson.pdf',
@@ -1185,6 +1187,12 @@ test('lesson upload fails gracefully and persists a failed source record without
     else process.env.OPENAI_API_KEY = priorKey;
     if (fs.existsSync(tempPdf)) fs.unlinkSync(tempPdf);
     if (fs.existsSync(tempDir)) fs.rmdirSync(tempDir);
+    for (const entry of fs.readdirSync(uploadsDir)) {
+      if (!uploadsBefore.has(entry) && entry.endsWith('_lesson.pdf')) {
+        const candidate = path.join(uploadsDir, entry);
+        if (fs.existsSync(candidate)) fs.unlinkSync(candidate);
+      }
+    }
     setQueryHandler(async () => emptyResult);
     await close(server);
   });
@@ -1249,7 +1257,7 @@ test('a failed AI generation key cannot replay, while a deliberate new key creat
   for (const uploadPath of uploadPaths) fs.writeFileSync(uploadPath, '%PDF-1.4\nLesson about basic addition');
   const priorKey = process.env.OPENAI_API_KEY;
   delete process.env.OPENAI_API_KEY;
-  parsedPdfText = 'Addition combines quantities using counters.';
+  parsedPdfText = 'Topic: Basic Addition\nAddition combines quantities using counters.';
   const records = [];
   setQueryHandler(async (sql, params) => {
     if (sql === 'begin' || sql === 'commit' || sql === 'rollback') return emptyResult;
@@ -1558,6 +1566,88 @@ test('Lesson source upload accepts a structurally valid DOCX and persists its co
   assert.equal(response.body.lessonSource.source_file_mime_type, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
 });
 
+test('lesson upload rejects missing topic headings even when the client submits a topic', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lesson-topic-missing-test-'));
+  const tempPdf = path.join(tempDir, 'untagged-lesson.pdf');
+  const uploadsDir = path.join(__dirname, 'uploads');
+  const uploadsBefore = new Set(fs.readdirSync(uploadsDir));
+  const priorKey = process.env.OPENAI_API_KEY;
+  const originalFetch = global.fetch;
+  let learningFileInserted = false;
+  fs.writeFileSync(tempPdf, '%PDF-1.4\nArithmetic lesson without a topic heading');
+  process.env.OPENAI_API_KEY = 'server-test-key';
+  parsedPdfText = 'Addition combines quantities using counters.';
+  nextUploadedFile = {
+    path: tempPdf,
+    originalname: 'untagged-lesson.pdf',
+    mimetype: 'application/pdf',
+    size: fs.statSync(tempPdf).size,
+  };
+  global.fetch = async (url, options) => {
+    if (url === 'https://api.openai.com/v1/responses') {
+      return {
+        ok: true,
+        json: async () => ({ output_text: JSON.stringify({ questions: [
+          { question: 'What is 1 + 1?', options: ['1', '2', '3', '4'], correct_answer: '2' },
+          { question: 'What is 2 + 1?', options: ['2', '3', '4', '5'], correct_answer: '3' },
+        ] }) }),
+      };
+    }
+    return originalFetch(url, options);
+  };
+  setQueryHandler(async (sql, params) => {
+    if (sql.startsWith('insert into public.learning_files')) {
+      learningFileInserted = true;
+      return resultRows([{
+        id: 302,
+        grade_level: params[3],
+        difficulty: params[4],
+        math_topic: params[5],
+        topic_id: params[6],
+        requested_question_count: params[13],
+      }]);
+    }
+    return emptyResult;
+  });
+  t.after(async () => {
+    nextUploadedFile = null;
+    parsedPdfText = '';
+    global.fetch = originalFetch;
+    if (priorKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = priorKey;
+    if (fs.existsSync(tempPdf)) fs.unlinkSync(tempPdf);
+    if (fs.existsSync(tempDir)) fs.rmdirSync(tempDir);
+    for (const entry of fs.readdirSync(uploadsDir)) {
+      if (!uploadsBefore.has(entry) && entry.endsWith('_untagged-lesson.pdf')) {
+        const candidate = path.join(uploadsDir, entry);
+        if (fs.existsSync(candidate)) fs.unlinkSync(candidate);
+      }
+    }
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  const response = await requestJson(baseUrl, '/api/learning-files/upload', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': 'missing-topic-heading-test' },
+    body: JSON.stringify({
+      title: 'Untitled arithmetic lesson',
+      grade_level: 'Grade 1',
+      difficulty: 'Easy',
+      topic_id: 'basic_addition',
+      math_topic: 'Basic Addition',
+      file_type: 'lesson',
+      expected_question_count: '2',
+    }),
+  });
+
+  assert.equal(response.status, 422);
+  assert.equal(response.body.code, 'LESSON_TOPIC_HEADING_REQUIRED');
+  assert.equal(learningFileInserted, false);
+});
+
 test('lesson upload generates exactly the requested staged questions through the server-side OpenAI call', async (t) => {
   const server = await listen();
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -1570,7 +1660,13 @@ test('lesson upload generates exactly the requested staged questions through the
   const priorKey = process.env.OPENAI_API_KEY;
   const originalFetch = global.fetch;
   process.env.OPENAI_API_KEY = 'server-test-key';
-  parsedPdfText = 'Addition combines quantities using counters.';
+  parsedPdfText = [
+    'Topic: Basic Addition',
+    'Addition combines quantities using counters.',
+    '',
+    'Topic: Subtraction',
+    'Subtraction removes a quantity from a group.',
+  ].join('\n');
   nextUploadedFile = {
     path: tempPdf,
     originalname: uploadName,
@@ -1595,19 +1691,20 @@ test('lesson upload generates exactly the requested staged questions through the
     await close(server);
   });
 
-  let openAiRequest = null;
+  const openAiRequests = [];
   const storedQuestionParams = [];
   let learningFileInsertParams = null;
   global.fetch = async (url, options) => {
     if (url === 'https://api.openai.com/v1/responses') {
-      openAiRequest = JSON.parse(options.body);
+      const openAiRequest = JSON.parse(options.body);
+      openAiRequests.push(openAiRequest);
+      const isSubtraction = openAiRequest.input[1].content[0].text.includes('Selected canonical Mathematics topic: Subtraction.');
       return {
         ok: true,
         json: async () => ({ output_text: JSON.stringify({
-          questions: [
-            { question: 'What is 1 + 1?', options: ['1', '2', '3', '4'], correct_answer: '2' },
-            { question: 'What is 2 + 1?', options: ['2', '3', '4', '5'], correct_answer: '3' },
-          ],
+          questions: [isSubtraction
+            ? { question: 'What is 5 - 2?', options: ['2', '3', '4', '5'], correct_answer: '3' }
+            : { question: 'What is 1 + 1?', options: ['1', '2', '3', '4'], correct_answer: '2' }],
         }) }),
       };
     }
@@ -1622,8 +1719,9 @@ test('lesson upload generates exactly the requested staged questions through the
         title: 'Addition lesson',
         grade_level: 'Grade 1',
         difficulty: 'Easy',
-        topic_id: 'basic_addition',
-        math_topic: 'Basic Addition',
+        topic_id: params[6],
+        math_topic: params[5],
+        document_topic: params[7],
         file_type: 'lesson',
         published: false,
       }]);
@@ -1642,8 +1740,6 @@ test('lesson upload generates exactly the requested staged questions through the
       title: 'Addition lesson',
       grade_level: 'Grade 1',
       difficulty: 'Easy',
-      topic_id: 'basic_addition',
-      math_topic: 'Basic Addition',
       file_type: 'lesson',
       expected_question_count: '2',
       uploaded_by: '999',
@@ -1651,15 +1747,19 @@ test('lesson upload generates exactly the requested staged questions through the
   });
 
   assert.equal(response.status, 201);
-  assert.equal(openAiRequest.model, 'gpt-5-mini');
-  assert.equal(openAiRequest.text.format.schema.properties.questions.maxItems, 2);
+  assert.equal(openAiRequests.length, 2);
+  assert.equal(openAiRequests.every((request) => request.model === 'gpt-5-mini'), true);
+  assert.deepEqual(openAiRequests.map((request) => request.text.format.schema.properties.questions.maxItems), [1, 1]);
+  assert.match(openAiRequests[0].input[1].content[0].text, /Selected canonical Mathematics topic: Basic Addition\./);
+  assert.match(openAiRequests[1].input[1].content[0].text, /Selected canonical Mathematics topic: Subtraction\./);
   assert.equal(response.body.learningFile.question_count, 2);
   assert.equal(response.body.learningFile.published, false);
   assert.equal(storedQuestionParams.length, 2);
-  assert.equal(storedQuestionParams.every((params) => params.includes('basic_addition')), true);
-  assert.equal(learningFileInsertParams.includes('basic_addition'), true);
-  assert.equal(learningFileInsertParams[6], 'basic_addition');
-  assert.equal(learningFileInsertParams[7], null);
+  assert.deepEqual(storedQuestionParams.map((params) => params[7]), ['basic_addition', 'subtraction']);
+  assert.deepEqual(storedQuestionParams.map((params) => params[6]), ['Basic Addition', 'Subtraction']);
+  assert.equal(learningFileInsertParams[5], null);
+  assert.equal(learningFileInsertParams[6], null);
+  assert.equal(learningFileInsertParams[7], 'Basic Addition, Subtraction');
   assert.equal(learningFileInsertParams[10], 'lesson');
   assert.equal(learningFileInsertParams[11], 1);
 });
@@ -1676,7 +1776,7 @@ test('lesson generation replays identical uploads and rejects a conflicting idem
   const priorKey = process.env.OPENAI_API_KEY;
   const originalFetch = global.fetch;
   process.env.OPENAI_API_KEY = 'server-test-key';
-  parsedPdfText = 'Addition combines quantities using counters.';
+  parsedPdfText = 'Topic: Basic Addition\nAddition combines quantities using counters.';
   queuedUploadedFiles = uploadPaths.slice(0, 2).map((uploadPath, index) => ({
     path: uploadPath,
     originalname: uploadNames[index],
@@ -1781,8 +1881,6 @@ test('lesson generation replays identical uploads and rejects a conflicting idem
     title: 'Addition lesson',
     grade_level: 'Grade 1',
     difficulty: 'Easy',
-    math_topic: 'Basic Addition',
-    topic_id: 'basic_addition',
     file_type: 'lesson',
     expected_question_count: '2',
   };
@@ -1825,7 +1923,7 @@ test('lesson generation replays identical uploads and rejects a conflicting idem
   };
   const conflictingTopicResponse = await requestJson(baseUrl, '/api/learning-files/upload', {
     ...options,
-    body: JSON.stringify({ ...body, math_topic: 'Shapes', topic_id: 'shapes' }),
+    body: JSON.stringify({ ...body, expected_question_count: '3' }),
   });
   assert.equal(conflictingTopicResponse.status, 409);
   assert.equal(conflictingTopicResponse.body.code, 'AI_GENERATION_IDEMPOTENCY_CONFLICT');
@@ -2869,15 +2967,22 @@ test('a reusable Lesson source preserves canonical topic metadata on each genera
   const insertedQuestions = [];
   fs.writeFileSync(sourceFilePath, '%PDF-1.4\nReusable arithmetic lesson');
   process.env.OPENAI_API_KEY = 'server-test-key';
-  parsedPdfText = 'Use addition and subtraction examples from this lesson.';
+  parsedPdfText = [
+    'Topic: Basic Addition',
+    'Add two quantities by combining them.',
+    '',
+    'Topic: Subtraction',
+    'Subtract by removing one quantity from another.',
+  ].join('\n');
   global.fetch = async (url, options) => {
     if (String(url).startsWith('http://127.0.0.1:')) return originalFetch(url, options);
     assert.equal(url, 'https://api.openai.com/v1/responses');
     const request = JSON.parse(options.body);
     generationRequests.push(request);
-    const generatedQuestion = generationRequests.length === 1
-      ? { question: 'What is 2 + 3?', options: ['4', '5', '6', '7'], correct_answer: '5' }
-      : { question: 'What is 5 - 2?', options: ['2', '3', '4', '5'], correct_answer: '3' };
+    const isSubtraction = request.input[1].content[0].text.includes('Selected canonical Mathematics topic: Subtraction.');
+    const generatedQuestion = isSubtraction
+      ? { question: 'What is 5 - 2?', options: ['2', '3', '4', '5'], correct_answer: '3' }
+      : { question: 'What is 2 + 3?', options: ['4', '5', '6', '7'], correct_answer: '5' };
     return {
       ok: true,
       headers: { get: () => null },
@@ -2900,11 +3005,12 @@ test('a reusable Lesson source preserves canonical topic metadata on each genera
         difficulty: params[4],
         math_topic: params[5],
         topic_id: params[6],
-        requested_question_count: params[9],
-        source_learning_file_id: params[11],
-        source_content_fingerprint: params[12],
-        generation_idempotency_key: params[13],
-        generation_request_fingerprint: params[14],
+        document_topic: params[7],
+        requested_question_count: params[11],
+        source_learning_file_id: params[12],
+        source_content_fingerprint: params[13],
+        generation_idempotency_key: params[14],
+        generation_request_fingerprint: params[15],
         content_role: 'question_set',
       };
       insertedChildren.push(child);
@@ -2929,35 +3035,22 @@ test('a reusable Lesson source preserves canonical topic metadata on each genera
     await close(server);
   });
 
-  const addition = await requestJson(baseUrl, '/api/learning-files/lesson-sources/801/generate', {
+  const generation = await requestJson(baseUrl, '/api/learning-files/lesson-sources/801/generate', {
     method: 'POST',
-    headers: { 'Idempotency-Key': 'lesson-source-addition-key-0001' },
+    headers: { 'Idempotency-Key': 'lesson-source-topic-detection-key-0001' },
     body: JSON.stringify({
       grade_level: 'Grade 1',
       difficulty: 'Easy',
-      topic_id: 'basic_addition',
-      math_topic: 'Basic Addition',
-      expected_question_count: 1,
-    }),
-  });
-  const subtraction = await requestJson(baseUrl, '/api/learning-files/lesson-sources/801/generate', {
-    method: 'POST',
-    headers: { 'Idempotency-Key': 'lesson-source-subtract-key-0001' },
-    body: JSON.stringify({
-      grade_level: 'Grade 1',
-      difficulty: 'Easy',
-      topic_id: 'subtraction',
-      math_topic: 'Subtraction',
-      expected_question_count: 1,
+      expected_question_count: 2,
     }),
   });
 
-  assert.equal(addition.status, 201);
-  assert.equal(subtraction.status, 201);
-  assert.equal(insertedChildren.length, 2);
-  assert.deepEqual(insertedChildren.map((child) => child.source_learning_file_id), [801, 801]);
-  assert.deepEqual(insertedChildren.map((child) => child.math_topic), ['Basic Addition', 'Subtraction']);
-  assert.deepEqual(insertedChildren.map((child) => child.topic_id), ['basic_addition', 'subtraction']);
+  assert.equal(generation.status, 201);
+  assert.equal(insertedChildren.length, 1);
+  assert.deepEqual(insertedChildren.map((child) => child.source_learning_file_id), [801]);
+  assert.deepEqual(insertedChildren.map((child) => child.math_topic), [null]);
+  assert.deepEqual(insertedChildren.map((child) => child.topic_id), [null]);
+  assert.deepEqual(insertedChildren.map((child) => child.document_topic), ['Basic Addition, Subtraction']);
   assert.equal(generationRequests.length, 2);
   assert.match(generationRequests[0].input[1].content[0].text, /Grade: Grade 1\.\nDifficulty: Easy\.\nSelected canonical Mathematics topic: Basic Addition\./);
   assert.match(generationRequests[1].input[1].content[0].text, /Grade: Grade 1\.\nDifficulty: Easy\.\nSelected canonical Mathematics topic: Subtraction\./);

@@ -97,6 +97,11 @@ const {
   resolveLegacyDisplayTopic,
 } = require('./curriculumScopeRegistry');
 const {
+  LessonTopicExtractionError,
+  allocateLessonQuestionTargets,
+  resolveLessonTopicSections,
+} = require('./lessonTopicExtraction');
+const {
   getPublicSectionRegistrySnapshot,
   resolveCanonicalSection,
 } = require('./sectionRegistry');
@@ -2276,7 +2281,7 @@ const generateQuestionTextFromLesson = async ({ filePath, fileName, mimeType, le
 
 const activeLessonGenerationJobs = new Set();
 
-const processLessonGenerationJob = async ({ learningFile, sourceFilePath, sourceFileName, sourceMimeType, title, gradeLevel, difficulty, questionCount, targetQuestionCount = questionCount, lessonText = null }) => {
+const processLessonGenerationJob = async ({ learningFile, sourceFilePath, sourceFileName, sourceMimeType, title, gradeLevel, difficulty, questionCount, targetQuestionCount = questionCount, lessonText = null, topicSections: suppliedTopicSections = null }) => {
   const jobId = Number(learningFile?.id);
   if (activeLessonGenerationJobs.has(jobId)) return { learningFile, questions: [] };
   activeLessonGenerationJobs.add(jobId);
@@ -2284,18 +2289,23 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
   let existingQuestions = [];
   let failedBatchIndex = null;
   try {
-    const topicScope = resolveCanonicalLessonTopicScope({
+    const poolScope = resolveQuestionPoolScope({
       grade_level: learningFile?.grade_level || gradeLevel,
       difficulty: learningFile?.difficulty || difficulty,
-      topic_id: learningFile?.topic_id,
-      math_topic: learningFile?.math_topic,
     });
-    if (!topicScope) {
-      throw new QuestionGenerationError(
-        'CANONICAL_TOPIC_REQUIRED',
-        'Select a canonical Mathematics topic for this Grade and Difficulty before generating questions.'
-      );
-    }
+    if (!poolScope) throw new QuestionGenerationError('LESSON_TOPIC_SCOPE_INVALID', 'Select a supported Grade and Difficulty before generating questions.');
+    const cleanLessonText = lessonText || await extractLessonTextForGeneration({
+      filePath: sourceFilePath,
+      fileName: sourceFileName,
+      mimeType: sourceMimeType,
+    });
+    resolveLessonTopicPlan({
+      lessonText: cleanLessonText,
+      sections: suppliedTopicSections,
+      gradeLevel: poolScope.grade_level,
+      difficulty: poolScope.difficulty,
+      questionCount: Number(targetQuestionCount),
+    });
     if (!String(process.env.OPENAI_API_KEY || '').trim()) {
       throw new QuestionGenerationError('QUESTION_AI_NOT_CONFIGURED', 'Question AI is not configured.');
     }
@@ -2308,6 +2318,14 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
     );
     existingQuestions = existingResult.rows || [];
     generatedCount = existingQuestions.length;
+    const topicPlan = resolveLessonTopicPlan({
+      lessonText: cleanLessonText,
+      sections: suppliedTopicSections,
+      gradeLevel: poolScope.grade_level,
+      difficulty: poolScope.difficulty,
+      questionCount: Number(targetQuestionCount),
+      existingQuestions,
+    });
     const remainingQuestionCount = Math.max(0, Number(targetQuestionCount) - generatedCount);
     if (remainingQuestionCount === 0) {
       const completed = await pool.query(
@@ -2331,35 +2349,42 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
        WHERE id = $1`,
       [learningFile.id, generatedCount, remainingQuestionCount]
     );
-    const generatedQuestions = await generateQuestionTextFromLesson({
-      filePath: sourceFilePath,
-      fileName: sourceFileName,
-      mimeType: sourceMimeType,
-      lessonText,
-      mathTopic: topicScope.math_topic,
-    }, title, gradeLevel, difficulty, remainingQuestionCount, null, {
-      existingQuestions,
-      onBatch: async ({ batch, batch_index }) => {
-        failedBatchIndex = batch_index;
-        await saveQuestionsForFile(learningFile.id, batch.map((question) => ({
-          ...question,
-          grade_level: topicScope.grade_level,
-          difficulty: topicScope.difficulty,
-          math_topic: topicScope.math_topic,
-          topic_id: topicScope.topic_id,
-          source: 'ai',
-        })));
-        generatedCount += batch.length;
-        await pool.query(
-          `UPDATE public.learning_files
-           SET generation_status = 'generating', generation_stage = 'generating',
-               generation_completed_count = $2, generation_remaining_count = $3,
-               generation_failed_batch_index = $4
-           WHERE id = $1`,
-          [learningFile.id, generatedCount, Math.max(0, Number(targetQuestionCount) - generatedCount), batch_index]
-        );
-      },
-    });
+    const generatedQuestions = [];
+    for (const target of topicPlan.targets) {
+      const section = topicPlan.sections.find((item) => item.topic_id === target.topic_id);
+      const sectionQuestionCount = target.target_count - target.existing_count;
+      if (sectionQuestionCount < 1) continue;
+      const sectionQuestions = await generateQuestionTextFromLesson({
+        filePath: sourceFilePath,
+        fileName: sourceFileName,
+        mimeType: sourceMimeType,
+        lessonText: section.section_text,
+        mathTopic: section.math_topic,
+      }, title, poolScope.grade_level, poolScope.difficulty, sectionQuestionCount, null, {
+        existingQuestions: existingQuestions.filter((question) => question.topic_id === section.topic_id),
+        onBatch: async ({ batch, batch_index }) => {
+          failedBatchIndex = batch_index;
+          await saveQuestionsForFile(learningFile.id, batch.map((question) => ({
+            ...question,
+            grade_level: poolScope.grade_level,
+            difficulty: poolScope.difficulty,
+            math_topic: section.math_topic,
+            topic_id: section.topic_id,
+            source: 'ai',
+          })));
+          generatedCount += batch.length;
+          await pool.query(
+            `UPDATE public.learning_files
+             SET generation_status = 'generating', generation_stage = 'generating',
+                 generation_completed_count = $2, generation_remaining_count = $3,
+                 generation_failed_batch_index = $4
+             WHERE id = $1`,
+            [learningFile.id, generatedCount, Math.max(0, Number(targetQuestionCount) - generatedCount), batch_index]
+          );
+        },
+      });
+      generatedQuestions.push(...sectionQuestions);
+    }
     const questions = [...existingQuestions, ...generatedQuestions];
     await pool.query(
       `UPDATE public.learning_files
@@ -5223,22 +5248,74 @@ const getLessonSourceFilePath = (lessonSource = {}) => {
   return path.join(uploadsDir, fileName);
 };
 
-const validateLessonGenerationScope = ({ grade_level, difficulty, topic_id, math_topic, expected_question_count }) => {
+const resolveLessonTopicPlan = ({
+  lessonText,
+  sections: suppliedSections,
+  gradeLevel,
+  difficulty,
+  questionCount,
+  existingQuestions = [],
+}) => {
+  let sections;
+  try {
+    sections = Array.isArray(suppliedSections)
+      ? suppliedSections
+      : resolveLessonTopicSections({ lessonText, gradeLevel, difficulty });
+  } catch (error) {
+    if (error instanceof LessonTopicExtractionError) {
+      throw new QuestionGenerationError(error.code, error.message);
+    }
+    throw error;
+  }
+
+  const sectionById = new Map(sections.map((section) => [section.topic_id, section]));
+  const invalidExistingQuestion = existingQuestions.find((question) => {
+    const section = sectionById.get(String(question?.topic_id || ''));
+    return !section || String(question?.math_topic || '').trim() !== section.math_topic;
+  });
+  if (invalidExistingQuestion) {
+    throw new QuestionGenerationError(
+      'LESSON_EXISTING_TOPIC_METADATA_INVALID',
+      'Saved questions do not match the verified topics in this lesson. Existing questions were preserved; start a new lesson generation after reviewing the source.'
+    );
+  }
+
+  let targets;
+  try {
+    targets = allocateLessonQuestionTargets({ sections, questionCount, existingQuestions });
+  } catch (error) {
+    if (error instanceof LessonTopicExtractionError) {
+      throw new QuestionGenerationError(error.code, error.message);
+    }
+    throw error;
+  }
+  if (targets.some((target) => target.target_count < 1)) {
+    throw new QuestionGenerationError(
+      'LESSON_EXISTING_TOPIC_COVERAGE_INCOMPLETE',
+      'The saved question set does not represent every verified lesson topic within the requested count. Existing questions were preserved; start a new lesson generation with a sufficient Question Count.'
+    );
+  }
+
+  return {
+    sections,
+    targets,
+    topicId: sections.length === 1 ? sections[0].topic_id : null,
+    mathTopic: sections.length === 1 ? sections[0].math_topic : null,
+    documentTopic: sections.length > 1 ? sections.map((section) => section.math_topic).join(', ') : null,
+    fingerprintTopicId: sections.map((section) => section.topic_id).join(','),
+  };
+};
+
+const validateLessonGenerationScope = ({ grade_level, difficulty, expected_question_count }) => {
   const poolScope = resolveQuestionPoolScope({ grade_level, difficulty });
   if (!poolScope) return { error: 'Grade level and Difficulty must use supported canonical values.' };
-  const scope = resolveCanonicalLessonTopicScope({ ...poolScope, topic_id, math_topic });
-  if (!scope) {
-    return { error: 'Select a canonical Mathematics topic for the selected Grade and Difficulty.' };
-  }
 
   const parsedCount = parseLessonQuestionCount(expected_question_count);
   if (parsedCount.error) return { error: parsedCount.error };
 
   return {
-    gradeLevel: scope.grade_level,
-    difficulty: scope.difficulty,
-    topicId: scope.topic_id,
-    mathTopic: scope.math_topic,
+    gradeLevel: poolScope.grade_level,
+    difficulty: poolScope.difficulty,
     questionCount: parsedCount.value,
   };
 };
@@ -5365,13 +5442,31 @@ app.post('/api/learning-files/lesson-sources/:id/generate', requireLessonQuestio
         code: 'LESSON_SOURCE_FINGERPRINT_MISSING',
       });
     }
+    const sourceFilePath = getLessonSourceFilePath(lessonSource);
+    if (!sourceFilePath || !fs.existsSync(sourceFilePath)) {
+      return res.status(422).json({
+        error: 'The Lesson PDF source is unavailable. Upload the source again before generating questions.',
+        code: 'LESSON_SOURCE_FILE_MISSING',
+      });
+    }
+    const lessonText = await extractLessonTextForGeneration({
+      filePath: sourceFilePath,
+      fileName: lessonSource.file_name,
+      mimeType: lessonSource.source_file_mime_type || 'application/pdf',
+    });
+    const topicPlan = resolveLessonTopicPlan({
+      lessonText,
+      gradeLevel: scope.gradeLevel,
+      difficulty: scope.difficulty,
+      questionCount: scope.questionCount,
+    });
     const requestFingerprint = buildLessonGenerationRequestFingerprint({
       actorId: req.authenticatedUser.id,
       sourceLearningFileId: lessonSource.id,
       sourceContentFingerprint,
       gradeLevel: scope.gradeLevel,
       difficulty: scope.difficulty,
-      topicId: scope.topicId,
+      topicId: topicPlan.fingerprintTopicId,
       questionCount: scope.questionCount,
     });
     const existingGeneration = await getLessonGenerationByIdempotencyKey(req.authenticatedUser.id, idempotencyKey);
@@ -5402,19 +5497,7 @@ app.post('/api/learning-files/lesson-sources/:id/generate', requireLessonQuestio
       });
     }
 
-    const sourceFilePath = getLessonSourceFilePath(lessonSource);
-    if (!sourceFilePath || !fs.existsSync(sourceFilePath)) {
-      return res.status(422).json({
-        error: 'The Lesson PDF source is unavailable. Upload the source again before generating questions.',
-        code: 'LESSON_SOURCE_FILE_MISSING',
-      });
-    }
     const queuedGeneration = scope.questionCount > 5;
-    const lessonText = queuedGeneration ? null : await extractLessonTextForGeneration({
-      filePath: sourceFilePath,
-      fileName: lessonSource.file_name,
-      mimeType: lessonSource.source_file_mime_type || 'application/pdf',
-    });
 
     const insertResult = await pool.query(
       `INSERT INTO public.learning_files (
@@ -5423,8 +5506,8 @@ app.post('/api/learning-files/lesson-sources/:id/generate', requireLessonQuestio
          requested_question_count, generation_status, publish_status, content_role,
          source_learning_file_id, source_content_fingerprint, generation_idempotency_key,
          generation_request_fingerprint, source_file_mime_type
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 'lesson', 'Mathematics', $8, false, 'lesson', $9, $10,
-                 $11, 'generating', 'staged', 'question_set', $12, $13, $14, $15, $16)
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'lesson', 'Mathematics', $9, false, 'lesson', $10, $11,
+                 $12, 'generating', 'staged', 'question_set', $13, $14, $15, $16, $17)
        RETURNING *`,
       [
         `${lessonSource.title} — ${scope.gradeLevel} / ${scope.difficulty}`,
@@ -5432,8 +5515,9 @@ app.post('/api/learning-files/lesson-sources/:id/generate', requireLessonQuestio
         lessonSource.file_url,
         scope.gradeLevel,
         scope.difficulty,
-        scope.mathTopic,
-        scope.topicId,
+        topicPlan.mathTopic,
+        topicPlan.topicId,
+        topicPlan.documentTopic,
         lessonSource.folder_id || null,
         req.authenticatedUser.id,
         lessonSource.file_size || null,
@@ -5456,6 +5540,7 @@ app.post('/api/learning-files/lesson-sources/:id/generate', requireLessonQuestio
       difficulty: scope.difficulty,
       questionCount: scope.questionCount,
       lessonText,
+      topicSections: topicPlan.sections,
     };
     if (queuedGeneration) {
       setImmediate(() => processLessonGenerationJob(jobInput).catch((error) => {
@@ -5533,6 +5618,9 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
   let lessonGenerationIdempotencyKey = null;
   let lessonGenerationRequestFingerprint = null;
   let lessonSourceContentFingerprint = null;
+  let preflightLessonText = null;
+  let lessonTopicSections = null;
+  let lessonDocumentTopic = null;
   try {
     const { title, grade_level, difficulty, topic_id, math_topic, file_type, folder_id, expected_question_count } = req.body;
     if (!req.file) return res.status(400).json({ error: 'File is required' });
@@ -5547,31 +5635,28 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
       return res.status(400).json({ error: 'Missing required metadata' });
     }
 
-    const canonicalScope = resolveCanonicalQuestionScope({ grade_level, difficulty, topic_id, math_topic });
+    const normalizedType = String(file_type).trim().toLowerCase();
+    if (!isValidFileType(normalizedType)) {
+      cleanTemporaryUpload(req.file.path);
+      return res.status(400).json({ error: 'Invalid file type.' });
+    }
+    const poolScope = resolveQuestionPoolScope({ grade_level, difficulty });
+    if (!poolScope) {
+      cleanTemporaryUpload(req.file.path);
+      return res.status(400).json({ error: 'Grade level and Difficulty must use supported canonical values.' });
+    }
+    const canonicalScope = normalizedType === 'lesson'
+      ? poolScope
+      : resolveCanonicalQuestionScope({ grade_level, difficulty, topic_id, math_topic });
     if (!canonicalScope) {
       cleanTemporaryUpload(req.file.path);
       return res.status(400).json({ error: 'Grade level and Difficulty must use supported canonical values.' });
     }
     const normalizedGrade = canonicalScope.grade_level;
     const normalizedDifficulty = canonicalScope.difficulty;
-    const normalizedType = String(file_type).trim().toLowerCase();
-    if (!isValidFileType(normalizedType)) {
-      cleanTemporaryUpload(req.file.path);
-      return res.status(400).json({ error: 'Invalid file type.' });
-    }
     const aiRuntimeState = getAiRuntimeState();
-    const lessonTopicScope = normalizedType === 'lesson' && aiRuntimeState.enabled
-      ? resolveCanonicalLessonTopicScope({ grade_level: normalizedGrade, difficulty: normalizedDifficulty, topic_id, math_topic })
-      : null;
-    if (normalizedType === 'lesson' && aiRuntimeState.enabled && !lessonTopicScope) {
-      cleanTemporaryUpload(req.file.path);
-      return res.status(400).json({
-        error: 'Select a canonical Mathematics topic for the selected Grade and Difficulty.',
-        code: 'CANONICAL_TOPIC_REQUIRED',
-      });
-    }
-    const normalizedTopicId = lessonTopicScope?.topic_id ?? canonicalScope.topic_id;
-    const normalizedTopic = lessonTopicScope?.math_topic ?? canonicalScope.math_topic;
+    let normalizedTopicId = normalizedType === 'lesson' ? null : canonicalScope.topic_id;
+    let normalizedTopic = normalizedType === 'lesson' ? null : canonicalScope.math_topic;
 
     const fileValidationError = await validateUploadedLearningFile(req.file, normalizedType);
     if (fileValidationError) {
@@ -5639,6 +5724,28 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
           code: 'AI_GENERATION_IDEMPOTENCY_REQUIRED',
         });
       }
+      try {
+        preflightLessonText = await extractLessonTextForGeneration({
+          filePath: req.file.path,
+          fileName: req.file.originalname,
+          mimeType: req.file.mimetype,
+        });
+        const topicPlan = resolveLessonTopicPlan({
+          lessonText: preflightLessonText,
+          gradeLevel: normalizedGrade,
+          difficulty: normalizedDifficulty,
+          questionCount: requestedQuestionCount,
+        });
+        lessonTopicSections = topicPlan.sections;
+        lessonDocumentTopic = topicPlan.documentTopic;
+        normalizedTopicId = topicPlan.topicId;
+        normalizedTopic = topicPlan.mathTopic;
+      } catch (error) {
+        cleanTemporaryUpload(req.file.path);
+        const failure = toQuestionGenerationHttpFailure(error);
+        if (failure) return res.status(failure.status).json({ error: failure.error, code: failure.code });
+        throw error;
+      }
     } else {
       if (String(expected_question_count ?? '').trim()) {
         cleanTemporaryUpload(req.file.path);
@@ -5693,7 +5800,7 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
         sourceContentFingerprint: lessonSourceContentFingerprint,
         gradeLevel: normalizedGrade,
         difficulty: normalizedDifficulty,
-        topicId: normalizedTopicId,
+        topicId: lessonTopicSections.map((section) => section.topic_id).join(','),
         questionCount: requestedQuestionCount,
       });
 
@@ -5744,13 +5851,6 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
     fs.renameSync(req.file.path, destinationPath);
     storedFilePath = destinationPath;
     const fileUrl = buildFileUrl(fileName);
-    const preflightLessonText = normalizedType === 'lesson' && requestedQuestionCount <= 5
-      ? await extractLessonTextForGeneration({
-        filePath: storedFilePath,
-        fileName: req.file.originalname,
-        mimeType: req.file.mimetype,
-      })
-      : null;
 
     const createLearningFile = async (generationStatus) => {
       const insertResult = await pool.query(
@@ -5769,7 +5869,7 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
           normalizedDifficulty,
           normalizedTopic || null,
           normalizedTopicId,
-          null,
+          normalizedType === 'lesson' ? lessonDocumentTopic : fixedDocumentTopic,
           normalizedType,
           folderResolution.folderId,
           normalizedType === 'lesson' ? 'lesson' : 'fixed',
@@ -5822,6 +5922,7 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
         difficulty: normalizedDifficulty,
         questionCount: requestedQuestionCount,
         lessonText: preflightLessonText,
+        topicSections: lessonTopicSections,
       };
       if (requestedQuestionCount > 5) {
         setImmediate(() => processLessonGenerationJob(jobInput).catch((error) => {
