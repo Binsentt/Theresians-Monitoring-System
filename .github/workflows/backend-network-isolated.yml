@@ -390,6 +390,15 @@ jobs:
           chmod 0644 "$tls_test_dir/ca.pem" "$tls_test_dir/server.crt" "$tls_test_dir/other-ca.pem"
           postgres_uid="$(docker run --rm --network none postgres:16-bookworm id -u postgres)"
           postgres_gid="$(docker run --rm --network none postgres:16-bookworm id -g postgres)"
+          # TLS material is synthetic and run-scoped. Configure it before the first server
+          # start so no restart can discard settings stored on the disposable tmpfs.
+          server_key_b64="$(base64 -w 0 "$tls_test_dir/server.key")"
+          server_cert_b64="$(base64 -w 0 "$tls_test_dir/server.crt")"
+          export TQ_TLS_SERVER_KEY_B64="$server_key_b64"
+          export TQ_TLS_SERVER_CERT_B64="$server_cert_b64"
+          unset server_key_b64 server_cert_b64
+          rm -f "$tls_test_dir/ca.key" "$tls_test_dir/server.key" "$tls_test_dir/server.csr" \
+            "$tls_test_dir/server.ext" "$tls_test_dir/other-ca.key"
           docker run --detach \
             --name tq-backend-test-postgres \
             --network none \
@@ -407,7 +416,24 @@ jobs:
             --env POSTGRES_USER=postgres \
             --env POSTGRES_DB=postgres \
             --env POSTGRES_HOST_AUTH_METHOD=trust \
-            postgres:16-bookworm
+            --env TQ_TLS_SERVER_KEY_B64 \
+            --env TQ_TLS_SERVER_CERT_B64 \
+            --entrypoint bash \
+            postgres:16-bookworm \
+            -euo pipefail -c '
+              tls_dir=/tmp/tq-pg-tls
+              install -d -m 0700 "$tls_dir"
+              printf "%s" "$TQ_TLS_SERVER_KEY_B64" | base64 --decode > "$tls_dir/server.key"
+              printf "%s" "$TQ_TLS_SERVER_CERT_B64" | base64 --decode > "$tls_dir/server.crt"
+              chmod 0600 "$tls_dir/server.key"
+              chmod 0644 "$tls_dir/server.crt"
+              unset TQ_TLS_SERVER_KEY_B64 TQ_TLS_SERVER_CERT_B64
+              exec /usr/local/bin/docker-entrypoint.sh postgres \
+                -c ssl=on \
+                -c "ssl_cert_file=$tls_dir/server.crt" \
+                -c "ssl_key_file=$tls_dir/server.key"
+            '
+          unset TQ_TLS_SERVER_KEY_B64 TQ_TLS_SERVER_CERT_B64
           ready=false
           for attempt in $(seq 1 60); do
             container_state="$(docker inspect --format='{{.State.Status}}' tq-backend-test-postgres 2>/dev/null || true)"
@@ -427,37 +453,8 @@ jobs:
             docker logs tq-backend-test-postgres
             exit 1
           fi
-          tls_test_dir="$RUNNER_TEMP/tq-backend-test-ca"
-          docker exec -i --user "${postgres_uid}:${postgres_gid}" tq-backend-test-postgres \
-            sh -c 'umask 077; cat > /var/lib/postgresql/data/server.key' < "$tls_test_dir/server.key"
-          docker exec -i --user "${postgres_uid}:${postgres_gid}" tq-backend-test-postgres \
-            sh -c 'umask 022; cat > /var/lib/postgresql/data/server.crt' < "$tls_test_dir/server.crt"
-          rm -f "$tls_test_dir/ca.key" "$tls_test_dir/server.key" "$tls_test_dir/server.csr" \
-            "$tls_test_dir/server.ext" "$tls_test_dir/other-ca.key"
-          docker exec tq-backend-test-postgres psql --username=postgres --dbname=postgres \
-            --no-psqlrc --set=ON_ERROR_STOP=1 --command "ALTER SYSTEM SET ssl = 'on';"
-          docker exec tq-backend-test-postgres psql --username=postgres --dbname=postgres \
-            --no-psqlrc --set=ON_ERROR_STOP=1 \
-            --command "ALTER SYSTEM SET ssl_cert_file = '/var/lib/postgresql/data/server.crt';"
-          docker exec tq-backend-test-postgres psql --username=postgres --dbname=postgres \
-            --no-psqlrc --set=ON_ERROR_STOP=1 \
-            --command "ALTER SYSTEM SET ssl_key_file = '/var/lib/postgresql/data/server.key';"
-          docker restart tq-backend-test-postgres >/dev/null
-          tls_ready=false
-          for attempt in $(seq 1 60); do
-            if docker exec tq-backend-test-postgres pg_isready --host=127.0.0.1 --username=postgres --dbname=postgres >/dev/null 2>&1; then
-              tls_ready=true
-              break
-            fi
-            sleep 1
-          done
-          if [[ "$tls_ready" != true ]]; then
-            echo "Disposable PostgreSQL did not restart with TLS enabled."
-            docker logs tq-backend-test-postgres
-            exit 1
-          fi
           ssl_setting="$(docker exec tq-backend-test-postgres psql --username=postgres --dbname=postgres --no-psqlrc --tuples-only --no-align --command 'SHOW ssl' | tr -d '[:space:]')"
-          printf 'DISPOSABLE_POSTGRES_SSL_SETTING=%s\n' "$ssl_setting"
+          printf 'DISPOSABLE_POSTGRES_SSL_SETTING=%s\\n' "$ssl_setting"
           if [[ "$ssl_setting" != on ]]; then
             echo "Disposable PostgreSQL TLS server setting did not become active."
             exit 1
@@ -470,7 +467,7 @@ jobs:
           fi
           echo "tls_ca_sha256=$tls_ca_sha256" >> "$GITHUB_OUTPUT"
           echo "tls_other_ca_sha256=$tls_other_ca_sha256" >> "$GITHUB_OUTPUT"
-          echo "Disposable PostgreSQL restarted with TLS enabled and a run-specific CA."
+          echo "Disposable PostgreSQL started with TLS enabled before initial server startup."
           for database in \
             tq_backend_test_ci \
             tq_game_metrics_test_ci \
