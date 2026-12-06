@@ -1,6 +1,11 @@
 name: Frontend Node 20 PR
 
 on:
+  push:
+    branches:
+      - recovery/pr37-ci-20261206
+    paths:
+      - '.github/workflows/frontend-node20-pr.yml'
   pull_request:
     branches:
       - recovery/pr37-ci-20261206
@@ -25,10 +30,19 @@ jobs:
       run:
         working-directory: capstone
     steps:
-      - name: Check out pull request without persisting credentials
+      - name: Check out exact PR #61 source without persisting credentials
         uses: actions/checkout@v4
         with:
+          ref: 8e148d59233fb973e14442f63f29dc9f21bee97f
           persist-credentials: false
+
+      - name: Verify tested application source SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          test "$actual_sha" = "8e148d59233fb973e14442f63f29dc9f21bee97f"
+          echo "TESTED_APPLICATION_SOURCE_SHA=$actual_sha"
 
       - name: Set up Node.js 20.x
         uses: actions/setup-node@v4
