@@ -16,7 +16,7 @@ const resultRows = (rows) => ({ rows });
 const mockPool = {
   query: async (sql, params = []) => {
     const normalizedSql = compactSql(sql);
-    if (normalizedSql.startsWith('select * from public.accounts where id = $1')) {
+    if (normalizedSql.includes('from public.accounts where id = $1')) {
       const account = authenticatedAccounts[Number(params[0])];
       return account ? resultRows([account]) : emptyResult;
     }
@@ -185,7 +185,7 @@ test('profile reads require authentication and allow only the account owner or a
   t.after(async () => { reset(); await close(server); });
 
   queryHandler = async (sql, params) => {
-    if (sql.startsWith('select * from accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       const account = authenticatedAccounts[Number(params[0])];
       return account ? resultRows([account]) : emptyResult;
     }

@@ -9,7 +9,7 @@ const compact = (sql) => String(sql?.text || sql || '').replace(/\s+/g, ' ').tri
 const query = async (sql, params = []) => {
   const rawParams = Array.isArray(sql?.values) ? sql.values : params;
   const normalized = compact(sql);
-  if (normalized.startsWith('select * from public.accounts where id = $1') && authenticatedAccount) {
+  if (normalized.includes('from public.accounts where id = $1') && authenticatedAccount) {
     return { rows: [authenticatedAccount] };
   }
   return (await queryHandler(normalized, rawParams, sql)) || empty;

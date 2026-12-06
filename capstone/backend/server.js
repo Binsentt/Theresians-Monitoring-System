@@ -52,6 +52,7 @@ const {
   buildLoginDeviceSkipLookup,
   buildLoginDeviceSkipUpsert,
   buildLoginAccountLookup,
+  buildResendOtpAccountLookup,
   buildLoginOtpResponse,
   buildResendOtpResponse,
   normalizeLoginDeviceId,
@@ -77,6 +78,21 @@ const {
   requiresInitialPasswordSetup,
   serializeUser,
 } = require('./accountResponse.utils');
+const {
+  ACCOUNT_ADMIN_EDIT_COLUMNS,
+  ACCOUNT_LEGACY_LOGIN_COLUMNS,
+  ACCOUNT_LEGACY_RECOVERY_COLUMNS,
+  ACCOUNT_LOGIN_CHALLENGE_COLUMNS,
+  ACCOUNT_PROFILE_COLUMNS,
+  ACCOUNT_PROFILE_EDIT_COLUMNS,
+  ACCOUNT_PROFILE_WITH_SESSION_COLUMNS,
+  ACCOUNT_RECOVERY_CHALLENGE_COLUMNS,
+  ACCOUNT_RECOVERY_SEND_COLUMNS,
+  ACCOUNT_RELATION_COLUMNS,
+  ACCOUNT_RESEND_COLUMNS,
+  ACCOUNT_SESSION_COLUMNS,
+  ACCOUNT_TEMP_PASSWORD_COLUMNS,
+} = require('./accountSqlColumns.utils');
 const {
   isValidDifficulty,
   isValidGradeLevel,
@@ -437,7 +453,7 @@ const resolveAuthenticatedAccountFromToken = async (token) => {
     return { ok: false, reason: 'session_expired' };
   }
 
-  const result = await pool.query('SELECT * FROM public.accounts WHERE id = $1', [payload.userId]);
+  const result = await pool.query(`SELECT ${ACCOUNT_SESSION_COLUMNS} FROM public.accounts WHERE id = $1`, [payload.userId]);
   const account = result.rows[0];
   if (!account || account.is_archived) {
     return { ok: false, reason: 'account_inactive' };
@@ -1536,7 +1552,7 @@ const replaceAccountPassword = async ({ account, newPassword, requireTemporaryPa
            otp_expires_at = NULL,
            session_version = COALESCE(session_version, 0) + 1
        WHERE id = $2
-       RETURNING *`,
+       RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
       [hashedPassword, account.id]
     );
     if (updateResult.rows.length === 0) {
@@ -3818,7 +3834,7 @@ app.use('/api', attachAuthenticatedAccount);
 
 app.get('/api/test', async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM public.accounts');
+    const result = await pool.query('SELECT COUNT(id) AS total FROM public.accounts');
     res.json(buildAccountHealthCheckResponse(result.rows));
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3927,16 +3943,16 @@ app.post('/api/login/resend-otp', async (req, res) => {
     let query;
     if (challengeId) {
       query = await pool.query(
-        `SELECT * FROM public.accounts
+        `SELECT ${ACCOUNT_RESEND_COLUMNS} FROM public.accounts
          WHERE otp_challenge_id = $1
            AND otp_purpose = 'login'
          LIMIT 1`,
         [String(challengeId).trim()]
       );
     } else if (userId) {
-      query = await pool.query('SELECT * FROM public.accounts WHERE id = $1', [userId]);
+      query = await pool.query(`SELECT ${ACCOUNT_RESEND_COLUMNS} FROM public.accounts WHERE id = $1`, [userId]);
     } else if (email) {
-      query = await pool.query(buildLoginAccountLookup(email));
+      query = await pool.query(buildResendOtpAccountLookup(email));
     } else {
       return res.status(400).json({ error: 'Missing user identifier' });
     }
@@ -3993,7 +4009,7 @@ app.post('/api/login/verify-otp', async (req, res) => {
       try {
         await client.query('BEGIN');
         const challengeResult = await client.query(
-          `SELECT * FROM public.accounts
+          `SELECT ${ACCOUNT_LOGIN_CHALLENGE_COLUMNS} FROM public.accounts
            WHERE otp_challenge_id = $1
              AND otp_purpose = 'login'
            FOR UPDATE`,
@@ -4076,10 +4092,10 @@ app.post('/api/login/verify-otp', async (req, res) => {
 
     let result;
     if (userId) {
-      result = await pool.query(`SELECT * FROM public.accounts WHERE id = $1 AND otp_code = $2
+      result = await pool.query(`SELECT ${ACCOUNT_LEGACY_LOGIN_COLUMNS} FROM public.accounts WHERE id = $1 AND otp_code = $2
         AND (otp_purpose IS NULL OR otp_purpose = 'login')`, [userId, normalizedOtp]);
     } else if (email) {
-      result = await pool.query(`SELECT * FROM public.accounts WHERE LOWER(TRIM(email)) = $1 AND otp_code = $2
+      result = await pool.query(`SELECT ${ACCOUNT_LEGACY_LOGIN_COLUMNS} FROM public.accounts WHERE LOWER(TRIM(email)) = $1 AND otp_code = $2
         AND (otp_purpose IS NULL OR otp_purpose = 'login')`, [normalizeLoginEmail(email), normalizedOtp]);
     } else {
       return res.status(400).json({ error: 'Missing info' });
@@ -4257,7 +4273,7 @@ app.post('/api/accounts', requireAccountManagementAdmin, async (req, res) => {
       const result = await client.query(
         `INSERT INTO public.accounts (name, email, password, role, mobile_number, address, birthday, gender, employee_id, status, is_archived, must_change_password, parent_id, temporary_password_issued_at, temporary_password_expires_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, $11, $12, $13, $14)
-         RETURNING *`,
+         RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
         [
           finalName, normalizedEmail, hashedPassword, finalRole, mobileResult.mobileNumber,
           normalizeOptionalText(address), birthdayResult.birthday, normalizeOptionalText(gender),
@@ -4542,7 +4558,7 @@ app.post('/api/accounts/:id/temporary-password', requireAccountManagementAdmin, 
     if (!Number.isInteger(accountId) || accountId <= 0) {
       return res.status(400).json({ error: 'Invalid account ID.' });
     }
-    const accountResult = await pool.query('SELECT * FROM public.accounts WHERE id = $1', [accountId]);
+    const accountResult = await pool.query(`SELECT ${ACCOUNT_TEMP_PASSWORD_COLUMNS} FROM public.accounts WHERE id = $1`, [accountId]);
     const account = accountResult.rows[0];
     if (!account) return res.status(404).json({ error: 'Account not found.' });
     if (!isWebsiteManagedAccountRole(account.role)) {
@@ -4566,7 +4582,7 @@ app.post('/api/accounts/:id/temporary-password', requireAccountManagementAdmin, 
            otp_expires_at = NULL,
            session_version = COALESCE(session_version, 0) + 1
        WHERE id = $4
-       RETURNING *`,
+       RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
       [hashedPassword, issuedAt, expiresAt, account.id]
     );
     const updatedAccount = updateResult.rows[0];
@@ -4609,13 +4625,13 @@ app.get('/api/accounts', requireAccountManagementAdmin, async (req, res) => {
 
     if (roleFilter) {
       queryString = archived
-      ? 'SELECT * FROM public.accounts WHERE is_archived = true AND LOWER(role) = $1 AND LOWER(role) = ANY($2::text[]) ORDER BY id'
-        : 'SELECT * FROM public.accounts WHERE COALESCE(is_archived, false) = false AND LOWER(role) = $1 AND LOWER(role) = ANY($2::text[]) ORDER BY id';
+      ? `SELECT ${ACCOUNT_PROFILE_COLUMNS} FROM public.accounts WHERE is_archived = true AND LOWER(role) = $1 AND LOWER(role) = ANY($2::text[]) ORDER BY id`
+        : `SELECT ${ACCOUNT_PROFILE_COLUMNS} FROM public.accounts WHERE COALESCE(is_archived, false) = false AND LOWER(role) = $1 AND LOWER(role) = ANY($2::text[]) ORDER BY id`;
       queryParams.push(roleFilter, WEBSITE_MANAGED_ACCOUNT_ROLES);
     } else {
       queryString = archived
-        ? 'SELECT * FROM public.accounts WHERE is_archived = true AND LOWER(role) = ANY($1::text[]) ORDER BY id'
-        : 'SELECT * FROM public.accounts WHERE COALESCE(is_archived, false) = false AND LOWER(role) = ANY($1::text[]) ORDER BY id';
+        ? `SELECT ${ACCOUNT_PROFILE_COLUMNS} FROM public.accounts WHERE is_archived = true AND LOWER(role) = ANY($1::text[]) ORDER BY id`
+        : `SELECT ${ACCOUNT_PROFILE_COLUMNS} FROM public.accounts WHERE COALESCE(is_archived, false) = false AND LOWER(role) = ANY($1::text[]) ORDER BY id`;
       queryParams.push(WEBSITE_MANAGED_ACCOUNT_ROLES);
     }
 
@@ -4745,7 +4761,7 @@ app.put('/api/accounts/:id', requireAccountManagementAdmin, async (req, res) => 
   const { name, email, password, mobile_number, address, birthday, gender, status, employee_id, is_archived, role } = req.body;
 
   try {
-    const currentData = await pool.query('SELECT * FROM public.accounts WHERE id = $1', [id]);
+    const currentData = await pool.query(`SELECT ${ACCOUNT_ADMIN_EDIT_COLUMNS} FROM public.accounts WHERE id = $1`, [id]);
     if (currentData.rows.length === 0) {
       return res.status(404).json({ error: 'User not found' });
     }
@@ -4808,7 +4824,7 @@ app.put('/api/accounts/:id', requireAccountManagementAdmin, async (req, res) => 
            birthday=$7, gender=$8, status=$9, employee_id=$10, is_archived=$11, parent_id=$12,
            session_version = COALESCE(session_version, 0) + CASE WHEN $14::boolean THEN 1 ELSE 0 END
        WHERE id=$13
-       RETURNING *`,
+       RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
       [
         name || old.name,
         finalEmail,
@@ -4988,7 +5004,7 @@ app.post('/api/teacher-student-relationships', requireAccountManagementAdmin, as
       return res.status(400).json({ error: 'Only Parent-child relationships can be managed here.' });
     }
     if (!String(studentEmail || '').trim()) return res.status(400).json({ error: 'Student email is required.' });
-    const resultTeacher = await pool.query('SELECT * FROM accounts WHERE id = $1', [teacherId]);
+    const resultTeacher = await pool.query(`SELECT ${ACCOUNT_RELATION_COLUMNS} FROM public.accounts WHERE id = $1`, [teacherId]);
     if (resultTeacher.rows.length === 0) return res.status(404).json({ error: 'Account not found' });
     const teacher = resultTeacher.rows[0];
     const ownerRole = normalizeAccountRole(teacher.role);
@@ -4996,7 +5012,7 @@ app.post('/api/teacher-student-relationships', requireAccountManagementAdmin, as
       return res.status(400).json({ error: 'Selected user must have Parent access.' });
     }
 
-    const resultStudent = await pool.query('SELECT * FROM accounts WHERE LOWER(email) = $1', [studentEmail.toLowerCase().trim()]);
+    const resultStudent = await pool.query(`SELECT ${ACCOUNT_RELATION_COLUMNS} FROM public.accounts WHERE LOWER(email) = $1`, [studentEmail.toLowerCase().trim()]);
     if (resultStudent.rows.length === 0) return res.status(404).json({ error: 'Student not found' });
     const student = resultStudent.rows[0];
     if (normalizeAccountRole(student.role) !== 'student') return res.status(400).json({ error: 'Selected account must be a student role' });
@@ -7213,7 +7229,7 @@ app.post('/api/game/progress', async (req, res) => {
     if (submittedStudentCode) {
       // Attempt to find a student account with this game_student_id linked to this parent
       studentResult = await client.query(
-        `SELECT s.*
+        `SELECT s.id, s.name, s.grade_level, s.section, s.game_student_id
          FROM public.accounts s
          JOIN public.teacher_student_relationships r ON r.student_id = s.id
          WHERE r.teacher_id = $1
@@ -7229,7 +7245,7 @@ app.post('/api/game/progress', async (req, res) => {
         isLinkedCanonicalChild = true;
       } else {
         // If an account exists with this student code but not linked to this parent, reject.
-        const existing = await client.query('SELECT * FROM public.accounts WHERE game_student_id = $1 LIMIT 1', [submittedStudentCode]);
+        const existing = await client.query('SELECT id FROM public.accounts WHERE game_student_id = $1 LIMIT 1', [submittedStudentCode]);
         if (existing.rows.length > 0) {
           await client.query('ROLLBACK');
           return res.status(403).json({ error: 'Student is not linked to this parent.' });
@@ -7250,7 +7266,7 @@ app.post('/api/game/progress', async (req, res) => {
       const submittedStudentId = resolveScopeId(req.body?.student_id ?? req.body?.resolved_student_id);
       if (submittedStudentId && !Number.isNaN(submittedStudentId)) {
         studentResult = await client.query(
-          `SELECT s.*
+          `SELECT s.id, s.name, s.grade_level, s.section, s.game_student_id
            FROM public.accounts s
            JOIN public.teacher_student_relationships r ON r.student_id = s.id
            WHERE r.teacher_id = $1
@@ -7269,7 +7285,7 @@ app.post('/api/game/progress', async (req, res) => {
       } else {
         // Fallback to matching by name (least preferred)
         studentResult = await client.query(
-          `SELECT s.*
+          `SELECT s.id, s.name, s.grade_level, s.section, s.game_student_id
            FROM public.accounts s
            JOIN public.teacher_student_relationships r ON r.student_id = s.id
            WHERE r.teacher_id = $1
@@ -8296,7 +8312,7 @@ app.delete('/api/accounts/:id', requireAccountManagementAdmin, async (req, res) 
            otp_expires_at = NULL,
            session_version = COALESCE(session_version, 0) + 1
        WHERE id = $1
-      RETURNING *`,
+      RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
       [id]
     );
     await revokeAllWebsiteSessions(pool, {
@@ -8549,7 +8565,7 @@ app.post('/api/accounts/:id/restore', requireAccountManagementAdmin, async (req,
              session_version = COALESCE(session_version, 0) + 1
          WHERE id = $1
            AND LOWER(role) = 'student'
-         RETURNING *`,
+         RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
         [id]
       );
       if (result.rows.length === 0) return res.status(404).json({ error: 'Student account not found.' });
@@ -8575,7 +8591,7 @@ app.post('/api/accounts/:id/restore', requireAccountManagementAdmin, async (req,
       });
     }
 
-    const result = await pool.query('UPDATE public.accounts SET is_archived = false WHERE id = $1 RETURNING *', [id]);
+    const result = await pool.query(`UPDATE public.accounts SET is_archived = false WHERE id = $1 RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`, [id]);
     if (result.rows.length === 0) return res.status(404).json({ error: 'Account not found' });
     await writeAdminAuditLog(req.authenticatedUser, 'Restore Account', result.rows[0], { operationType: 'restore' });
     res.json({ success: true, message: 'Account restored', user: serializeUser(result.rows[0]) });
@@ -8596,7 +8612,7 @@ app.post('/api/reset-password/send-code', async (req, res) => {
   try {
     await client.query('BEGIN');
     const result = await client.query(
-      `SELECT * FROM public.accounts
+      `SELECT ${ACCOUNT_RECOVERY_SEND_COLUMNS} FROM public.accounts
        WHERE LOWER(TRIM(email)) = $1
          AND COALESCE(is_archived, false) = false
          AND LOWER(role) IN ('admin', 'teacher', 'parent', 'parent_teacher')
@@ -8639,7 +8655,7 @@ app.post('/api/reset-password/verify', async (req, res) => {
   if (confirmPassword !== undefined && newPassword !== confirmPassword) return res.status(400).json({ error: 'Passwords do not match.' });
 
   try {
-    const legacyResult = await pool.query(`SELECT * FROM accounts WHERE LOWER(email)=$1 AND otp_code=$2
+    const legacyResult = await pool.query(`SELECT ${ACCOUNT_LEGACY_RECOVERY_COLUMNS} FROM public.accounts WHERE LOWER(email)=$1 AND otp_code=$2
       AND (otp_purpose IS NULL OR otp_purpose = 'recovery')`, [email, otp]);
     if (legacyResult.rows.length > 0 && !legacyResult.rows[0].otp_code_hash) {
       const user = legacyResult.rows[0];
@@ -8675,7 +8691,7 @@ app.post('/api/reset-password/verify', async (req, res) => {
     try {
       await client.query('BEGIN');
       const result = await client.query(
-        `SELECT * FROM public.accounts
+        `SELECT ${ACCOUNT_RECOVERY_CHALLENGE_COLUMNS} FROM public.accounts
          WHERE LOWER(TRIM(email)) = $1
            AND COALESCE(is_archived, false) = false
            AND LOWER(role) IN ('admin', 'teacher', 'parent', 'parent_teacher')
@@ -8816,7 +8832,7 @@ app.get('/api/user/:id', async (req, res) => {
       return res.status(403).json({ error: 'You can only access your own profile.' });
     }
 
-    const result = await pool.query('SELECT * FROM accounts WHERE id = $1', [requestedUserId]);
+    const result = await pool.query(`SELECT ${ACCOUNT_PROFILE_COLUMNS} FROM public.accounts WHERE id = $1`, [requestedUserId]);
     if (result.rows.length === 0) return res.status(404).json({ error: 'User not found' });
     if (result.rows[0].is_archived) return res.status(401).json({ error: 'Session expired. Please log in again.' });
     
@@ -8835,7 +8851,7 @@ app.put('/api/user/:id', async (req, res) => {
     }
 
     const { id } = req.params;
-    const currentData = await pool.query('SELECT * FROM public.accounts WHERE id = $1', [id]);
+    const currentData = await pool.query(`SELECT ${ACCOUNT_PROFILE_EDIT_COLUMNS} FROM public.accounts WHERE id = $1`, [id]);
     if (currentData.rows.length === 0) {
       return res.status(404).json({ error: 'User not found' });
     }
@@ -8862,7 +8878,7 @@ app.put('/api/user/:id', async (req, res) => {
       `UPDATE public.accounts
        SET name=$1, email=$2, mobile_number=$3, address=$4, birthday=$5, gender=$6, status=$7
        WHERE id=$8
-       RETURNING *`,
+       RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
       [
         req.body.name || old.name,
         finalEmail,

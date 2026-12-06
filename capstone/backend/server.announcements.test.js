@@ -24,7 +24,7 @@ const tokenPayloads = {
 const compactSql = (sql) => String(sql || '').replace(/\s+/g, ' ').trim().toLowerCase();
 const mockPool = {
   query: async (sql, params = []) => {
-    if (compactSql(sql).startsWith('select * from public.accounts where id = $1')) {
+    if (compactSql(sql).includes('from public.accounts where id = $1')) {
       const account = authenticatedAccounts[Number(params[0])];
       return account ? resultRows([account]) : emptyResult;
     }

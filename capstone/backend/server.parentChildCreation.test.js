@@ -20,7 +20,7 @@ const tokenPayloads = {
 const compactSql = (sql) => String(sql || '').replace(/\s+/g, ' ').trim().toLowerCase();
 const runQuery = async (sql, params = []) => {
   const compacted = compactSql(sql);
-  if (compacted.startsWith('select * from public.accounts where id = $1')) {
+  if (compacted.includes('from public.accounts where id = $1')) {
     const account = authenticatedAccounts[Number(params[0])];
     return account ? { rows: [account] } : emptyResult;
   }

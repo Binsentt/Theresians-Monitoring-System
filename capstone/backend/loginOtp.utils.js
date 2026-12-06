@@ -1,6 +1,7 @@
 const DEFAULT_OTP_EMAIL_TIMEOUT_MS = 12000;
 const OTP_EMAIL_FAILURE_WARNING = 'Verification code could not be sent. Please resend the code or contact an administrator.';
 const MAX_LOGIN_DEVICE_ID_LENGTH = 160;
+const { ACCOUNT_LOGIN_COLUMNS } = require('./accountSqlColumns.utils');
 
 const normalizeLoginEmail = (value) => String(value || '').toLowerCase().trim();
 const normalizeLoginDeviceId = (value) => {
@@ -9,7 +10,12 @@ const normalizeLoginDeviceId = (value) => {
 };
 
 const buildLoginAccountLookup = (email) => ({
-  text: 'SELECT * FROM public.accounts WHERE LOWER(TRIM(email)) = $1 LIMIT 1',
+  text: `SELECT ${ACCOUNT_LOGIN_COLUMNS} FROM public.accounts WHERE LOWER(TRIM(email)) = $1 LIMIT 1`,
+  values: [normalizeLoginEmail(email)],
+});
+
+const buildResendOtpAccountLookup = (email) => ({
+  text: 'SELECT id, email, role, is_archived, otp_attempts, otp_sent_at FROM public.accounts WHERE LOWER(TRIM(email)) = $1 LIMIT 1',
   values: [normalizeLoginEmail(email)],
 });
 
@@ -93,6 +99,7 @@ module.exports = {
   buildLoginDeviceSkipLookup,
   buildLoginDeviceSkipUpsert,
   buildLoginAccountLookup,
+  buildResendOtpAccountLookup,
   buildLoginOtpResponse,
   buildResendOtpResponse,
   normalizeLoginDeviceId,

@@ -28,7 +28,7 @@ const runQuery = async (sql, params = [], querySource = 'pool') => {
   if (result.handled) return { rows: result.rows || [] };
   if (result.rows?.length > 0) return result;
 
-  if (compacted.startsWith('select * from public.accounts where id = $1')) {
+  if (compacted.includes('from public.accounts where id = $1')) {
     const account = authenticatedAccounts[Number(params[0])];
     return account ? { rows: [account] } : emptyResult;
   }

@@ -13,12 +13,22 @@ test('serializeUser removes password and OTP fields from account responses', () 
     is_archived: false,
     must_change_password: true,
     session_version: 3,
+    otp_code_hash: 'otp-hash',
+    otp_purpose: 'recovery',
+    otp_attempts: 2,
+    otp_sent_at: new Date().toISOString(),
+    otp_challenge_id: 'challenge-id',
   });
 
   assert.equal(user.password, undefined);
   assert.equal(user.otp_code, undefined);
   assert.equal(user.otp_expires_at, undefined);
   assert.equal(user.session_version, undefined);
+  assert.equal(user.otp_code_hash, undefined);
+  assert.equal(user.otp_purpose, undefined);
+  assert.equal(user.otp_attempts, undefined);
+  assert.equal(user.otp_sent_at, undefined);
+  assert.equal(user.otp_challenge_id, undefined);
   assert.equal(user.mustChangePassword, true);
   assert.equal(user.isArchived, false);
   assert.equal(user.requiresInitialPasswordSetup, false);

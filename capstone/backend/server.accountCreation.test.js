@@ -21,7 +21,7 @@ const mockPool = {
     const normalizedSql = compactSql(rawSql);
     if (
       authenticatedTestAccount
-      && normalizedSql.startsWith('select * from public.accounts where id = $1')
+      && normalizedSql.includes('from public.accounts where id = $1')
       && Number(rawParams[0]) === Number(authenticatedTestAccount.id)
     ) {
       return resultRows([authenticatedTestAccount]);
@@ -312,7 +312,7 @@ test('account management list excludes Godot student accounts', async (t) => {
   });
 
   setQueryHandler(async (sql) => {
-    if (sql.startsWith('select * from public.accounts')) {
+    if (sql.includes('from public.accounts')) {
       accountListSql = sql;
       return resultRows([
         { id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false },
@@ -420,7 +420,7 @@ test('account management rejects updating student game accounts', async (t) => {
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       if (Number(params[0]) === 1) {
         return resultRows([{ id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 }]);
       }
@@ -452,7 +452,7 @@ test('account management requires Students to be archived before permanent delet
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 }]);
     }
     if (sql.startsWith('select id, email, role, is_archived from public.accounts where id = $1')) {
@@ -486,7 +486,7 @@ test('account management blocks self-edit through the API', async (t) => {
 
   verifiedTokenPayload = { userId: 10, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{
         id: Number(params[0]),
         name: 'Ada Admin',
@@ -522,7 +522,7 @@ test('profile update lets authenticated users edit their own profile outside Man
 
   verifiedTokenPayload = { userId: 10, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1') || sql.startsWith('select * from accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{
         id: Number(params[0]),
         name: 'Ada Admin',
@@ -583,7 +583,7 @@ test('account management blocks self-delete through the API', async (t) => {
 
   verifiedTokenPayload = { userId: 10, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{
         id: Number(params[0]),
         name: 'Ada Admin',
@@ -623,7 +623,7 @@ test('account management blocks deleting the last active admin account', async (
 
   verifiedTokenPayload = { userId: 11, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{
         id: Number(params[0]),
         name: 'Other Admin',
@@ -666,7 +666,7 @@ test('account management blocks archiving the last active admin account', async 
 
   verifiedTokenPayload = { userId: 11, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       if (Number(params[0]) === 11) {
         return resultRows([{
           id: 11,
@@ -712,7 +712,7 @@ test('account management blocks downgrading the last active admin role', async (
 
   verifiedTokenPayload = { userId: 11, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       if (Number(params[0]) === 11) {
         return resultRows([{
           id: 11,
@@ -775,7 +775,7 @@ test('account management allows archiving another admin when another active admi
 
   verifiedTokenPayload = { userId: 11, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{
         id: Number(params[0]),
         name: 'Other Admin',
@@ -826,7 +826,7 @@ test('account management requires a deletion reason and audits authenticated act
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{
         id: Number(params[0]),
         name: Number(params[0]) === 1 ? 'Authenticated Admin' : 'Archived Teacher',
@@ -921,7 +921,7 @@ test('admin account management writes audit log entries for create edit archive 
     if (sql.startsWith('select 1 from public.accounts where parent_id')) {
       return emptyResult;
     }
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows(accounts.has(Number(params[0])) ? [accounts.get(Number(params[0]))] : []);
     }
     if (sql.startsWith('select id, role from public.accounts where id = $1')) {
@@ -1131,7 +1131,7 @@ test('login OTP for admin teacher and parent accounts is sent to the stored emai
 
   passwordMatches = true;
   setQueryHandler(async (sql, params) => {
-    if (sql.includes('select * from public.accounts where lower(trim(email))')) {
+    if (sql.includes('from public.accounts where lower(trim(email))')) {
       const email = params[0];
       const role = email.includes('teacher') ? 'teacher' : email.includes('parent') ? 'parent' : 'admin';
       return resultRows([{
@@ -1202,7 +1202,7 @@ test('teacher login OTP success logs safe production diagnostics', async (t) => 
   passwordMatches = true;
   emailSendResult = { sent: true, provider: 'resend', messageIdPresent: true };
   setQueryHandler(async (sql, params) => {
-    if (sql.includes('select * from public.accounts where lower(trim(email))')) {
+    if (sql.includes('from public.accounts where lower(trim(email))')) {
       return resultRows([{
         id: 601,
         name: 'Teacher User',
@@ -1299,7 +1299,7 @@ test('archiving an account invalidates sessions and OTP skip records', async (t)
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
     statements.push({ sql, params });
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 }]);
     }
     if (sql.startsWith('select id, email, role, is_archived from public.accounts where id = $1')) {
@@ -1342,7 +1342,7 @@ test('permanent account deletion requires an archived account and typed DELETE c
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{
         id: 1,
         name: 'Ada Admin',
@@ -1441,7 +1441,7 @@ test('a structurally valid mixed-topic set receives approval and becomes publica
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
     statements.push({ sql, params });
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 }]);
     }
     if (sql.startsWith('select * from public.learning_files where id = $1')) return resultRows([reviewedFile]);
@@ -1479,7 +1479,7 @@ test('a structurally invalid question set cannot be approved', async (t) => {
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 }]);
     }
     if (sql.startsWith('select * from public.learning_files where id = $1')) {
@@ -1567,7 +1567,7 @@ test('session validation rejects archived accounts and stale token versions', as
 
   verifiedTokenPayload = { userId: 77, email: 'teacher@example.com', sessionVersion: 1 };
   setQueryHandler(async (sql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{
         id: 77,
         name: 'Archived Teacher',
@@ -1588,7 +1588,7 @@ test('session validation rejects archived accounts and stale token versions', as
 
   verifiedTokenPayload = { userId: 77, email: 'teacher@example.com', sessionVersion: 1 };
   setQueryHandler(async (sql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{
         id: 77,
         name: 'Teacher User',
@@ -1624,7 +1624,7 @@ test('session validation rejects tokens after their explicit 30-day expiry', asy
     sessionExpiresAt: new Date(Date.now() - 1000).toISOString(),
   };
   setQueryHandler(async (sql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       accountLookups += 1;
     }
     return emptyResult;
@@ -1649,7 +1649,7 @@ test('remember tokens include 30-day session metadata and the account session ve
 
   passwordMatches = true;
   setQueryHandler(async (sql, params) => {
-    if (sql.includes('select * from public.accounts where lower(trim(email))')) {
+    if (sql.includes('from public.accounts where lower(trim(email))')) {
       return resultRows([{
         id: 88,
         name: 'Teacher User',
@@ -1713,7 +1713,7 @@ test('tracked website sessions heartbeat, revoke only the current credential, an
   };
   setQueryHandler(async (sql, params) => {
     statements.push({ sql, params });
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 77, role: 'teacher', is_archived: false, session_version: 0 }]);
     }
     if (sql.startsWith('select id, account_id, created_at, last_seen_at, expires_at, revoked_at')) {
@@ -1771,7 +1771,7 @@ test('legacy website tokens remain bounded by their signed expiry but must reaut
     sessionExpiresAt: new Date(Date.now() + 60_000).toISOString(),
   };
   setQueryHandler(async (sql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 77, role: 'teacher', is_archived: false, session_version: 0 }]);
     }
     return emptyResult;
@@ -1802,7 +1802,7 @@ test('admin presence endpoint counts distinct fresh accounts and defines parent_
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', is_archived: false, session_version: 0 }]);
     }
     if (sql.includes('from public.website_sessions sessions')) {

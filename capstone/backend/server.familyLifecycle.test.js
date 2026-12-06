@@ -14,7 +14,7 @@ const resultRows = (rows) => ({ rows });
 const runQuery = async (sql, params = []) => {
   const compacted = compactSql(sql);
   queries.push({ sql: compacted, params });
-  if (compacted.startsWith('select * from public.accounts where id = $1')) {
+  if (compacted.includes('from public.accounts where id = $1')) {
     const account = authenticatedAccounts[Number(params[0])];
     if (account) return resultRows([account]);
   }

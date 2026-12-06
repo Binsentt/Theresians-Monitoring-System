@@ -19,7 +19,12 @@ const serializeUser = (user) => {
   const {
     password,
     otp_code,
+    otp_code_hash,
     otp_expires_at,
+    otp_purpose,
+    otp_attempts,
+    otp_sent_at,
+    otp_challenge_id,
     is_archived,
     must_change_password,
     temporary_password_issued_at,

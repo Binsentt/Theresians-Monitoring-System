@@ -23,7 +23,7 @@ const compactSql = (sql) => String(sql || '').replace(/\s+/g, ' ').trim().toLowe
 const mockPool = {
   query: async (sql, params = []) => {
     const normalizedSql = compactSql(sql);
-    if (normalizedSql.startsWith('select * from public.accounts where id = $1')) {
+    if (normalizedSql.includes('from public.accounts where id = $1')) {
       return resultRows([authenticatedTeacher]);
     }
     return (await queryHandler(normalizedSql, params, sql)) || emptyResult;
@@ -31,7 +31,7 @@ const mockPool = {
   connect: async () => ({
     query: async (sql, params = []) => {
       const normalizedSql = compactSql(sql);
-      if (normalizedSql.startsWith('select * from public.accounts where id = $1')) {
+      if (normalizedSql.includes('from public.accounts where id = $1')) {
         return resultRows([authenticatedTeacher]);
       }
       return (await queryHandler(normalizedSql, params, sql)) || emptyResult;

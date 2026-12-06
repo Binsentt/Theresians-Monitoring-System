@@ -16,7 +16,7 @@ const compact = (sql) => String(sql).replace(/\s+/g, ' ').trim().toLowerCase();
 const applySqlLimit = (rows, sql) => rows.slice(0, Number(sql.match(/\blimit (\d+)\b/)?.[1] || rows.length));
 const query = async (rawSql, params = [], readFixture = fixture) => {
   const sql = compact(rawSql);
-  if (sql.startsWith('select * from public.accounts where id = $1')) return { rows: [accounts[params[0]]].filter(Boolean) };
+  if (sql.includes('from public.accounts where id = $1')) return { rows: [accounts[params[0]]].filter(Boolean) };
   if (!readFixture) return empty;
   if (sql.startsWith('select 1')) return { rows: [{ linked: true }] };
   if (sql.includes('count(gr.id)::integer as unlinked_count')) return { rows: [{ unlinked_count: 0 }] };

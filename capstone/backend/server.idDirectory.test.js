@@ -12,7 +12,7 @@ const resultRows = (rows) => ({ rows });
 const mockPool = {
   query: async (sql, params = []) => {
     const normalizedSql = compactSql(sql);
-    if (normalizedSql.startsWith('select * from public.accounts where id = $1')) {
+    if (normalizedSql.includes('from public.accounts where id = $1')) {
       const account = authenticatedAccounts[Number(params[0])];
       return account ? resultRows([account]) : emptyResult;
     }
