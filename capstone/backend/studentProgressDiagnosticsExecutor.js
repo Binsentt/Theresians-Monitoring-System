@@ -97,7 +97,8 @@ function loadPinnedQueries(directory = SQL_DIRECTORY) {
     if (path.dirname(realPath) !== root) {
       throw new StudentProgressDiagnosticError('SQL_ARTIFACT_PATH_INVALID');
     }
-    const sql = fs.readFileSync(realPath, 'utf8');
+    const source = fs.readFileSync(realPath, 'utf8');
+    const sql = source.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n');
     if (sha256(sql) !== spec.sha256) {
       throw new StudentProgressDiagnosticError('SQL_ARTIFACT_HASH_MISMATCH');
     }
