@@ -3,13 +3,14 @@ const assert = require('node:assert/strict');
 const Module = require('node:module');
 
 const empty = { rows: [] };
+const insertListsColumn = (sql, columnName) => { const m = String(sql||'').replace(/\s+/g,' ').trim().toLowerCase().match(/^insert\s+into\s+public\.accounts\s*\(([^)]*)\)\s*values\b/); return Boolean(m && m[1].split(',').map((c)=>c.trim()).includes(columnName.toLowerCase())); };
 let queryHandler = async () => empty;
 let authenticatedAccount = null;
 const compact = (sql) => String(sql?.text || sql || '').replace(/\s+/g, ' ').trim().toLowerCase();
 const query = async (sql, params = []) => {
   const rawParams = Array.isArray(sql?.values) ? sql.values : params;
   const normalized = compact(sql);
-  if (normalized.includes('from public.accounts where id = $1') && authenticatedAccount) {
+  if (normalized.startsWith('select id, name, email, password, role, parent_id, is_archived') && normalized.includes('from public.accounts where id = $1') && authenticatedAccount) {
     return { rows: [authenticatedAccount] };
   }
   return (await queryHandler(normalized, rawParams, sql)) || empty;
@@ -65,11 +66,11 @@ test('Admin creates a Parent and one or multiple new children in one transaction
     queryHandler = async (sql, params) => {
       if (['begin', 'commit', 'rollback'].includes(sql)) { events.push(sql); return empty; }
       if (sql.includes('select 1 from public.accounts where parent_id')) return empty;
-      if (sql.startsWith('insert into public.accounts') && !sql.includes('first_name')) {
+      if (sql.startsWith('insert into public.accounts') && !insertListsColumn(sql, 'first_name')) {
         return { rows: [{ id: 19, name: params[0], email: params[1], role: params[3], parent_id: params[11], must_change_password: true }] };
       }
       if (sql.includes('valid eight-digit school student ids')) return { rows: [{ game_student_id: String(17000087 + reserved) }] };
-      if (sql.startsWith('insert into public.accounts') && sql.includes('first_name')) {
+      if (insertListsColumn(sql, 'first_name')) {
         nextStudentId += 1;
         reserved += 1;
         return { rows: [{ id: nextStudentId, name: params[0], first_name: params[1], last_name: params[2], middle_initial: params[3], grade_level: params[4], section: params[5], game_student_id: params.at(-1), role: 'student' }] };
@@ -97,10 +98,10 @@ test('Admin creates a genuinely new Student with the next canonical school ID un
     if (sql.includes('select 1 from public.accounts where parent_id')) return empty;
     if (sql.includes('pg_advisory_xact_lock')) return empty;
     if (sql.includes('valid eight-digit school student ids')) return { rows: [{ game_student_id: '17-000087' }, { game_student_id: 'not-an-id' }] };
-    if (sql.startsWith('insert into public.accounts') && !sql.includes('first_name')) {
+    if (sql.startsWith('insert into public.accounts') && !insertListsColumn(sql, 'first_name')) {
       return { rows: [{ id: 19, name: params[0], email: params[1], role: params[3], parent_id: params[11], must_change_password: true }] };
     }
-    if (sql.startsWith('insert into public.accounts') && sql.includes('first_name')) {
+    if (insertListsColumn(sql, 'first_name')) {
       createdStudentId = params.at(-1);
       return { rows: [{ id: 44, name: params[0], first_name: params[1], last_name: params[2], middle_initial: params[3], grade_level: params[4], section: params[5], game_student_id: createdStudentId, role: 'student' }] };
     }
@@ -137,8 +138,8 @@ test('Admin Existing Student accepts dashed school IDs and stores the same canon
   queryHandler = async (sql, params) => {
     if (sql.includes('select 1 from public.accounts where parent_id')) return empty;
     if (sql.includes('valid eight-digit school student ids')) return { rows: [{ game_student_id: '17000087' }] };
-    if (sql.startsWith('insert into public.accounts') && !sql.includes('first_name')) return { rows: [{ id: 19, name: params[0], email: params[1], role: params[3], parent_id: params[11] }] };
-    if (sql.startsWith('insert into public.accounts') && sql.includes('first_name')) {
+    if (sql.startsWith('insert into public.accounts') && !insertListsColumn(sql, 'first_name')) return { rows: [{ id: 19, name: params[0], email: params[1], role: params[3], parent_id: params[11] }] };
+    if (insertListsColumn(sql, 'first_name')) {
       createdStudentId = params.at(-1);
       return { rows: [{ id: 45, name: params[0], first_name: params[1], last_name: params[2], middle_initial: params[3], grade_level: params[4], section: params[5], game_student_id: createdStudentId, role: 'student' }] };
     }
@@ -178,11 +179,11 @@ test('Admin links an unparented legacy Student but rejects an existing active Pa
   let parentInsertCount = 0;
   queryHandler = async (sql, params) => {
     if (sql.includes('select 1 from public.accounts where parent_id')) return empty;
-    if (sql.startsWith('insert into public.accounts') && !sql.includes('first_name')) {
+    if (sql.startsWith('insert into public.accounts') && !insertListsColumn(sql, 'first_name')) {
       parentInsertCount += 1;
       return { rows: [{ id: 19, name: params[0], email: params[1], role: params[3], parent_id: params[11] }] };
     }
-    if (sql.startsWith('insert into public.accounts') && sql.includes('first_name')) studentInsertCount += 1;
+    if (insertListsColumn(sql, 'first_name')) studentInsertCount += 1;
     if (sql.includes('from public.accounts') && sql.includes('game_student_id') && sql.includes('for update')) {
       return { rows: [{ id: 44, name: 'Legacy Student', role: 'student', game_student_id: '001234', grade_level: 'Grade 1', section: 'Amethyst', is_archived: false }] };
     }
@@ -212,9 +213,9 @@ test('Admin Parent creation rolls back when a later child operation fails', asyn
   queryHandler = async (sql, params) => {
     if (['begin', 'commit', 'rollback'].includes(sql)) { events.push(sql); return empty; }
     if (sql.includes('select 1 from public.accounts where parent_id')) return empty;
-    if (sql.startsWith('insert into public.accounts') && !sql.includes('first_name')) return { rows: [{ id: 19, name: params[0], email: params[1], role: 'parent' }] };
+    if (sql.startsWith('insert into public.accounts') && !insertListsColumn(sql, 'first_name')) return { rows: [{ id: 19, name: params[0], email: params[1], role: 'parent' }] };
     if (sql.includes('valid eight-digit school student ids')) return { rows: [{ game_student_id: '17000087' }] };
-    if (sql.startsWith('insert into public.accounts') && sql.includes('first_name')) {
+    if (insertListsColumn(sql, 'first_name')) {
       childInsert += 1;
       if (childInsert === 2) throw new Error('simulated child write failure');
       return { rows: [{ id: 44, name: params[0], game_student_id: params.at(-1) }] };

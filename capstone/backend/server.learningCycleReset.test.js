@@ -14,7 +14,7 @@ const compactSql = (sql) => String(sql || '').replace(/\s+/g, ' ').trim().toLowe
 const resultRows = (rows) => ({ rows });
 const runQuery = async (sql, params = []) => {
   const compacted = compactSql(sql);
-  if (compacted.includes('from public.accounts where id = $1')) {
+  if (compacted.startsWith('select id, name, email, password, role, parent_id, is_archived') && compacted.includes('from public.accounts where id = $1')) {
     const account = authenticatedAccounts[Number(params[0])];
     return account ? resultRows([account]) : emptyResult;
   }

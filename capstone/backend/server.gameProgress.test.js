@@ -114,7 +114,7 @@ test('game progress stores scene metadata and uses scene-derived difficulty', as
     if (sql.startsWith('select id, name, parent_id from public.accounts')) {
       return resultRows([{ id: 19, name: 'Parent User', parent_id: '123456' }]);
     }
-    if (sql.startsWith('select s.* from public.accounts s join public.teacher_student_relationships')) {
+    if (sql.startsWith('select s.id, s.name, s.grade_level, s.section, s.game_student_id from public.accounts s join public.teacher_student_relationships')) {
       return resultRows([{ id: 44, name: 'Ava Santos', email: 'ava@example.com', role: 'student' }]);
     }
     if (sql.startsWith('insert into public.teacher_student_relationships')) return emptyResult;
@@ -175,7 +175,7 @@ test('game progress persists linked child identity, grade, and section from the 
     if (sql.startsWith('select id, name, parent_id from public.accounts')) {
       return resultRows([{ id: 19, name: 'Parent User', parent_id: '123456' }]);
     }
-    if (sql.startsWith('select s.* from public.accounts s join public.teacher_student_relationships')) {
+    if (sql.startsWith('select s.id, s.name, s.grade_level, s.section, s.game_student_id from public.accounts s join public.teacher_student_relationships')) {
       return resultRows([{
         id: 44,
         name: 'Ava Santos',
@@ -231,7 +231,7 @@ test('game progress resolves an eight-digit public Student ID without converting
   setQueryHandler(async (sql, params) => {
     if (['begin', 'commit', 'rollback'].includes(sql)) return emptyResult;
     if (sql.startsWith('select id, name, parent_id from public.accounts')) return resultRows([{ id: 19, name: 'Parent User', parent_id: '123456' }]);
-    if (sql.startsWith('select s.* from public.accounts s join public.teacher_student_relationships')) {
+    if (sql.startsWith('select s.id, s.name, s.grade_level, s.section, s.game_student_id from public.accounts s join public.teacher_student_relationships')) {
       linkedStudentValues = params;
       return resultRows([{ id: 44, name: 'Ava Santos', grade_level: 'Grade 3', section: 'Jade' }]);
     }
@@ -268,7 +268,7 @@ test('game progress cannot create an unknown Student or repair an unlinked Stude
     if (sql.startsWith('select id, name, parent_id from public.accounts')) {
       return resultRows([{ id: 19, name: 'Parent User', parent_id: '123456' }]);
     }
-    if (sql.startsWith('select s.* from public.accounts s join public.teacher_student_relationships')) return emptyResult;
+    if (sql.startsWith('select s.id, s.name, s.grade_level, s.section, s.game_student_id from public.accounts s join public.teacher_student_relationships')) return emptyResult;
     if (sql.includes('from public.accounts where game_student_id = $1')) {
       return existingStudent ? resultRows([{ id: 45, role: 'student', game_student_id: '00123456' }]) : emptyResult;
     }
@@ -318,7 +318,7 @@ test('game progress rejects an archived Student without restoring or relinking t
     if (sql.startsWith('select id, name, parent_id from public.accounts')) {
       return resultRows([{ id: 19, name: 'Parent User', parent_id: '123456' }]);
     }
-    if (sql.startsWith('select s.* from public.accounts s join public.teacher_student_relationships')) return emptyResult;
+    if (sql.startsWith('select s.id, s.name, s.grade_level, s.section, s.game_student_id from public.accounts s join public.teacher_student_relationships')) return emptyResult;
     if (sql.includes('from public.accounts where game_student_id = $1')) {
       archivedAccountChecked = true;
       return resultRows([{ id: 45, role: 'student', game_student_id: '00123456', is_archived: true }]);
@@ -353,7 +353,7 @@ test('game progress never creates a missing legacy six-digit Student ID', async 
   setQueryHandler(async (sql) => {
     if (['begin', 'rollback'].includes(sql)) return emptyResult;
     if (sql.startsWith('select id, name, parent_id from public.accounts')) return resultRows([{ id: 19, name: 'Parent User', parent_id: '123456' }]);
-    if (sql.startsWith('select s.* from public.accounts s join public.teacher_student_relationships')) return emptyResult;
+    if (sql.startsWith('select s.id, s.name, s.grade_level, s.section, s.game_student_id from public.accounts s join public.teacher_student_relationships')) return emptyResult;
     if (sql.includes('from public.accounts where game_student_id = $1')) return emptyResult;
     if (sql.startsWith('insert into public.accounts')) createdStudent = true;
     return emptyResult;
@@ -390,7 +390,7 @@ test('game progress rejects a heartbeat-stale current-cycle lease before writing
     if (sql.startsWith('select id, name, parent_id from public.accounts')) {
       return resultRows([{ id: 19, name: 'Parent User', parent_id: '123456' }]);
     }
-    if (sql.startsWith('select s.* from public.accounts s join public.teacher_student_relationships')) {
+    if (sql.startsWith('select s.id, s.name, s.grade_level, s.section, s.game_student_id from public.accounts s join public.teacher_student_relationships')) {
       return resultRows([{ id: 44, name: 'Canonical Student', grade_level: 'Grade 1', section: null }]);
     }
     if (sql.startsWith('select coalesce(current_learning_cycle_version')) {
@@ -454,7 +454,7 @@ test('game progress locks and rejects a supplied stale learning cycle before sel
     if (sql.startsWith('select id, name, parent_id from public.accounts')) {
       return resultRows([{ id: 19, name: 'Parent User', parent_id: '123456' }]);
     }
-    if (sql.startsWith('select s.* from public.accounts s join public.teacher_student_relationships')) {
+    if (sql.startsWith('select s.id, s.name, s.grade_level, s.section, s.game_student_id from public.accounts s join public.teacher_student_relationships')) {
       return resultRows([{ id: 44, name: 'Canonical Student', grade_level: 'Grade 1', section: null }]);
     }
     if (sql.startsWith('select coalesce(current_learning_cycle_version')) {
@@ -512,7 +512,7 @@ test('game progress preserves a linked child\'s canonical null Section instead o
     if (sql.startsWith('select id, name, parent_id from public.accounts')) {
       return resultRows([{ id: 19, name: 'Parent User', parent_id: '123456' }]);
     }
-    if (sql.startsWith('select s.* from public.accounts s join public.teacher_student_relationships')) {
+    if (sql.startsWith('select s.id, s.name, s.grade_level, s.section, s.game_student_id from public.accounts s join public.teacher_student_relationships')) {
       return resultRows([{
         id: 44,
         name: 'Ava Santos',

@@ -14,6 +14,10 @@ let authenticatedTestAccount = null;
 let hashedPasswordInputs = [];
 
 const compactSql = (sql) => String(sql || '').replace(/\s+/g, ' ').trim().toLowerCase();
+const insertListsColumn = (sql, columnName) => {
+  const match = compactSql(sql).match(/^insert\s+into\s+public\.accounts\s*\(([^)]*)\)\s*values\b/);
+  return Boolean(match && match[1].split(',').map((column) => column.trim()).includes(columnName.toLowerCase()));
+};
 const mockPool = {
   query: async (sql, params = []) => {
     const rawSql = sql && typeof sql === 'object' && sql.text ? sql.text : sql;
@@ -21,6 +25,7 @@ const mockPool = {
     const normalizedSql = compactSql(rawSql);
     if (
       authenticatedTestAccount
+      && normalizedSql.startsWith('select id, name, email, password, role, parent_id, is_archived')
       && normalizedSql.includes('from public.accounts where id = $1')
       && Number(rawParams[0]) === Number(authenticatedTestAccount.id)
     ) {
@@ -183,7 +188,7 @@ test('admin account creation accepts optional profile fields and emails entered 
       return emptyResult;
     }
     if (sql.includes('game_student_id') && sql.includes('for update')) return emptyResult;
-    if (sql.startsWith('insert into public.accounts') && sql.includes('first_name')) {
+    if (insertListsColumn(sql, 'first_name')) {
       return resultRows([{ id: 191, name: params[0], first_name: params[1], last_name: params[2], grade_level: params[4], section: params[5], game_student_id: params[8] }]);
     }
     if (sql.startsWith('select id from public.teacher_student_relationships')) return emptyResult;
@@ -257,7 +262,7 @@ test('teacher account creation emails the entered address with the account role'
   let insertParams = null;
   setQueryHandler(async (sql, params) => {
     if (sql.includes('game_student_id') && sql.includes('for update')) return emptyResult;
-    if (sql.startsWith('insert into public.accounts') && sql.includes('first_name')) {
+    if (insertListsColumn(sql, 'first_name')) {
       return resultRows([{ id: 190, name: params[0], first_name: params[1], last_name: params[2], grade_level: params[4], section: params[5], game_student_id: params[8] }]);
     }
     if (sql.startsWith('select id from public.teacher_student_relationships')) return emptyResult;
@@ -419,6 +424,7 @@ test('account management rejects updating student game accounts', async (t) => {
   });
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
+  authenticatedTestAccount = { id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 };
   setQueryHandler(async (sql, params) => {
     if (sql.includes('from public.accounts where id = $1')) {
       if (Number(params[0]) === 1) {
@@ -451,10 +457,8 @@ test('account management requires Students to be archived before permanent delet
   });
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
+  authenticatedTestAccount = { id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 };
   setQueryHandler(async (sql) => {
-    if (sql.includes('from public.accounts where id = $1')) {
-      return resultRows([{ id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 }]);
-    }
     if (sql.startsWith('select id, email, role, is_archived from public.accounts where id = $1')) {
       return resultRows([{ id: 44, role: 'student' }]);
     }
@@ -622,17 +626,8 @@ test('account management blocks deleting the last active admin account', async (
   });
 
   verifiedTokenPayload = { userId: 11, sessionVersion: 0 };
+  authenticatedTestAccount = { id: 11, name: 'Other Admin', email: 'other-admin@example.com', role: 'admin', is_archived: false, session_version: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.includes('from public.accounts where id = $1')) {
-      return resultRows([{
-        id: Number(params[0]),
-        name: 'Other Admin',
-        email: 'other-admin@example.com',
-        role: 'admin',
-        is_archived: false,
-        session_version: 0,
-      }]);
-    }
     if (sql.startsWith('select id, email, role')) {
       return resultRows([{ id: 10, role: 'admin', email: 'ada@example.com', is_archived: false }]);
     }
@@ -665,20 +660,8 @@ test('account management blocks archiving the last active admin account', async 
   });
 
   verifiedTokenPayload = { userId: 11, sessionVersion: 0 };
+  authenticatedTestAccount = { id: 11, name: 'Other Admin', email: 'other-admin@example.com', role: 'admin', is_archived: false, session_version: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.includes('from public.accounts where id = $1')) {
-      if (Number(params[0]) === 11) {
-        return resultRows([{
-          id: 11,
-          name: 'Other Admin',
-          email: 'other-admin@example.com',
-          role: 'admin',
-          is_archived: false,
-          session_version: 0,
-        }]);
-      }
-      return resultRows([{ id: 10, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false }]);
-    }
     if (sql.startsWith('select id, email, role, is_archived from public.accounts where id = $1')) {
       return resultRows([{ id: 10, role: 'admin', email: 'ada@example.com', is_archived: false }]);
     }
@@ -711,6 +694,7 @@ test('account management blocks downgrading the last active admin role', async (
   });
 
   verifiedTokenPayload = { userId: 11, sessionVersion: 0 };
+  authenticatedTestAccount = { id: 11, name: 'Other Admin', email: 'other-admin@example.com', role: 'admin', is_archived: false, session_version: 0 };
   setQueryHandler(async (sql, params) => {
     if (sql.includes('from public.accounts where id = $1')) {
       if (Number(params[0]) === 11) {
@@ -774,17 +758,8 @@ test('account management allows archiving another admin when another active admi
   });
 
   verifiedTokenPayload = { userId: 11, sessionVersion: 0 };
+  authenticatedTestAccount = { id: 11, name: 'Other Admin', email: 'other-admin@example.com', role: 'admin', is_archived: false, session_version: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.includes('from public.accounts where id = $1')) {
-      return resultRows([{
-        id: Number(params[0]),
-        name: 'Other Admin',
-        email: 'other-admin@example.com',
-        role: 'admin',
-        is_archived: false,
-        session_version: 0,
-      }]);
-    }
     if (sql.startsWith('select id, email, role')) {
       return resultRows([{ id: 10, role: 'admin', email: 'ada@example.com', is_archived: false }]);
     }
@@ -825,17 +800,8 @@ test('account management requires a deletion reason and audits authenticated act
   });
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
+  authenticatedTestAccount = { id: 1, name: 'Authenticated Admin', email: 'admin@example.com', role: 'admin', is_archived: false, session_version: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.includes('from public.accounts where id = $1')) {
-      return resultRows([{
-        id: Number(params[0]),
-        name: Number(params[0]) === 1 ? 'Authenticated Admin' : 'Archived Teacher',
-        email: Number(params[0]) === 1 ? 'admin@example.com' : 'teacher@example.com',
-        role: Number(params[0]) === 1 ? 'admin' : 'teacher',
-        is_archived: false,
-        session_version: 0,
-      }]);
-    }
     if (sql.startsWith('select id, email, role, is_archived from public.accounts where id = $1')) {
       return resultRows([{ id: Number(params[0]), email: 'teacher@example.com', role: 'teacher', is_archived: archiveMutated }]);
     }
@@ -917,6 +883,7 @@ test('admin account management writes audit log entries for create edit archive 
   });
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
+  authenticatedTestAccount = { id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 };
   setQueryHandler(async (sql, params) => {
     if (sql.startsWith('select 1 from public.accounts where parent_id')) {
       return emptyResult;
@@ -1297,11 +1264,9 @@ test('archiving an account invalidates sessions and OTP skip records', async (t)
   });
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
+  authenticatedTestAccount = { id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 };
   setQueryHandler(async (sql, params) => {
     statements.push({ sql, params });
-    if (sql.includes('from public.accounts where id = $1')) {
-      return resultRows([{ id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 }]);
-    }
     if (sql.startsWith('select id, email, role, is_archived from public.accounts where id = $1')) {
       return resultRows([{ id: Number(params[0]), role: 'teacher' }]);
     }
@@ -1341,17 +1306,8 @@ test('permanent account deletion requires an archived account and typed DELETE c
   });
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
+  authenticatedTestAccount = { id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.includes('from public.accounts where id = $1')) {
-      return resultRows([{
-        id: 1,
-        name: 'Ada Admin',
-        email: 'ada@example.com',
-        role: 'admin',
-        is_archived: false,
-        session_version: 0,
-      }]);
-    }
     if (sql.startsWith('select id, email, role, is_archived from public.accounts where id = $1')) {
       return resultRows([{
         id: Number(params[0]),
@@ -1439,6 +1395,7 @@ test('a structurally valid mixed-topic set receives approval and becomes publica
   });
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
+  authenticatedTestAccount = { id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 };
   setQueryHandler(async (sql, params) => {
     statements.push({ sql, params });
     if (sql.includes('from public.accounts where id = $1')) {
@@ -1478,6 +1435,7 @@ test('a structurally invalid question set cannot be approved', async (t) => {
   });
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
+  authenticatedTestAccount = { id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 };
   setQueryHandler(async (sql) => {
     if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 }]);
@@ -1801,6 +1759,7 @@ test('admin presence endpoint counts distinct fresh accounts and defines parent_
   });
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
+  authenticatedTestAccount = { id: 1, name: 'Ada Admin', email: 'ada@example.com', role: 'admin', is_archived: false, session_version: 0 };
   setQueryHandler(async (sql) => {
     if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', is_archived: false, session_version: 0 }]);
@@ -1842,7 +1801,7 @@ test('active Parent/Teacher accounts receive a canonical Parent ID and pass Godo
   setQueryHandler(async (sql, params) => {
     if (sql.startsWith('select 1 from public.accounts where parent_id = $1')) return emptyResult;
     if (sql.includes('game_student_id') && sql.includes('for update')) return emptyResult;
-    if (sql.startsWith('insert into public.accounts') && sql.includes('first_name')) {
+    if (insertListsColumn(sql, 'first_name')) {
       return resultRows([{ id: 391, name: params[0], first_name: params[1], last_name: params[2], grade_level: params[4], section: params[5], game_student_id: params[8] }]);
     }
     if (sql.startsWith('select id from public.teacher_student_relationships')) return emptyResult;
@@ -1950,7 +1909,7 @@ test('Parent ID generation retries a duplicate code before creating a Parent acc
       return codeChecks.length === 1 ? resultRows([{ id: 99 }]) : emptyResult;
     }
     if (sql.includes('game_student_id') && sql.includes('for update')) return emptyResult;
-    if (sql.startsWith('insert into public.accounts') && sql.includes('first_name')) {
+    if (insertListsColumn(sql, 'first_name')) {
       return resultRows([{ id: 392, name: params[0], first_name: params[1], last_name: params[2], grade_level: params[4], section: params[5], game_student_id: params[8] }]);
     }
     if (sql.startsWith('select id from public.teacher_student_relationships')) return emptyResult;
