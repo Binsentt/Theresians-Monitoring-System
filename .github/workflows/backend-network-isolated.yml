@@ -454,7 +454,7 @@ jobs:
             exit 1
           fi
           ssl_setting="$(docker exec tq-backend-test-postgres psql --username=postgres --dbname=postgres --no-psqlrc --tuples-only --no-align --command 'SHOW ssl' | tr -d '[:space:]')"
-          printf 'DISPOSABLE_POSTGRES_SSL_SETTING=%s\\n' "$ssl_setting"
+          printf 'DISPOSABLE_POSTGRES_SSL_SETTING=%s\n' "$ssl_setting"
           if [[ "$ssl_setting" != on ]]; then
             echo "Disposable PostgreSQL TLS server setting did not become active."
             exit 1
