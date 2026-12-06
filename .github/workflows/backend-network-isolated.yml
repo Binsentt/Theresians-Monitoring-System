@@ -5,6 +5,7 @@ on:
     branches:
       - codex/student-progress-child-progress-ai-refresh-20261031
       - main
+      - recovery/pr37-ci-20261206
     paths:
       - '.github/workflows/backend-network-isolated.yml'
       - 'capstone/backend/**'
@@ -13,6 +14,7 @@ on:
   pull_request:
     branches:
       - main
+      - recovery/pr37-ci-20261206
     paths:
       - '.github/workflows/backend-network-isolated.yml'
       - 'capstone/backend/**'
@@ -29,18 +31,28 @@ concurrency:
 
 jobs:
   backend:
-    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/codex/student-progress-child-progress-ai-refresh-20261031' || github.ref == 'refs/heads/codex/read-only-startup-schema-safety-20261105' || github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/codex/student-progress-child-progress-ai-refresh-20261031' || github.ref == 'refs/heads/codex/read-only-startup-schema-safety-20261105' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/recovery/pr37-ci-20261206' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       CI: 'true'
 
     steps:
-      - name: Check out candidate without persisting credentials
+      - name: Check out exact PR #61 source without persisting credentials
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Verify tested application source SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          expected_sha="${{ github.event.pull_request.head.sha || github.sha }}"
+          test "$actual_sha" = "$expected_sha"
+          echo "TESTED_APPLICATION_SOURCE_SHA=$actual_sha"
 
       - name: Set up Node 20 on the GitHub-hosted runner
         uses: actions/setup-node@v4
@@ -343,6 +355,37 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          tls_test_dir="$RUNNER_TEMP/tq-backend-test-ca"
+          install -d -m 0700 "$tls_test_dir"
+          openssl req -x509 -newkey rsa:2048 -sha256 -nodes \
+            -keyout "$tls_test_dir/ca.key" \
+            -out "$tls_test_dir/ca.pem" \
+            -days 3 \
+            -subj "/CN=TQ Synthetic PostgreSQL CI CA" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign"
+          openssl req -new -newkey rsa:2048 -sha256 -nodes \
+            -keyout "$tls_test_dir/server.key" \
+            -out "$tls_test_dir/server.csr" \
+            -subj "/CN=localhost"
+          cat > "$tls_test_dir/server.ext" <<'CERT_EXT'
+          basicConstraints=critical,CA:FALSE
+          keyUsage=critical,digitalSignature,keyEncipherment
+          extendedKeyUsage=serverAuth
+          subjectAltName=DNS:localhost
+          CERT_EXT
+          openssl x509 -req -in "$tls_test_dir/server.csr" \
+            -CA "$tls_test_dir/ca.pem" -CAkey "$tls_test_dir/ca.key" -CAcreateserial \
+            -out "$tls_test_dir/server.crt" -days 3 -sha256 -extfile "$tls_test_dir/server.ext"
+          openssl req -x509 -newkey rsa:2048 -sha256 -nodes \
+            -keyout "$tls_test_dir/other-ca.key" \
+            -out "$tls_test_dir/other-ca.pem" \
+            -days 3 \
+            -subj "/CN=TQ Other Synthetic PostgreSQL CI CA" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign"
+          chmod 0600 "$tls_test_dir/ca.key" "$tls_test_dir/server.key" "$tls_test_dir/other-ca.key"
+          chmod 0644 "$tls_test_dir/ca.pem" "$tls_test_dir/server.crt" "$tls_test_dir/other-ca.pem"
           postgres_uid="$(docker run --rm --network none postgres:16-bookworm id -u postgres)"
           postgres_gid="$(docker run --rm --network none postgres:16-bookworm id -g postgres)"
           docker run --detach \
@@ -382,6 +425,49 @@ jobs:
             docker logs tq-backend-test-postgres
             exit 1
           fi
+          tls_test_dir="$RUNNER_TEMP/tq-backend-test-ca"
+          docker exec -i --user "${postgres_uid}:${postgres_gid}" tq-backend-test-postgres \
+            sh -c 'umask 077; cat > /var/lib/postgresql/data/server.key' < "$tls_test_dir/server.key"
+          docker exec -i --user "${postgres_uid}:${postgres_gid}" tq-backend-test-postgres \
+            sh -c 'umask 022; cat > /var/lib/postgresql/data/server.crt' < "$tls_test_dir/server.crt"
+          rm -f "$tls_test_dir/ca.key" "$tls_test_dir/server.key" "$tls_test_dir/server.csr" \
+            "$tls_test_dir/server.ext" "$tls_test_dir/other-ca.key"
+          docker exec tq-backend-test-postgres psql --username=postgres --dbname=postgres \
+            --no-psqlrc --set=ON_ERROR_STOP=1 --command "ALTER SYSTEM SET ssl = 'on';"
+          docker exec tq-backend-test-postgres psql --username=postgres --dbname=postgres \
+            --no-psqlrc --set=ON_ERROR_STOP=1 \
+            --command "ALTER SYSTEM SET ssl_cert_file = '/var/lib/postgresql/data/server.crt';"
+          docker exec tq-backend-test-postgres psql --username=postgres --dbname=postgres \
+            --no-psqlrc --set=ON_ERROR_STOP=1 \
+            --command "ALTER SYSTEM SET ssl_key_file = '/var/lib/postgresql/data/server.key';"
+          docker restart tq-backend-test-postgres >/dev/null
+          tls_ready=false
+          for attempt in $(seq 1 60); do
+            if docker exec tq-backend-test-postgres pg_isready --host=127.0.0.1 --username=postgres --dbname=postgres >/dev/null 2>&1; then
+              tls_ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$tls_ready" != true ]]; then
+            echo "Disposable PostgreSQL did not restart with TLS enabled."
+            docker logs tq-backend-test-postgres
+            exit 1
+          fi
+          ssl_setting="$(docker exec tq-backend-test-postgres psql --username=postgres --dbname=postgres --no-psqlrc --tuples-only --no-align --command 'SHOW ssl')"
+          if [[ "$ssl_setting" != on ]]; then
+            echo "Disposable PostgreSQL TLS server setting did not become active."
+            exit 1
+          fi
+          tls_ca_sha256="$(openssl x509 -in "$tls_test_dir/ca.pem" -noout -fingerprint -sha256 | awk -F= '{gsub(/:/, "", $2); print toupper($2)}')"
+          tls_other_ca_sha256="$(openssl x509 -in "$tls_test_dir/other-ca.pem" -noout -fingerprint -sha256 | awk -F= '{gsub(/:/, "", $2); print toupper($2)}')"
+          if [[ ! "$tls_ca_sha256" =~ ^[A-F0-9]{64}$ || ! "$tls_other_ca_sha256" =~ ^[A-F0-9]{64}$ ]]; then
+            echo "Unable to derive synthetic CA fingerprints."
+            exit 1
+          fi
+          echo "tls_ca_sha256=$tls_ca_sha256" >> "$GITHUB_OUTPUT"
+          echo "tls_other_ca_sha256=$tls_other_ca_sha256" >> "$GITHUB_OUTPUT"
+          echo "Disposable PostgreSQL restarted with TLS enabled and a run-specific CA."
           for database in \
             tq_backend_test_ci \
             tq_game_metrics_test_ci \
@@ -393,6 +479,7 @@ jobs:
             tq_parent_route_test_ci \
             tq_student_progress_diagnostics_test_ci \
             tq_startup_safety_test_ci \
+            tq_tls_test_ci \
             tq_preflight_valid_test_ci \
             tq_preflight_missing_ledger_test_ci \
             tq_preflight_missing_table_test_ci \
@@ -419,6 +506,7 @@ jobs:
             tq_parent_route_test_ci \
             tq_student_progress_diagnostics_test_ci \
             tq_startup_safety_test_ci \
+            tq_tls_test_ci \
             tq_preflight_valid_test_ci \
             tq_preflight_missing_ledger_test_ci \
             tq_preflight_missing_table_test_ci \
@@ -715,6 +803,48 @@ jobs:
           set -e
           echo "Per-file backend suite exit_code=$test_status"
           exit "$test_status"
+      - name: Verify strict TLS and hostname against disposable PostgreSQL
+        id: database-tls-postgres
+        if: ${{ github.event_name == 'pull_request' || hashFiles('capstone/backend/database/databaseTlsPostgres.integration.test.js') != '' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        env:
+          TQ_TLS_TEST_CA_SHA256: ${{ steps.start-postgres.outputs.tls_ca_sha256 }}
+          TQ_TLS_TEST_OTHER_CA_SHA256: ${{ steps.start-postgres.outputs.tls_other_ca_sha256 }}
+        run: |
+          set -euo pipefail
+          set +e
+          timeout --signal=TERM --kill-after=5s 90s docker run --rm \
+            --network container:tq-backend-test-postgres \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            --pids-limit=128 \
+            --memory=1g \
+            --cpus=1 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=128m,mode=1777 \
+            --volume "$GITHUB_WORKSPACE/capstone/backend:/workspace/capstone/backend:ro" \
+            --volume "$RUNNER_TEMP/tq-backend-dependencies/node_modules:/backend-deps/node_modules:ro" \
+            --volume "$RUNNER_TEMP/tq-backend-test-ca/ca.pem:/test-ca.pem:ro" \
+            --volume "$RUNNER_TEMP/tq-backend-test-ca/other-ca.pem:/test-other-ca.pem:ro" \
+            --workdir /workspace/capstone/backend \
+            --user "$(id -u):$(id -g)" \
+            --env NODE_PATH=/backend-deps/node_modules \
+            --env TQ_TLS_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/tq_tls_test_ci \
+            --env TQ_TLS_TEST_CA_PATH=/test-ca.pem \
+            --env TQ_TLS_TEST_CA_SHA256 \
+            --env TQ_TLS_TEST_OTHER_CA_PATH=/test-other-ca.pem \
+            --env TQ_TLS_TEST_OTHER_CA_SHA256 \
+            node:20-bookworm node --test --test-reporter=tap database/databaseTlsPostgres.integration.test.js \
+            > "$RUNNER_TEMP/tq-backend-logs/database-tls-postgres.tap" 2>&1
+          test_status=$?
+          set -e
+          cat "$RUNNER_TEMP/tq-backend-logs/database-tls-postgres.tap"
+          echo "exit_code=$test_status" >> "$GITHUB_OUTPUT"
+          if [[ "$test_status" -ne 0 ]]; then
+            exit "$test_status"
+          fi
       - name: Preserve isolated PostgreSQL diagnostics
         if: always()
         shell: bash
@@ -863,9 +993,15 @@ jobs:
         env:
           FULL_RESULT: ${{ steps.full-backend.outcome }}
           PARENT_RESULT: ${{ steps.parent-game-results.outcome }}
+          TLS_RESULT: ${{ steps.database-tls-postgres.outcome }}
+          TLS_REQUIRED: ${{ github.event_name == 'pull_request' }}
         run: |
           if [[ "$FULL_RESULT" != success || "$PARENT_RESULT" != success ]]; then
             echo "Full backend outcome=$FULL_RESULT; parent game-result outcome=$PARENT_RESULT"
+            exit 1
+          fi
+          if [[ "$TLS_REQUIRED" == true && "$TLS_RESULT" != success ]]; then
+            echo "Strict PostgreSQL TLS integration outcome=$TLS_RESULT"
             exit 1
           fi
           if [[ "$(cat "$RUNNER_TEMP/tq-backend-logs/parent-route-postgres.status" 2>/dev/null || true)" != passed ]]; then
