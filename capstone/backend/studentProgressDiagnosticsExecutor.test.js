@@ -120,7 +120,16 @@ test('accepts the pinned SQL artifacts from LF and CRLF checkouts', () => {
         const source = fs.readFileSync(sourcePath, 'utf8').replace(/\r\n/g, '\n');
         fs.writeFileSync(path.join(directory, spec.file), source.replace(/\n/g, newline), 'utf8');
       }
-      assert.doesNotThrow(() => loadPinnedQueries(directory), `checkout newline style: ${JSON.stringify(newline)}`);
+      let queries;
+      assert.doesNotThrow(() => {
+        queries = loadPinnedQueries(directory);
+      }, `checkout newline style: ${JSON.stringify(newline)}`);
+      for (const spec of QUERY_SPECS) {
+        const query = queries[spec.key];
+        const digest = crypto.createHash('sha256').update(query, 'utf8').digest('hex').toUpperCase();
+        assert.equal(digest, spec.sha256);
+        assert.equal(query.replace(/\\r\\n/g, '').includes('\\n'), false);
+      }
     }
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
