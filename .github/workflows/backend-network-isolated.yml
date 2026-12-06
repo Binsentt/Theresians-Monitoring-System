@@ -8,6 +8,7 @@ on:
       - recovery/pr37-ci-20261206
     paths:
       - '.github/workflows/backend-network-isolated.yml'
+      - '.github/workflows/frontend-node20-pr.yml'
       - 'capstone/backend/**'
       - 'capstone/src/components/activityLog.utils.js'
       - 'capstone/src/components/activityLog.utils.test.js'
@@ -17,6 +18,7 @@ on:
       - recovery/pr37-ci-20261206
     paths:
       - '.github/workflows/backend-network-isolated.yml'
+      - '.github/workflows/frontend-node20-pr.yml'
       - 'capstone/backend/**'
       - 'capstone/src/components/activityLog.utils.js'
       - 'capstone/src/components/activityLog.utils.test.js'

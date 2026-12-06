@@ -6,12 +6,14 @@ on:
       - recovery/pr37-ci-20261206
     paths:
       - '.github/workflows/frontend-node20-pr.yml'
+      - '.github/workflows/backend-network-isolated.yml'
   pull_request:
     branches:
       - recovery/pr37-ci-20261206
     paths:
       - 'capstone/**'
       - '.github/workflows/frontend-node20-pr.yml'
+      - '.github/workflows/backend-network-isolated.yml'
 
 permissions:
   contents: read
@@ -33,7 +35,7 @@ jobs:
       - name: Check out exact PR #61 source without persisting credentials
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || '8e148d59233fb973e14442f63f29dc9f21bee97f' }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Verify tested application source SHA
@@ -41,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           actual_sha="$(git rev-parse HEAD)"
-          expected_sha="${{ github.event.pull_request.head.sha || '8e148d59233fb973e14442f63f29dc9f21bee97f' }}"
+          expected_sha="${{ github.event.pull_request.head.sha || github.sha }}"
           test "$actual_sha" = "$expected_sha"
           echo "TESTED_APPLICATION_SOURCE_SHA=$actual_sha"
 
