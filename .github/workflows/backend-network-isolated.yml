@@ -41,7 +41,7 @@ jobs:
       - name: Check out exact PR #61 source without persisting credentials
         uses: actions/checkout@v4
         with:
-          ref: 8e148d59233fb973e14442f63f29dc9f21bee97f
+          ref: ${{ github.event.pull_request.head.sha || '8e148d59233fb973e14442f63f29dc9f21bee97f' }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -50,7 +50,8 @@ jobs:
         run: |
           set -euo pipefail
           actual_sha="$(git rev-parse HEAD)"
-          test "$actual_sha" = "8e148d59233fb973e14442f63f29dc9f21bee97f"
+          expected_sha="${{ github.event.pull_request.head.sha || '8e148d59233fb973e14442f63f29dc9f21bee97f' }}"
+          test "$actual_sha" = "$expected_sha"
           echo "TESTED_APPLICATION_SOURCE_SHA=$actual_sha"
 
       - name: Set up Node 20 on the GitHub-hosted runner
