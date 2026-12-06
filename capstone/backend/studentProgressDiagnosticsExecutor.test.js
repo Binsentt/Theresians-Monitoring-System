@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const test = require('node:test');
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
 const {
   QUERY_SPECS,
   READER_ROLE,
@@ -108,6 +110,22 @@ function request(client, overrides = {}) {
     ...overrides,
   });
 }
+
+test('accepts the pinned SQL artifacts from LF and CRLF checkouts', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tq-student-progress-sql-pin-'));
+  try {
+    for (const newline of ['\n', '\r\n']) {
+      for (const spec of QUERY_SPECS) {
+        const sourcePath = path.join(__dirname, 'diagnostics', spec.file);
+        const source = fs.readFileSync(sourcePath, 'utf8').replace(/\r\n/g, '\n');
+        fs.writeFileSync(path.join(directory, spec.file), source.replace(/\n/g, newline), 'utf8');
+      }
+      assert.doesNotThrow(() => loadPinnedQueries(directory), `checkout newline style: ${JSON.stringify(newline)}`);
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('loads only the exact hash-pinned PR #37 aggregate SQL artifacts', () => {
   const queries = loadPinnedQueries();
