@@ -354,6 +354,7 @@ test('detail and AI reuse the same complete evidence fingerprint after 500 resul
     input_fingerprint: buildInsightFingerprint(buildGroundedInsightInput({
       gradeLevel: 'Grade 1',
       metrics,
+      quizSessions: fixture.results,
       learningCycleVersion: fixture.progress.current_learning_cycle_version,
       learningCycleStartedAt: fixture.progress.current_learning_cycle_started_at,
     })),
