@@ -5,6 +5,7 @@ on:
     branches:
       - codex/student-progress-child-progress-ai-refresh-20261031
       - main
+      - recovery/pr37-ci-20261206
     paths:
       - '.github/workflows/backend-network-isolated.yml'
       - 'capstone/backend/**'
@@ -30,18 +31,27 @@ concurrency:
 
 jobs:
   backend:
-    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/codex/student-progress-child-progress-ai-refresh-20261031' || github.ref == 'refs/heads/codex/read-only-startup-schema-safety-20261105' || github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/codex/student-progress-child-progress-ai-refresh-20261031' || github.ref == 'refs/heads/codex/read-only-startup-schema-safety-20261105' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/recovery/pr37-ci-20261206' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       CI: 'true'
 
     steps:
-      - name: Check out candidate without persisting credentials
+      - name: Check out exact PR #61 source without persisting credentials
         uses: actions/checkout@v4
         with:
+          ref: 8e148d59233fb973e14442f63f29dc9f21bee97f
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Verify tested application source SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          test "$actual_sha" = "8e148d59233fb973e14442f63f29dc9f21bee97f"
+          echo "TESTED_APPLICATION_SOURCE_SHA=$actual_sha"
 
       - name: Set up Node 20 on the GitHub-hosted runner
         uses: actions/setup-node@v4
