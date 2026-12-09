@@ -1,7 +1,34 @@
 const assert = require('node:assert/strict');
+const net = require('node:net');
 const { test } = require('node:test');
 
-const { buildDatabaseConfig } = require('./databaseConfig.utils');
+const { buildDatabaseConfig, buildDatabaseTransportConfig } = require('./databaseConfig.utils');
+
+test('private database transport keeps TLS identity separate from the TCP endpoint', () => {
+  const transport = buildDatabaseTransportConfig(
+    'postgres://runtime:secret@postgres.railway.internal:5432/railway',
+    'localhost',
+  );
+
+  assert.match(transport.connectionString, /@localhost:5432\/railway$/);
+  assert.equal(typeof transport.stream, 'function');
+
+  const originalConnect = net.Socket.prototype.connect;
+  let observed;
+  net.Socket.prototype.connect = function (...args) {
+    observed = args;
+    return this;
+  };
+  try {
+    const socket = transport.stream();
+    socket.connect(5432, 'localhost');
+    socket.destroy();
+  } finally {
+    net.Socket.prototype.connect = originalConnect;
+  }
+
+  assert.deepEqual(observed, [5432, 'postgres.railway.internal']);
+});
 
 test('local database config uses environment-provided credentials', () => {
   const config = buildDatabaseConfig({
