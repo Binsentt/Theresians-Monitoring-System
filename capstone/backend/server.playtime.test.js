@@ -154,7 +154,7 @@ test('Screen Time reset is admin-only, atomic, and limited to active enrolled st
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0 }]);
     }
     if (sql.startsWith('select ps.id, ps.student_id, ps.student_name, ps.status, ps.end_time')) {
@@ -212,7 +212,7 @@ test('Parent and Parent/Teacher scopes cannot invoke any destructive Screen Time
   for (const [role, userId] of [['parent', 19], ['parent_teacher', 20]]) {
     verifiedTokenPayload = { userId, sessionVersion: 0 };
     setQueryHandler(async (sql) => {
-      if (sql.startsWith('select * from public.accounts where id = $1')) {
+      if (sql.includes('from public.accounts where id = $1')) {
         return resultRows([{ id: userId, role, session_version: 0 }]);
       }
       throw new Error(`Destructive ${role} request reached a mutation query: ${sql}`);
@@ -244,7 +244,7 @@ test('Screen Time single archive soft-marks an ended row and blocks an active se
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0 }]);
     }
     if (sql.startsWith('select ps.id, ps.student_id') && sql.includes('where ps.id = $1')) {
@@ -296,7 +296,7 @@ test('Screen Time archived monitoring view reads soft-archived session rows', as
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, _params, rawSql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0 }]);
     }
     if (sql.startsWith('select count(*)::integer as total') || sql.startsWith('select ps.id')) {
@@ -326,7 +326,7 @@ test('Screen Time deletion summary counts ended active-student history and repor
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, _params, rawSql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0 }]);
     }
     if (sql.startsWith('select count(*)::integer as visible_count')) {
@@ -379,7 +379,7 @@ test('Screen Time bulk archive soft-marks eligible ended history and preserves a
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   const targetFingerprint = crypto.createHash('sha256').update(JSON.stringify([77])).digest('hex');
   setQueryHandler(async (sql, _params, rawSql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0 }]);
     }
     if (sql.startsWith('select ps.id') && sql.includes('for update')) {
@@ -878,7 +878,7 @@ test('a 60-minute allowance with 240 counted seconds returns 56 minutes and 4 mi
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0, is_archived: false }]);
     }
     if (sql.includes('from public.playtime_sessions') && sql.includes('date_played = current_date')) {
@@ -1268,7 +1268,7 @@ test('screen time projects stale open sessions as Offline with a heartbeat cutof
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, _params, rawSql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0 }]);
     }
     if (sql.startsWith('select count(*)::integer as total') && sql.includes('from public.playtime_sessions ps')) {
@@ -1321,7 +1321,7 @@ test('Screen Time returns one cumulative summary row per Student across multiple
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, _params, rawSql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0 }]);
     }
     if (sql.startsWith('update public.playtime_sessions')) return resultRows([]);
@@ -1380,7 +1380,7 @@ test('screen time summary covers the complete filtered authorized dataset, not t
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, _params, rawSql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0 }]);
     }
     if (sql.startsWith('select count(*)::integer as total') && sql.includes('from public.playtime_sessions ps')) {
@@ -1427,7 +1427,7 @@ test('screen time treats Grade 2 as an exact Grade predicate across count and vi
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, params, rawSql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0 }]);
     }
     if (sql.startsWith('select count(*)::integer as total') && sql.includes('from public.playtime_sessions ps')) {
@@ -1469,7 +1469,7 @@ test('screen time Offline filtering uses authoritative presence instead of a sta
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, _params, rawSql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0 }]);
     }
     if (sql.startsWith('select count(*)::integer as total') && sql.includes('from public.playtime_sessions ps')) {
@@ -1505,7 +1505,7 @@ test('all-student playtime rejects parent sessions and allows admin scoped filte
 
   verifiedTokenPayload = { userId: 10, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 10, role: 'parent', parent_id: '123456', session_version: 0 }]);
     }
     return emptyResult;
@@ -1518,7 +1518,7 @@ test('all-student playtime rejects parent sessions and allows admin scoped filte
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0 }]);
     }
     if (sql.startsWith('select count(*)::integer as total') && sql.includes('from public.playtime_sessions ps')) {
@@ -1572,7 +1572,7 @@ test('my child playtime is scoped to the authenticated parent linkage and parent
 
   verifiedTokenPayload = { userId: 10, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 10, role: 'parent', parent_id: '123456', session_version: 0 }]);
     }
     if (sql.startsWith('select count(*)::integer as total') && sql.includes('from public.playtime_sessions ps')) {
@@ -1620,7 +1620,7 @@ test('playtime list defaults to student name ordering and hides Auto Save status
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0 }]);
     }
     if (sql.startsWith('select count(*)::integer as total') && sql.includes('from public.playtime_sessions ps')) {
@@ -1665,7 +1665,7 @@ test('daily playtime limit reports remaining minutes and can_play status', async
 
   verifiedTokenPayload = { userId: 1, sessionVersion: 0 };
   setQueryHandler(async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return resultRows([{ id: 1, role: 'admin', session_version: 0, is_archived: false }]);
     }
     if (sql.includes('from public.playtime_sessions') && sql.includes('date_played = current_date')) {

@@ -52,6 +52,7 @@ const {
   buildLoginDeviceSkipLookup,
   buildLoginDeviceSkipUpsert,
   buildLoginAccountLookup,
+  buildResendOtpAccountLookup,
   buildLoginOtpResponse,
   buildResendOtpResponse,
   normalizeLoginDeviceId,
@@ -78,6 +79,21 @@ const {
   serializeUser,
 } = require('./accountResponse.utils');
 const {
+  ACCOUNT_ADMIN_EDIT_COLUMNS,
+  ACCOUNT_LEGACY_LOGIN_COLUMNS,
+  ACCOUNT_LEGACY_RECOVERY_COLUMNS,
+  ACCOUNT_LOGIN_CHALLENGE_COLUMNS,
+  ACCOUNT_PROFILE_COLUMNS,
+  ACCOUNT_PROFILE_EDIT_COLUMNS,
+  ACCOUNT_PROFILE_WITH_SESSION_COLUMNS,
+  ACCOUNT_RECOVERY_CHALLENGE_COLUMNS,
+  ACCOUNT_RECOVERY_SEND_COLUMNS,
+  ACCOUNT_RELATION_COLUMNS,
+  ACCOUNT_RESEND_COLUMNS,
+  ACCOUNT_SESSION_COLUMNS,
+  ACCOUNT_TEMP_PASSWORD_COLUMNS,
+} = require('./accountSqlColumns.utils');
+const {
   isValidDifficulty,
   isValidGradeLevel,
   normalizeDifficultyValue,
@@ -96,6 +112,11 @@ const {
   normalizeTopicId,
   resolveLegacyDisplayTopic,
 } = require('./curriculumScopeRegistry');
+const {
+  LessonTopicExtractionError,
+  allocateLessonQuestionTargets,
+  resolveLessonTopicSections,
+} = require('./lessonTopicExtraction');
 const {
   getPublicSectionRegistrySnapshot,
   resolveCanonicalSection,
@@ -432,7 +453,7 @@ const resolveAuthenticatedAccountFromToken = async (token) => {
     return { ok: false, reason: 'session_expired' };
   }
 
-  const result = await pool.query('SELECT * FROM public.accounts WHERE id = $1', [payload.userId]);
+  const result = await pool.query(`SELECT ${ACCOUNT_SESSION_COLUMNS} FROM public.accounts WHERE id = $1`, [payload.userId]);
   const account = result.rows[0];
   if (!account || account.is_archived) {
     return { ok: false, reason: 'account_inactive' };
@@ -1531,7 +1552,7 @@ const replaceAccountPassword = async ({ account, newPassword, requireTemporaryPa
            otp_expires_at = NULL,
            session_version = COALESCE(session_version, 0) + 1
        WHERE id = $2
-       RETURNING *`,
+       RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
       [hashedPassword, account.id]
     );
     if (updateResult.rows.length === 0) {
@@ -2276,7 +2297,7 @@ const generateQuestionTextFromLesson = async ({ filePath, fileName, mimeType, le
 
 const activeLessonGenerationJobs = new Set();
 
-const processLessonGenerationJob = async ({ learningFile, sourceFilePath, sourceFileName, sourceMimeType, title, gradeLevel, difficulty, questionCount, targetQuestionCount = questionCount, lessonText = null }) => {
+const processLessonGenerationJob = async ({ learningFile, sourceFilePath, sourceFileName, sourceMimeType, title, gradeLevel, difficulty, questionCount, targetQuestionCount = questionCount, lessonText = null, topicSections: suppliedTopicSections = null }) => {
   const jobId = Number(learningFile?.id);
   if (activeLessonGenerationJobs.has(jobId)) return { learningFile, questions: [] };
   activeLessonGenerationJobs.add(jobId);
@@ -2284,18 +2305,23 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
   let existingQuestions = [];
   let failedBatchIndex = null;
   try {
-    const topicScope = resolveCanonicalLessonTopicScope({
+    const poolScope = resolveQuestionPoolScope({
       grade_level: learningFile?.grade_level || gradeLevel,
       difficulty: learningFile?.difficulty || difficulty,
-      topic_id: learningFile?.topic_id,
-      math_topic: learningFile?.math_topic,
     });
-    if (!topicScope) {
-      throw new QuestionGenerationError(
-        'CANONICAL_TOPIC_REQUIRED',
-        'Select a canonical Mathematics topic for this Grade and Difficulty before generating questions.'
-      );
-    }
+    if (!poolScope) throw new QuestionGenerationError('LESSON_TOPIC_SCOPE_INVALID', 'Select a supported Grade and Difficulty before generating questions.');
+    const cleanLessonText = lessonText || await extractLessonTextForGeneration({
+      filePath: sourceFilePath,
+      fileName: sourceFileName,
+      mimeType: sourceMimeType,
+    });
+    resolveLessonTopicPlan({
+      lessonText: cleanLessonText,
+      sections: suppliedTopicSections,
+      gradeLevel: poolScope.grade_level,
+      difficulty: poolScope.difficulty,
+      questionCount: Number(targetQuestionCount),
+    });
     if (!String(process.env.OPENAI_API_KEY || '').trim()) {
       throw new QuestionGenerationError('QUESTION_AI_NOT_CONFIGURED', 'Question AI is not configured.');
     }
@@ -2308,6 +2334,14 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
     );
     existingQuestions = existingResult.rows || [];
     generatedCount = existingQuestions.length;
+    const topicPlan = resolveLessonTopicPlan({
+      lessonText: cleanLessonText,
+      sections: suppliedTopicSections,
+      gradeLevel: poolScope.grade_level,
+      difficulty: poolScope.difficulty,
+      questionCount: Number(targetQuestionCount),
+      existingQuestions,
+    });
     const remainingQuestionCount = Math.max(0, Number(targetQuestionCount) - generatedCount);
     if (remainingQuestionCount === 0) {
       const completed = await pool.query(
@@ -2331,35 +2365,42 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
        WHERE id = $1`,
       [learningFile.id, generatedCount, remainingQuestionCount]
     );
-    const generatedQuestions = await generateQuestionTextFromLesson({
-      filePath: sourceFilePath,
-      fileName: sourceFileName,
-      mimeType: sourceMimeType,
-      lessonText,
-      mathTopic: topicScope.math_topic,
-    }, title, gradeLevel, difficulty, remainingQuestionCount, null, {
-      existingQuestions,
-      onBatch: async ({ batch, batch_index }) => {
-        failedBatchIndex = batch_index;
-        await saveQuestionsForFile(learningFile.id, batch.map((question) => ({
-          ...question,
-          grade_level: topicScope.grade_level,
-          difficulty: topicScope.difficulty,
-          math_topic: topicScope.math_topic,
-          topic_id: topicScope.topic_id,
-          source: 'ai',
-        })));
-        generatedCount += batch.length;
-        await pool.query(
-          `UPDATE public.learning_files
-           SET generation_status = 'generating', generation_stage = 'generating',
-               generation_completed_count = $2, generation_remaining_count = $3,
-               generation_failed_batch_index = $4
-           WHERE id = $1`,
-          [learningFile.id, generatedCount, Math.max(0, Number(targetQuestionCount) - generatedCount), batch_index]
-        );
-      },
-    });
+    const generatedQuestions = [];
+    for (const target of topicPlan.targets) {
+      const section = topicPlan.sections.find((item) => item.topic_id === target.topic_id);
+      const sectionQuestionCount = target.target_count - target.existing_count;
+      if (sectionQuestionCount < 1) continue;
+      const sectionQuestions = await generateQuestionTextFromLesson({
+        filePath: sourceFilePath,
+        fileName: sourceFileName,
+        mimeType: sourceMimeType,
+        lessonText: section.section_text,
+        mathTopic: section.math_topic,
+      }, title, poolScope.grade_level, poolScope.difficulty, sectionQuestionCount, null, {
+        existingQuestions: existingQuestions.filter((question) => question.topic_id === section.topic_id),
+        onBatch: async ({ batch, batch_index }) => {
+          failedBatchIndex = batch_index;
+          await saveQuestionsForFile(learningFile.id, batch.map((question) => ({
+            ...question,
+            grade_level: poolScope.grade_level,
+            difficulty: poolScope.difficulty,
+            math_topic: section.math_topic,
+            topic_id: section.topic_id,
+            source: 'ai',
+          })));
+          generatedCount += batch.length;
+          await pool.query(
+            `UPDATE public.learning_files
+             SET generation_status = 'generating', generation_stage = 'generating',
+                 generation_completed_count = $2, generation_remaining_count = $3,
+                 generation_failed_batch_index = $4
+             WHERE id = $1`,
+            [learningFile.id, generatedCount, Math.max(0, Number(targetQuestionCount) - generatedCount), batch_index]
+          );
+        },
+      });
+      generatedQuestions.push(...sectionQuestions);
+    }
     const questions = [...existingQuestions, ...generatedQuestions];
     await pool.query(
       `UPDATE public.learning_files
@@ -3793,7 +3834,7 @@ app.use('/api', attachAuthenticatedAccount);
 
 app.get('/api/test', async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM public.accounts');
+    const result = await pool.query('SELECT COUNT(id) AS total FROM public.accounts');
     res.json(buildAccountHealthCheckResponse(result.rows));
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3902,16 +3943,16 @@ app.post('/api/login/resend-otp', async (req, res) => {
     let query;
     if (challengeId) {
       query = await pool.query(
-        `SELECT * FROM public.accounts
+        `SELECT ${ACCOUNT_RESEND_COLUMNS} FROM public.accounts
          WHERE otp_challenge_id = $1
            AND otp_purpose = 'login'
          LIMIT 1`,
         [String(challengeId).trim()]
       );
     } else if (userId) {
-      query = await pool.query('SELECT * FROM public.accounts WHERE id = $1', [userId]);
+      query = await pool.query(`SELECT ${ACCOUNT_RESEND_COLUMNS} FROM public.accounts WHERE id = $1`, [userId]);
     } else if (email) {
-      query = await pool.query(buildLoginAccountLookup(email));
+      query = await pool.query(buildResendOtpAccountLookup(email));
     } else {
       return res.status(400).json({ error: 'Missing user identifier' });
     }
@@ -3968,7 +4009,7 @@ app.post('/api/login/verify-otp', async (req, res) => {
       try {
         await client.query('BEGIN');
         const challengeResult = await client.query(
-          `SELECT * FROM public.accounts
+          `SELECT ${ACCOUNT_LOGIN_CHALLENGE_COLUMNS} FROM public.accounts
            WHERE otp_challenge_id = $1
              AND otp_purpose = 'login'
            FOR UPDATE`,
@@ -4051,10 +4092,10 @@ app.post('/api/login/verify-otp', async (req, res) => {
 
     let result;
     if (userId) {
-      result = await pool.query(`SELECT * FROM public.accounts WHERE id = $1 AND otp_code = $2
+      result = await pool.query(`SELECT ${ACCOUNT_LEGACY_LOGIN_COLUMNS} FROM public.accounts WHERE id = $1 AND otp_code = $2
         AND (otp_purpose IS NULL OR otp_purpose = 'login')`, [userId, normalizedOtp]);
     } else if (email) {
-      result = await pool.query(`SELECT * FROM public.accounts WHERE LOWER(TRIM(email)) = $1 AND otp_code = $2
+      result = await pool.query(`SELECT ${ACCOUNT_LEGACY_LOGIN_COLUMNS} FROM public.accounts WHERE LOWER(TRIM(email)) = $1 AND otp_code = $2
         AND (otp_purpose IS NULL OR otp_purpose = 'login')`, [normalizeLoginEmail(email), normalizedOtp]);
     } else {
       return res.status(400).json({ error: 'Missing info' });
@@ -4232,7 +4273,7 @@ app.post('/api/accounts', requireAccountManagementAdmin, async (req, res) => {
       const result = await client.query(
         `INSERT INTO public.accounts (name, email, password, role, mobile_number, address, birthday, gender, employee_id, status, is_archived, must_change_password, parent_id, temporary_password_issued_at, temporary_password_expires_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, $11, $12, $13, $14)
-         RETURNING *`,
+         RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
         [
           finalName, normalizedEmail, hashedPassword, finalRole, mobileResult.mobileNumber,
           normalizeOptionalText(address), birthdayResult.birthday, normalizeOptionalText(gender),
@@ -4517,7 +4558,7 @@ app.post('/api/accounts/:id/temporary-password', requireAccountManagementAdmin, 
     if (!Number.isInteger(accountId) || accountId <= 0) {
       return res.status(400).json({ error: 'Invalid account ID.' });
     }
-    const accountResult = await pool.query('SELECT * FROM public.accounts WHERE id = $1', [accountId]);
+    const accountResult = await pool.query(`SELECT ${ACCOUNT_TEMP_PASSWORD_COLUMNS} FROM public.accounts WHERE id = $1`, [accountId]);
     const account = accountResult.rows[0];
     if (!account) return res.status(404).json({ error: 'Account not found.' });
     if (!isWebsiteManagedAccountRole(account.role)) {
@@ -4541,7 +4582,7 @@ app.post('/api/accounts/:id/temporary-password', requireAccountManagementAdmin, 
            otp_expires_at = NULL,
            session_version = COALESCE(session_version, 0) + 1
        WHERE id = $4
-       RETURNING *`,
+       RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
       [hashedPassword, issuedAt, expiresAt, account.id]
     );
     const updatedAccount = updateResult.rows[0];
@@ -4584,13 +4625,13 @@ app.get('/api/accounts', requireAccountManagementAdmin, async (req, res) => {
 
     if (roleFilter) {
       queryString = archived
-      ? 'SELECT * FROM public.accounts WHERE is_archived = true AND LOWER(role) = $1 AND LOWER(role) = ANY($2::text[]) ORDER BY id'
-        : 'SELECT * FROM public.accounts WHERE COALESCE(is_archived, false) = false AND LOWER(role) = $1 AND LOWER(role) = ANY($2::text[]) ORDER BY id';
+      ? `SELECT ${ACCOUNT_PROFILE_COLUMNS} FROM public.accounts WHERE is_archived = true AND LOWER(role) = $1 AND LOWER(role) = ANY($2::text[]) ORDER BY id`
+        : `SELECT ${ACCOUNT_PROFILE_COLUMNS} FROM public.accounts WHERE COALESCE(is_archived, false) = false AND LOWER(role) = $1 AND LOWER(role) = ANY($2::text[]) ORDER BY id`;
       queryParams.push(roleFilter, WEBSITE_MANAGED_ACCOUNT_ROLES);
     } else {
       queryString = archived
-        ? 'SELECT * FROM public.accounts WHERE is_archived = true AND LOWER(role) = ANY($1::text[]) ORDER BY id'
-        : 'SELECT * FROM public.accounts WHERE COALESCE(is_archived, false) = false AND LOWER(role) = ANY($1::text[]) ORDER BY id';
+        ? `SELECT ${ACCOUNT_PROFILE_COLUMNS} FROM public.accounts WHERE is_archived = true AND LOWER(role) = ANY($1::text[]) ORDER BY id`
+        : `SELECT ${ACCOUNT_PROFILE_COLUMNS} FROM public.accounts WHERE COALESCE(is_archived, false) = false AND LOWER(role) = ANY($1::text[]) ORDER BY id`;
       queryParams.push(WEBSITE_MANAGED_ACCOUNT_ROLES);
     }
 
@@ -4720,7 +4761,7 @@ app.put('/api/accounts/:id', requireAccountManagementAdmin, async (req, res) => 
   const { name, email, password, mobile_number, address, birthday, gender, status, employee_id, is_archived, role } = req.body;
 
   try {
-    const currentData = await pool.query('SELECT * FROM public.accounts WHERE id = $1', [id]);
+    const currentData = await pool.query(`SELECT ${ACCOUNT_ADMIN_EDIT_COLUMNS} FROM public.accounts WHERE id = $1`, [id]);
     if (currentData.rows.length === 0) {
       return res.status(404).json({ error: 'User not found' });
     }
@@ -4783,7 +4824,7 @@ app.put('/api/accounts/:id', requireAccountManagementAdmin, async (req, res) => 
            birthday=$7, gender=$8, status=$9, employee_id=$10, is_archived=$11, parent_id=$12,
            session_version = COALESCE(session_version, 0) + CASE WHEN $14::boolean THEN 1 ELSE 0 END
        WHERE id=$13
-       RETURNING *`,
+       RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
       [
         name || old.name,
         finalEmail,
@@ -4963,7 +5004,7 @@ app.post('/api/teacher-student-relationships', requireAccountManagementAdmin, as
       return res.status(400).json({ error: 'Only Parent-child relationships can be managed here.' });
     }
     if (!String(studentEmail || '').trim()) return res.status(400).json({ error: 'Student email is required.' });
-    const resultTeacher = await pool.query('SELECT * FROM accounts WHERE id = $1', [teacherId]);
+    const resultTeacher = await pool.query(`SELECT ${ACCOUNT_RELATION_COLUMNS} FROM public.accounts WHERE id = $1`, [teacherId]);
     if (resultTeacher.rows.length === 0) return res.status(404).json({ error: 'Account not found' });
     const teacher = resultTeacher.rows[0];
     const ownerRole = normalizeAccountRole(teacher.role);
@@ -4971,7 +5012,7 @@ app.post('/api/teacher-student-relationships', requireAccountManagementAdmin, as
       return res.status(400).json({ error: 'Selected user must have Parent access.' });
     }
 
-    const resultStudent = await pool.query('SELECT * FROM accounts WHERE LOWER(email) = $1', [studentEmail.toLowerCase().trim()]);
+    const resultStudent = await pool.query(`SELECT ${ACCOUNT_RELATION_COLUMNS} FROM public.accounts WHERE LOWER(email) = $1`, [studentEmail.toLowerCase().trim()]);
     if (resultStudent.rows.length === 0) return res.status(404).json({ error: 'Student not found' });
     const student = resultStudent.rows[0];
     if (normalizeAccountRole(student.role) !== 'student') return res.status(400).json({ error: 'Selected account must be a student role' });
@@ -5223,22 +5264,74 @@ const getLessonSourceFilePath = (lessonSource = {}) => {
   return path.join(uploadsDir, fileName);
 };
 
-const validateLessonGenerationScope = ({ grade_level, difficulty, topic_id, math_topic, expected_question_count }) => {
+const resolveLessonTopicPlan = ({
+  lessonText,
+  sections: suppliedSections,
+  gradeLevel,
+  difficulty,
+  questionCount,
+  existingQuestions = [],
+}) => {
+  let sections;
+  try {
+    sections = Array.isArray(suppliedSections)
+      ? suppliedSections
+      : resolveLessonTopicSections({ lessonText, gradeLevel, difficulty });
+  } catch (error) {
+    if (error instanceof LessonTopicExtractionError) {
+      throw new QuestionGenerationError(error.code, error.message);
+    }
+    throw error;
+  }
+
+  const sectionById = new Map(sections.map((section) => [section.topic_id, section]));
+  const invalidExistingQuestion = existingQuestions.find((question) => {
+    const section = sectionById.get(String(question?.topic_id || ''));
+    return !section || String(question?.math_topic || '').trim() !== section.math_topic;
+  });
+  if (invalidExistingQuestion) {
+    throw new QuestionGenerationError(
+      'LESSON_EXISTING_TOPIC_METADATA_INVALID',
+      'Saved questions do not match the verified topics in this lesson. Existing questions were preserved; start a new lesson generation after reviewing the source.'
+    );
+  }
+
+  let targets;
+  try {
+    targets = allocateLessonQuestionTargets({ sections, questionCount, existingQuestions });
+  } catch (error) {
+    if (error instanceof LessonTopicExtractionError) {
+      throw new QuestionGenerationError(error.code, error.message);
+    }
+    throw error;
+  }
+  if (targets.some((target) => target.target_count < 1)) {
+    throw new QuestionGenerationError(
+      'LESSON_EXISTING_TOPIC_COVERAGE_INCOMPLETE',
+      'The saved question set does not represent every verified lesson topic within the requested count. Existing questions were preserved; start a new lesson generation with a sufficient Question Count.'
+    );
+  }
+
+  return {
+    sections,
+    targets,
+    topicId: sections.length === 1 ? sections[0].topic_id : null,
+    mathTopic: sections.length === 1 ? sections[0].math_topic : null,
+    documentTopic: sections.length > 1 ? sections.map((section) => section.math_topic).join(', ') : null,
+    fingerprintTopicId: sections.map((section) => section.topic_id).join(','),
+  };
+};
+
+const validateLessonGenerationScope = ({ grade_level, difficulty, expected_question_count }) => {
   const poolScope = resolveQuestionPoolScope({ grade_level, difficulty });
   if (!poolScope) return { error: 'Grade level and Difficulty must use supported canonical values.' };
-  const scope = resolveCanonicalLessonTopicScope({ ...poolScope, topic_id, math_topic });
-  if (!scope) {
-    return { error: 'Select a canonical Mathematics topic for the selected Grade and Difficulty.' };
-  }
 
   const parsedCount = parseLessonQuestionCount(expected_question_count);
   if (parsedCount.error) return { error: parsedCount.error };
 
   return {
-    gradeLevel: scope.grade_level,
-    difficulty: scope.difficulty,
-    topicId: scope.topic_id,
-    mathTopic: scope.math_topic,
+    gradeLevel: poolScope.grade_level,
+    difficulty: poolScope.difficulty,
     questionCount: parsedCount.value,
   };
 };
@@ -5365,13 +5458,31 @@ app.post('/api/learning-files/lesson-sources/:id/generate', requireLessonQuestio
         code: 'LESSON_SOURCE_FINGERPRINT_MISSING',
       });
     }
+    const sourceFilePath = getLessonSourceFilePath(lessonSource);
+    if (!sourceFilePath || !fs.existsSync(sourceFilePath)) {
+      return res.status(422).json({
+        error: 'The Lesson PDF source is unavailable. Upload the source again before generating questions.',
+        code: 'LESSON_SOURCE_FILE_MISSING',
+      });
+    }
+    const lessonText = await extractLessonTextForGeneration({
+      filePath: sourceFilePath,
+      fileName: lessonSource.file_name,
+      mimeType: lessonSource.source_file_mime_type || 'application/pdf',
+    });
+    const topicPlan = resolveLessonTopicPlan({
+      lessonText,
+      gradeLevel: scope.gradeLevel,
+      difficulty: scope.difficulty,
+      questionCount: scope.questionCount,
+    });
     const requestFingerprint = buildLessonGenerationRequestFingerprint({
       actorId: req.authenticatedUser.id,
       sourceLearningFileId: lessonSource.id,
       sourceContentFingerprint,
       gradeLevel: scope.gradeLevel,
       difficulty: scope.difficulty,
-      topicId: scope.topicId,
+      topicId: topicPlan.fingerprintTopicId,
       questionCount: scope.questionCount,
     });
     const existingGeneration = await getLessonGenerationByIdempotencyKey(req.authenticatedUser.id, idempotencyKey);
@@ -5402,19 +5513,7 @@ app.post('/api/learning-files/lesson-sources/:id/generate', requireLessonQuestio
       });
     }
 
-    const sourceFilePath = getLessonSourceFilePath(lessonSource);
-    if (!sourceFilePath || !fs.existsSync(sourceFilePath)) {
-      return res.status(422).json({
-        error: 'The Lesson PDF source is unavailable. Upload the source again before generating questions.',
-        code: 'LESSON_SOURCE_FILE_MISSING',
-      });
-    }
     const queuedGeneration = scope.questionCount > 5;
-    const lessonText = queuedGeneration ? null : await extractLessonTextForGeneration({
-      filePath: sourceFilePath,
-      fileName: lessonSource.file_name,
-      mimeType: lessonSource.source_file_mime_type || 'application/pdf',
-    });
 
     const insertResult = await pool.query(
       `INSERT INTO public.learning_files (
@@ -5423,8 +5522,8 @@ app.post('/api/learning-files/lesson-sources/:id/generate', requireLessonQuestio
          requested_question_count, generation_status, publish_status, content_role,
          source_learning_file_id, source_content_fingerprint, generation_idempotency_key,
          generation_request_fingerprint, source_file_mime_type
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 'lesson', 'Mathematics', $8, false, 'lesson', $9, $10,
-                 $11, 'generating', 'staged', 'question_set', $12, $13, $14, $15, $16)
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'lesson', 'Mathematics', $9, false, 'lesson', $10, $11,
+                 $12, 'generating', 'staged', 'question_set', $13, $14, $15, $16, $17)
        RETURNING *`,
       [
         `${lessonSource.title} — ${scope.gradeLevel} / ${scope.difficulty}`,
@@ -5432,8 +5531,9 @@ app.post('/api/learning-files/lesson-sources/:id/generate', requireLessonQuestio
         lessonSource.file_url,
         scope.gradeLevel,
         scope.difficulty,
-        scope.mathTopic,
-        scope.topicId,
+        topicPlan.mathTopic,
+        topicPlan.topicId,
+        topicPlan.documentTopic,
         lessonSource.folder_id || null,
         req.authenticatedUser.id,
         lessonSource.file_size || null,
@@ -5456,6 +5556,7 @@ app.post('/api/learning-files/lesson-sources/:id/generate', requireLessonQuestio
       difficulty: scope.difficulty,
       questionCount: scope.questionCount,
       lessonText,
+      topicSections: topicPlan.sections,
     };
     if (queuedGeneration) {
       setImmediate(() => processLessonGenerationJob(jobInput).catch((error) => {
@@ -5533,6 +5634,9 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
   let lessonGenerationIdempotencyKey = null;
   let lessonGenerationRequestFingerprint = null;
   let lessonSourceContentFingerprint = null;
+  let preflightLessonText = null;
+  let lessonTopicSections = null;
+  let lessonDocumentTopic = null;
   try {
     const { title, grade_level, difficulty, topic_id, math_topic, file_type, folder_id, expected_question_count } = req.body;
     if (!req.file) return res.status(400).json({ error: 'File is required' });
@@ -5547,31 +5651,28 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
       return res.status(400).json({ error: 'Missing required metadata' });
     }
 
-    const canonicalScope = resolveCanonicalQuestionScope({ grade_level, difficulty, topic_id, math_topic });
+    const normalizedType = String(file_type).trim().toLowerCase();
+    if (!isValidFileType(normalizedType)) {
+      cleanTemporaryUpload(req.file.path);
+      return res.status(400).json({ error: 'Invalid file type.' });
+    }
+    const poolScope = resolveQuestionPoolScope({ grade_level, difficulty });
+    if (!poolScope) {
+      cleanTemporaryUpload(req.file.path);
+      return res.status(400).json({ error: 'Grade level and Difficulty must use supported canonical values.' });
+    }
+    const canonicalScope = normalizedType === 'lesson'
+      ? poolScope
+      : resolveCanonicalQuestionScope({ grade_level, difficulty, topic_id, math_topic });
     if (!canonicalScope) {
       cleanTemporaryUpload(req.file.path);
       return res.status(400).json({ error: 'Grade level and Difficulty must use supported canonical values.' });
     }
     const normalizedGrade = canonicalScope.grade_level;
     const normalizedDifficulty = canonicalScope.difficulty;
-    const normalizedType = String(file_type).trim().toLowerCase();
-    if (!isValidFileType(normalizedType)) {
-      cleanTemporaryUpload(req.file.path);
-      return res.status(400).json({ error: 'Invalid file type.' });
-    }
     const aiRuntimeState = getAiRuntimeState();
-    const lessonTopicScope = normalizedType === 'lesson' && aiRuntimeState.enabled
-      ? resolveCanonicalLessonTopicScope({ grade_level: normalizedGrade, difficulty: normalizedDifficulty, topic_id, math_topic })
-      : null;
-    if (normalizedType === 'lesson' && aiRuntimeState.enabled && !lessonTopicScope) {
-      cleanTemporaryUpload(req.file.path);
-      return res.status(400).json({
-        error: 'Select a canonical Mathematics topic for the selected Grade and Difficulty.',
-        code: 'CANONICAL_TOPIC_REQUIRED',
-      });
-    }
-    const normalizedTopicId = lessonTopicScope?.topic_id ?? canonicalScope.topic_id;
-    const normalizedTopic = lessonTopicScope?.math_topic ?? canonicalScope.math_topic;
+    let normalizedTopicId = normalizedType === 'lesson' ? null : canonicalScope.topic_id;
+    let normalizedTopic = normalizedType === 'lesson' ? null : canonicalScope.math_topic;
 
     const fileValidationError = await validateUploadedLearningFile(req.file, normalizedType);
     if (fileValidationError) {
@@ -5639,6 +5740,28 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
           code: 'AI_GENERATION_IDEMPOTENCY_REQUIRED',
         });
       }
+      try {
+        preflightLessonText = await extractLessonTextForGeneration({
+          filePath: req.file.path,
+          fileName: req.file.originalname,
+          mimeType: req.file.mimetype,
+        });
+        const topicPlan = resolveLessonTopicPlan({
+          lessonText: preflightLessonText,
+          gradeLevel: normalizedGrade,
+          difficulty: normalizedDifficulty,
+          questionCount: requestedQuestionCount,
+        });
+        lessonTopicSections = topicPlan.sections;
+        lessonDocumentTopic = topicPlan.documentTopic;
+        normalizedTopicId = topicPlan.topicId;
+        normalizedTopic = topicPlan.mathTopic;
+      } catch (error) {
+        cleanTemporaryUpload(req.file.path);
+        const failure = toQuestionGenerationHttpFailure(error);
+        if (failure) return res.status(failure.status).json({ error: failure.error, code: failure.code });
+        throw error;
+      }
     } else {
       if (String(expected_question_count ?? '').trim()) {
         cleanTemporaryUpload(req.file.path);
@@ -5693,7 +5816,7 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
         sourceContentFingerprint: lessonSourceContentFingerprint,
         gradeLevel: normalizedGrade,
         difficulty: normalizedDifficulty,
-        topicId: normalizedTopicId,
+        topicId: lessonTopicSections.map((section) => section.topic_id).join(','),
         questionCount: requestedQuestionCount,
       });
 
@@ -5744,13 +5867,6 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
     fs.renameSync(req.file.path, destinationPath);
     storedFilePath = destinationPath;
     const fileUrl = buildFileUrl(fileName);
-    const preflightLessonText = normalizedType === 'lesson' && requestedQuestionCount <= 5
-      ? await extractLessonTextForGeneration({
-        filePath: storedFilePath,
-        fileName: req.file.originalname,
-        mimeType: req.file.mimetype,
-      })
-      : null;
 
     const createLearningFile = async (generationStatus) => {
       const insertResult = await pool.query(
@@ -5769,7 +5885,7 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
           normalizedDifficulty,
           normalizedTopic || null,
           normalizedTopicId,
-          null,
+          normalizedType === 'lesson' ? lessonDocumentTopic : fixedDocumentTopic,
           normalizedType,
           folderResolution.folderId,
           normalizedType === 'lesson' ? 'lesson' : 'fixed',
@@ -5822,6 +5938,7 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
         difficulty: normalizedDifficulty,
         questionCount: requestedQuestionCount,
         lessonText: preflightLessonText,
+        topicSections: lessonTopicSections,
       };
       if (requestedQuestionCount > 5) {
         setImmediate(() => processLessonGenerationJob(jobInput).catch((error) => {
@@ -7112,7 +7229,7 @@ app.post('/api/game/progress', async (req, res) => {
     if (submittedStudentCode) {
       // Attempt to find a student account with this game_student_id linked to this parent
       studentResult = await client.query(
-        `SELECT s.*
+        `SELECT s.id, s.name, s.grade_level, s.section, s.game_student_id
          FROM public.accounts s
          JOIN public.teacher_student_relationships r ON r.student_id = s.id
          WHERE r.teacher_id = $1
@@ -7128,7 +7245,7 @@ app.post('/api/game/progress', async (req, res) => {
         isLinkedCanonicalChild = true;
       } else {
         // If an account exists with this student code but not linked to this parent, reject.
-        const existing = await client.query('SELECT * FROM public.accounts WHERE game_student_id = $1 LIMIT 1', [submittedStudentCode]);
+        const existing = await client.query('SELECT id FROM public.accounts WHERE game_student_id = $1 LIMIT 1', [submittedStudentCode]);
         if (existing.rows.length > 0) {
           await client.query('ROLLBACK');
           return res.status(403).json({ error: 'Student is not linked to this parent.' });
@@ -7149,7 +7266,7 @@ app.post('/api/game/progress', async (req, res) => {
       const submittedStudentId = resolveScopeId(req.body?.student_id ?? req.body?.resolved_student_id);
       if (submittedStudentId && !Number.isNaN(submittedStudentId)) {
         studentResult = await client.query(
-          `SELECT s.*
+          `SELECT s.id, s.name, s.grade_level, s.section, s.game_student_id
            FROM public.accounts s
            JOIN public.teacher_student_relationships r ON r.student_id = s.id
            WHERE r.teacher_id = $1
@@ -7168,7 +7285,7 @@ app.post('/api/game/progress', async (req, res) => {
       } else {
         // Fallback to matching by name (least preferred)
         studentResult = await client.query(
-          `SELECT s.*
+          `SELECT s.id, s.name, s.grade_level, s.section, s.game_student_id
            FROM public.accounts s
            JOIN public.teacher_student_relationships r ON r.student_id = s.id
            WHERE r.teacher_id = $1
@@ -8195,7 +8312,7 @@ app.delete('/api/accounts/:id', requireAccountManagementAdmin, async (req, res) 
            otp_expires_at = NULL,
            session_version = COALESCE(session_version, 0) + 1
        WHERE id = $1
-      RETURNING *`,
+      RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
       [id]
     );
     await revokeAllWebsiteSessions(pool, {
@@ -8448,7 +8565,7 @@ app.post('/api/accounts/:id/restore', requireAccountManagementAdmin, async (req,
              session_version = COALESCE(session_version, 0) + 1
          WHERE id = $1
            AND LOWER(role) = 'student'
-         RETURNING *`,
+         RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
         [id]
       );
       if (result.rows.length === 0) return res.status(404).json({ error: 'Student account not found.' });
@@ -8474,7 +8591,7 @@ app.post('/api/accounts/:id/restore', requireAccountManagementAdmin, async (req,
       });
     }
 
-    const result = await pool.query('UPDATE public.accounts SET is_archived = false WHERE id = $1 RETURNING *', [id]);
+    const result = await pool.query(`UPDATE public.accounts SET is_archived = false WHERE id = $1 RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`, [id]);
     if (result.rows.length === 0) return res.status(404).json({ error: 'Account not found' });
     await writeAdminAuditLog(req.authenticatedUser, 'Restore Account', result.rows[0], { operationType: 'restore' });
     res.json({ success: true, message: 'Account restored', user: serializeUser(result.rows[0]) });
@@ -8495,7 +8612,7 @@ app.post('/api/reset-password/send-code', async (req, res) => {
   try {
     await client.query('BEGIN');
     const result = await client.query(
-      `SELECT * FROM public.accounts
+      `SELECT ${ACCOUNT_RECOVERY_SEND_COLUMNS} FROM public.accounts
        WHERE LOWER(TRIM(email)) = $1
          AND COALESCE(is_archived, false) = false
          AND LOWER(role) IN ('admin', 'teacher', 'parent', 'parent_teacher')
@@ -8538,7 +8655,7 @@ app.post('/api/reset-password/verify', async (req, res) => {
   if (confirmPassword !== undefined && newPassword !== confirmPassword) return res.status(400).json({ error: 'Passwords do not match.' });
 
   try {
-    const legacyResult = await pool.query(`SELECT * FROM accounts WHERE LOWER(email)=$1 AND otp_code=$2
+    const legacyResult = await pool.query(`SELECT ${ACCOUNT_LEGACY_RECOVERY_COLUMNS} FROM public.accounts WHERE LOWER(email)=$1 AND otp_code=$2
       AND (otp_purpose IS NULL OR otp_purpose = 'recovery')`, [email, otp]);
     if (legacyResult.rows.length > 0 && !legacyResult.rows[0].otp_code_hash) {
       const user = legacyResult.rows[0];
@@ -8574,7 +8691,7 @@ app.post('/api/reset-password/verify', async (req, res) => {
     try {
       await client.query('BEGIN');
       const result = await client.query(
-        `SELECT * FROM public.accounts
+        `SELECT ${ACCOUNT_RECOVERY_CHALLENGE_COLUMNS} FROM public.accounts
          WHERE LOWER(TRIM(email)) = $1
            AND COALESCE(is_archived, false) = false
            AND LOWER(role) IN ('admin', 'teacher', 'parent', 'parent_teacher')
@@ -8715,7 +8832,7 @@ app.get('/api/user/:id', async (req, res) => {
       return res.status(403).json({ error: 'You can only access your own profile.' });
     }
 
-    const result = await pool.query('SELECT * FROM accounts WHERE id = $1', [requestedUserId]);
+    const result = await pool.query(`SELECT ${ACCOUNT_PROFILE_COLUMNS} FROM public.accounts WHERE id = $1`, [requestedUserId]);
     if (result.rows.length === 0) return res.status(404).json({ error: 'User not found' });
     if (result.rows[0].is_archived) return res.status(401).json({ error: 'Session expired. Please log in again.' });
     
@@ -8734,7 +8851,7 @@ app.put('/api/user/:id', async (req, res) => {
     }
 
     const { id } = req.params;
-    const currentData = await pool.query('SELECT * FROM public.accounts WHERE id = $1', [id]);
+    const currentData = await pool.query(`SELECT ${ACCOUNT_PROFILE_EDIT_COLUMNS} FROM public.accounts WHERE id = $1`, [id]);
     if (currentData.rows.length === 0) {
       return res.status(404).json({ error: 'User not found' });
     }
@@ -8761,7 +8878,7 @@ app.put('/api/user/:id', async (req, res) => {
       `UPDATE public.accounts
        SET name=$1, email=$2, mobile_number=$3, address=$4, birthday=$5, gender=$6, status=$7
        WHERE id=$8
-       RETURNING *`,
+       RETURNING ${ACCOUNT_PROFILE_WITH_SESSION_COLUMNS}`,
       [
         req.body.name || old.name,
         finalEmail,

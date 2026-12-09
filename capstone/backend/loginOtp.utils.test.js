@@ -5,6 +5,7 @@ const {
   buildLoginDeviceSkipLookup,
   buildLoginDeviceSkipUpsert,
   buildLoginAccountLookup,
+  buildResendOtpAccountLookup,
   buildLoginOtpResponse,
   normalizeLoginDeviceId,
   normalizeLoginEmail,
@@ -19,7 +20,20 @@ test('login account lookup uses the public accounts table and trims stored email
   const lookup = buildLoginAccountLookup('  Parent.User@GMAIL.COM  ');
 
   assert.match(lookup.text, /FROM public\.accounts/i);
+  assert.match(lookup.text, /^SELECT\s+id\s*,\s*name\s*,[\s\S]*\bpassword\b[\s\S]*FROM public\.accounts/i);
+  assert.match(lookup.text, /\bemail\b/i);
+  assert.match(lookup.text, /\brole\b/i);
+  assert.match(lookup.text, /\bis_archived\b/i);
+  assert.doesNotMatch(lookup.text, /SELECT\s+\*/i);
+  assert.doesNotMatch(lookup.text, /otp_(?:code|code_hash|expires_at|purpose|attempts|sent_at|challenge_id)/i);
   assert.match(lookup.text, /LOWER\(TRIM\(email\)\) = \$1/i);
+  assert.deepEqual(lookup.values, ['parent.user@gmail.com']);
+});
+
+test('resend lookup projects only the account fields needed to issue another code', () => {
+  const lookup = buildResendOtpAccountLookup('Parent.User@GMAIL.COM');
+  assert.match(lookup.text, /^SELECT id, email, role, is_archived, otp_attempts, otp_sent_at FROM public\.accounts/i);
+  assert.doesNotMatch(lookup.text, /password|otp_code|otp_code_hash|otp_challenge_id/i);
   assert.deepEqual(lookup.values, ['parent.user@gmail.com']);
 });
 

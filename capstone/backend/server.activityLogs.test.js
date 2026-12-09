@@ -14,10 +14,10 @@ const mockPool = {
   query: async (sql, params = []) => {
     const result = (await queryHandler(compactSql(sql), params, sql, 'pool')) || emptyResult;
     if (result.rows?.length > 0) return result;
-    if (compactSql(sql).startsWith('select * from public.accounts where id = $1') && Number(params[0]) === 19) {
+    if (compactSql(sql).includes('from public.accounts where id = $1') && Number(params[0]) === 19) {
       return resultRows([authenticatedParent]);
     }
-    if (compactSql(sql).startsWith('select * from public.accounts where id = $1') && Number(params[0]) === 1) {
+    if (compactSql(sql).includes('from public.accounts where id = $1') && Number(params[0]) === 1) {
       return resultRows([authenticatedAdmin]);
     }
     return result;

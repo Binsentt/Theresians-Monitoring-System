@@ -129,7 +129,7 @@ test('temporary credential routes enforce admin creation and reject expiry befor
   credentialMessages = [];
   queryHandler = async (sql, params) => {
     regenerationStatements.push({ sql, params });
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return { rows: [Number(params[0]) === 1 ? adminUser : targetUser] };
     }
     if (sql.startsWith('update public.accounts set password = $1')) {
@@ -152,7 +152,7 @@ test('temporary credential routes enforce admin creation and reject expiry befor
 
   credentialMessages = [];
   queryHandler = async (sql, params) => {
-    if (sql.includes('select * from public.accounts where lower(trim(email))')) {
+    if (sql.includes('from public.accounts where lower(trim(email))')) {
       return {
         rows: [{
           id: 702,
@@ -192,7 +192,7 @@ test('temporary credential routes enforce admin creation and reject expiry befor
     session_version: 0,
   };
   queryHandler = async (sql) => (
-    sql.includes('select * from public.accounts where id')
+    sql.includes('from public.accounts where id')
       ? { rows: [expiredSetupUser] }
       : emptyResult
   );
@@ -220,7 +220,7 @@ test('temporary credential routes enforce admin creation and reject expiry befor
   const initialPasswordStatements = [];
   queryHandler = async (sql, params) => {
     initialPasswordStatements.push({ sql, params });
-    if (sql.startsWith('select * from public.accounts where id = $1')) return { rows: [pendingUser] };
+    if (sql.includes('from public.accounts where id = $1')) return { rows: [pendingUser] };
     if (sql.startsWith('update public.accounts set password = $1')) {
       return { rows: [{ ...pendingUser, password: params[0], must_change_password: false, session_version: 1 }] };
     }
@@ -253,7 +253,7 @@ test('temporary credential routes enforce admin creation and reject expiry befor
     session_version: 0,
   };
   queryHandler = async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) return { rows: [establishedUser] };
+    if (sql.includes('from public.accounts where id = $1')) return { rows: [establishedUser] };
     if (sql.startsWith('update public.accounts set password = $1')) {
       return { rows: [{ ...establishedUser, password: params[0], session_version: 1 }] };
     }
@@ -279,7 +279,7 @@ test('session validation does not treat stale temporary metadata as active for a
   });
 
   queryHandler = async (sql) => (
-    sql.startsWith('select * from public.accounts where id = $1')
+    sql.includes('from public.accounts where id = $1')
       ? {
         rows: [{
           id: 1,
@@ -340,10 +340,10 @@ test('every manual password write enforces the raw eight-character website passw
   };
   const passwordWrites = [];
   queryHandler = async (sql, params) => {
-    if (sql.startsWith('select * from public.accounts where id = $1')) {
+    if (sql.includes('from public.accounts where id = $1')) {
       return { rows: [Number(params[0]) === 44 ? managedTarget : websiteAccount] };
     }
-    if (sql.startsWith('select * from accounts where lower(email)=$1 and otp_code=$2')) {
+    if (sql.includes('from public.accounts where lower(email)=$1 and otp_code=$2')) {
       return { rows: [resetAccount] };
     }
     if (sql.startsWith('update public.accounts set password = $1') || sql.startsWith('update accounts set password=$1')) {
