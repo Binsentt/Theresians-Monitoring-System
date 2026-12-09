@@ -55,6 +55,7 @@ jobs:
           expected_sha="${{ github.event.pull_request.head.sha || github.sha }}"
           test "$actual_sha" = "$expected_sha"
           echo "TESTED_APPLICATION_SOURCE_SHA=$actual_sha"
+          echo "APPLICATION_SOURCE_SHA=$actual_sha" >> "$GITHUB_ENV"
 
       - name: Set up Node 20 on the GitHub-hosted runner
         uses: actions/setup-node@v4
@@ -921,7 +922,7 @@ jobs:
           lines = [
               "## Isolated backend regression",
               "",
-              "- Source commit: " + os.environ.get("GITHUB_SHA", "unknown"),
+              "- Source commit: " + os.environ.get("APPLICATION_SOURCE_SHA", "unknown"),
               "- Runtime: Node 20 in unprivileged test containers.",
               "- Network: test containers share the disposable PostgreSQL container's Docker none network namespace; only loopback is available and no ports are published.",
               "- Data: synthetic fixtures in disposable PostgreSQL databases; no production credentials or services are passed into test containers.",
