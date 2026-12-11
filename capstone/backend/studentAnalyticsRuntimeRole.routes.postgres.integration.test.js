@@ -89,6 +89,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     const headers = {};
     if (options.token) headers.Authorization = 'Bearer ' + options.token;
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+    global.__pr61RestrictedRoleTraceStage = (options.method || 'GET') + ' ' + route;
     const response = await fetch(base + route, {
       method: options.method || 'GET',
       headers,
@@ -97,6 +98,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     const raw = await response.text();
     let body = null;
     try { body = raw ? JSON.parse(raw) : null; } catch { body = { raw: raw.slice(0, 200) }; }
+    delete global.__pr61RestrictedRoleTraceStage;
     return { status: response.status, body };
   };
 
@@ -295,6 +297,10 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     ]);
     await grant('INSERT', 'questions', [
       'correct_answer','difficulty','grade_level','learning_file_id','math_topic','options','published','question','source','topic_id',
+    ]);
+    // Match the approved runtime grant required by SELECT ... FOR UPDATE.
+    await grant('UPDATE', 'questions', [
+      'correct_answer','difficulty','grade_level','math_topic','options','published','question','topic_id','updated_at',
     ]);
     await grant('UPDATE', 'learning_files', [
       'approval_status','approved_at','approved_by','approved_content_fingerprint','last_fetched_at',
