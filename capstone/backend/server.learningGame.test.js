@@ -2943,7 +2943,7 @@ test('undersized Godot question pools are explicitly reported without discarding
   });
 });
 
-test('a reusable Lesson source preserves canonical topic metadata on each generated question set', async (t) => {
+test('reusable Lesson generation covers canonical and unlinked sections independently', async (t) => {
   const server = await listen();
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   const sourceFileName = `lesson-source-${Date.now()}.pdf`;
@@ -2973,16 +2973,21 @@ test('a reusable Lesson source preserves canonical topic metadata on each genera
     '',
     'Topic: Subtraction',
     'Subtract by removing one quantity from another.',
+    '',
+    'Topic: Ratio Tables',
+    'To make an equivalent ratio, multiply both parts by the same number.',
   ].join('\n');
   global.fetch = async (url, options) => {
     if (String(url).startsWith('http://127.0.0.1:')) return originalFetch(url, options);
     assert.equal(url, 'https://api.openai.com/v1/responses');
     const request = JSON.parse(options.body);
     generationRequests.push(request);
-    const isSubtraction = request.input[1].content[0].text.includes('Selected canonical Mathematics topic: Subtraction.');
-    const generatedQuestion = isSubtraction
+    const prompt = request.input[1].content[0].text;
+    const generatedQuestion = prompt.includes('Selected canonical Mathematics topic: Subtraction.')
       ? { question: 'What is 5 - 2?', options: ['2', '3', '4', '5'], correct_answer: '3' }
-      : { question: 'What is 2 + 3?', options: ['4', '5', '6', '7'], correct_answer: '5' };
+      : prompt.includes('equivalent ratio')
+        ? { question: 'Which ratio is equivalent to 2:3 after multiplying both parts by 2?', options: ['4:6', '4:3', '2:6', '3:4'], correct_answer: '4:6' }
+        : { question: 'What is 2 + 3?', options: ['4', '5', '6', '7'], correct_answer: '5' };
     return {
       ok: true,
       headers: { get: () => null },
@@ -3041,7 +3046,7 @@ test('a reusable Lesson source preserves canonical topic metadata on each genera
     body: JSON.stringify({
       grade_level: 'Grade 1',
       difficulty: 'Easy',
-      expected_question_count: 2,
+      expected_question_count: 3,
     }),
   });
 
@@ -3050,10 +3055,20 @@ test('a reusable Lesson source preserves canonical topic metadata on each genera
   assert.deepEqual(insertedChildren.map((child) => child.source_learning_file_id), [801]);
   assert.deepEqual(insertedChildren.map((child) => child.math_topic), [null]);
   assert.deepEqual(insertedChildren.map((child) => child.topic_id), [null]);
-  assert.deepEqual(insertedChildren.map((child) => child.document_topic), ['Basic Addition, Subtraction']);
-  assert.equal(generationRequests.length, 2);
-  assert.match(generationRequests[0].input[1].content[0].text, /Grade: Grade 1\.\nDifficulty: Easy\.\nSelected canonical Mathematics topic: Basic Addition\./);
-  assert.match(generationRequests[1].input[1].content[0].text, /Grade: Grade 1\.\nDifficulty: Easy\.\nSelected canonical Mathematics topic: Subtraction\./);
-  assert.deepEqual(insertedQuestions.map((params) => params[7]), ['basic_addition', 'subtraction']);
-  assert.deepEqual(insertedQuestions.map((params) => params[6]), ['Basic Addition', 'Subtraction']);
+  assert.deepEqual(insertedChildren.map((child) => child.document_topic), ['Basic Addition, Subtraction, Ratio Tables']);
+  assert.equal(generationRequests.length, 3);
+  const prompts = generationRequests.map((request) => request.input[1].content[0].text);
+  assert.ok(prompts[0].includes('Add two quantities by combining them.'));
+  assert.ok(!prompts[0].includes('Subtract by removing one quantity'));
+  assert.ok(!prompts[0].includes('equivalent ratio'));
+  assert.ok(prompts[1].includes('Subtract by removing one quantity from another.'));
+  assert.ok(!prompts[1].includes('Add two quantities by combining them.'));
+  assert.ok(!prompts[1].includes('equivalent ratio'));
+  assert.ok(prompts[2].includes('equivalent ratio'));
+  assert.ok(!prompts[2].includes('Add two quantities by combining them.'));
+  assert.ok(!prompts[2].includes('Subtract by removing one quantity'));
+  assert.ok(prompts[2].includes('not linked to a canonical topic'));
+  assert.equal(insertedQuestions.length, 3);
+  assert.deepEqual(insertedQuestions.map((params) => params[7]), ['basic_addition', 'subtraction', null]);
+  assert.deepEqual(insertedQuestions.map((params) => params[6]), ['Basic Addition', 'Subtraction', 'Ratio Tables']);
 });

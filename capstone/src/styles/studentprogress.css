@@ -703,7 +703,7 @@
 
 .grounded-ai-quest-insights > ul {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  grid-template-columns: repeat(1, minmax(0, 1fr));
   gap: 10px;
   padding: 0;
   list-style: none;
@@ -719,6 +719,7 @@
 }
 
 .grounded-ai-quest-evidence-facts {
+  min-width: 0;
   display: grid;
   gap: 5px;
   margin-top: 7px;
@@ -1941,4 +1942,45 @@
 [data-theme='dark'] .grounded-ai-analysis .student-insight-action:focus-visible {
   filter: brightness(1.12);
   outline-color: #a8c7ff;
+}
+
+/* Keep the selected student's evidence area full-width in each role's dashboard grid. */
+.analytics-insights-panel,
+.embedded-student-insights {
+  width: 100%;
+  min-width: 0;
+}
+
+.grounded-ai-analysis .grounded-ai-quest-insights {
+  grid-column: 1 / -1;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  container-name: grounded-ai-quest-insights;
+  container-type: inline-size;
+}
+
+.grounded-ai-quest-evidence-item > strong,
+.grounded-ai-quest-evidence-facts > span {
+  min-width: 0;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+@container grounded-ai-quest-insights (min-width: 520px) {
+  .grounded-ai-quest-insights > ul {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container grounded-ai-quest-insights (min-width: 760px) {
+  .grounded-ai-quest-insights > ul {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container grounded-ai-quest-insights (min-width: 1000px) {
+  .grounded-ai-quest-insights > ul {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }

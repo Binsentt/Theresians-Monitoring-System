@@ -9,6 +9,7 @@ const {
   generateLessonQuestions: generateLessonQuestionsWithPolicy,
   toQuestionGenerationHttpFailure,
 } = require('./lessonQuestionGeneration');
+const { resolveLessonTopicSections } = require('./lessonTopicExtraction');
 
 const generateLessonQuestions = (input) => generateLessonQuestionsWithPolicy({
   aiGenerationEnabled: true,
@@ -27,6 +28,95 @@ const validQuestions = [
     correct_answer: '7',
   },
 ];
+
+test('Grade 4 Easy lesson accepts a same-grade topic listed under another registry difficulty and keeps the requested 20-question contract', async () => {
+  const [section] = resolveLessonTopicSections({
+    lessonText: '## Place Value of Whole Numbers\nUse place-value charts to represent and compare whole numbers.',
+    gradeLevel: 'Grade 4',
+    difficulty: 'Easy',
+  });
+  assert.equal(section.topic_id, 'place_value_of_whole_numbers');
+
+  const questionCount = 20;
+  const generated = Array.from({ length: questionCount }, (_, index) => {
+    const numeral = String(3000 + index);
+    const correctValue = '3000';
+    return {
+      question: `What is the value of the digit 3 in ${numeral}?`,
+      options: [correctValue, '4000', '2000', '5000'],
+      correct_answer: correctValue,
+    };
+  });
+
+  let request;
+  const questions = await generateLessonQuestions({
+    lessonText: section.section_text,
+    title: 'Grade 4 Place Value lesson',
+    gradeLevel: 'Grade 4',
+    difficulty: 'Easy',
+    mathTopic: section.math_topic,
+    questionCount,
+    apiKey: 'test-key',
+    fetchImpl: async (_url, options) => {
+      request = JSON.parse(options.body);
+      return {
+        ok: true,
+        json: async () => ({ output_text: JSON.stringify({ questions: generated }) }),
+      };
+    },
+  });
+
+  assert.equal(request.text.format.schema.properties.questions.minItems, 20);
+  assert.equal(request.text.format.schema.properties.questions.maxItems, 20);
+  assert.equal(questions.length, 20);
+  assert.ok(questions.every((question) => question.options.filter((option) => option === question.correct_answer).length === 1));
+});
+
+test('unlinked Mathematics generation uses only its supplied section and keeps grade and difficulty as complexity controls', async () => {
+  const lessonSection = [
+    'Topic: Ratio Tables',
+    'To make an equivalent ratio, multiply both parts by the same number.',
+  ].join('\n');
+  let request;
+
+  const questions = await generateLessonQuestions({
+    lessonText: lessonSection,
+    title: 'Owner title not contained in source',
+    gradeLevel: 'Grade 4',
+    difficulty: 'Easy',
+    mathTopic: null,
+    questionCount: 1,
+    avoidQuestions: ['A prior generated question used only to avoid repetition.'],
+    apiKey: 'test-key',
+    fetchImpl: async (_url, options) => {
+      request = JSON.parse(options.body);
+      return {
+        ok: true,
+        json: async () => ({
+          output_text: JSON.stringify({
+            questions: [{
+              question: 'Which ratio is equivalent to 2:3 after multiplying both parts by 2?',
+              options: ['4:6', '4:3', '2:6', '3:4'],
+              correct_answer: '4:6',
+            }],
+          }),
+        }),
+      };
+    },
+  });
+
+  const requestText = request.input.find((item) => item.role === 'user').content[0].text;
+  assert.ok(requestText.includes(lessonSection));
+  assert.ok(requestText.includes('Grade: Grade 4.'));
+  assert.ok(requestText.includes('Difficulty: Easy.'));
+  assert.ok(requestText.includes('only to calibrate complexity'));
+  assert.ok(requestText.includes('not linked to a canonical topic'));
+  assert.ok(requestText.includes('Prior questions are for de-duplication only and are not evidence or factual sources.'));
+  assert.ok(requestText.includes('A prior generated question used only to avoid repetition.'));
+  assert.ok(!requestText.includes('Owner title not contained in source'));
+  assert.ok(!requestText.includes('Selected canonical Mathematics topic'));
+  assert.deepEqual(Object.keys(questions[0]).sort(), ['correct_answer', 'options', 'question']);
+});
 
 test('lesson generation fails with a configuration error before calling OpenAI when the server key is absent', async () => {
   let called = false;
@@ -799,3 +889,38 @@ for (const questionCount of [1, 2, 3, 5, 17, 20]) {
     });
   });
 }
+
+test('unlinked lesson content stays unlinked while AI generation uses it as the source and returns the exact count', async () => {
+  const [section] = resolveLessonTopicSections({
+    lessonText: 'Topic: Ratio Tables\nCompare two quantities and multiply both terms to create equivalent ratios.',
+    gradeLevel: 'Grade 6',
+    difficulty: 'Easy',
+  });
+  assert.equal(section.topic_id, null);
+  assert.equal(section.math_topic, 'Ratio Tables');
+
+  const generated = Array.from({ length: 5 }, (_, index) => ({
+    question: `Which equivalent ratio matches ${index + 1}:2?`,
+    options: [`${index + 1}:2`, `${index + 2}:2`, `${index + 1}:3`, `${index + 2}:3`],
+    correct_answer: `${index + 1}:2`,
+  }));
+  let request;
+  const questions = await generateLessonQuestions({
+    lessonText: section.section_text,
+    title: 'Synthetic ratios lesson',
+    gradeLevel: 'Grade 6',
+    difficulty: 'Easy',
+    mathTopic: section.topic_id ? section.math_topic : null,
+    questionCount: 5,
+    apiKey: 'test-key',
+    fetchImpl: async (_url, options) => {
+      request = JSON.parse(options.body);
+      return { ok: true, json: async () => ({ output_text: JSON.stringify({ questions: generated }) }) };
+    },
+  });
+
+  const prompt = JSON.stringify(request);
+  assert.equal(questions.length, 5);
+  assert.ok(prompt.includes('Compare two quantities and multiply both terms to create equivalent ratios.'));
+  assert.ok(!prompt.includes('Selected canonical Mathematics topic:'));
+});

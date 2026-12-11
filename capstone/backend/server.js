@@ -115,6 +115,7 @@ const {
 const {
   LessonTopicExtractionError,
   allocateLessonQuestionTargets,
+  existingQuestionMatchesLessonSection,
   resolveLessonTopicSections,
 } = require('./lessonTopicExtraction');
 const {
@@ -2366,8 +2367,13 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
       [learningFile.id, generatedCount, remainingQuestionCount]
     );
     const generatedQuestions = [];
+    const allowLegacyUnlinked = topicPlan.sections.length === 1
+      && (topicPlan.sections[0].topic_id === null || topicPlan.sections[0].topic_id === undefined);
     for (const target of topicPlan.targets) {
-      const section = topicPlan.sections.find((item) => item.topic_id === target.topic_id);
+      const section = topicPlan.sections.find((item) => existingQuestionMatchesLessonSection(target, item));
+      if (!section) {
+        throw new QuestionGenerationError('LESSON_TOPIC_SECTION_IDENTITY_INVALID', 'The generated question allocation no longer matches a verified lesson section.');
+      }
       const sectionQuestionCount = target.target_count - target.existing_count;
       if (sectionQuestionCount < 1) continue;
       const sectionQuestions = await generateQuestionTextFromLesson({
@@ -2375,9 +2381,16 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
         fileName: sourceFileName,
         mimeType: sourceMimeType,
         lessonText: section.section_text,
-        mathTopic: section.math_topic,
+        // Unlinked source labels are persisted for section-level coverage, but
+        // they are not canonical taxonomy values and must not be presented as
+        // canonical topic claims to the question generator.
+        mathTopic: section.topic_id ? section.math_topic : null,
       }, title, poolScope.grade_level, poolScope.difficulty, sectionQuestionCount, null, {
-        existingQuestions: existingQuestions.filter((question) => question.topic_id === section.topic_id),
+        existingQuestions: existingQuestions.filter((question) => existingQuestionMatchesLessonSection(
+          question,
+          section,
+          { allowLegacyUnlinked },
+        )),
         onBatch: async ({ batch, batch_index }) => {
           failedBatchIndex = batch_index;
           await saveQuestionsForFile(learningFile.id, batch.map((question) => ({
@@ -5284,10 +5297,14 @@ const resolveLessonTopicPlan = ({
     throw error;
   }
 
-  const sectionById = new Map(sections.map((section) => [section.topic_id, section]));
+  const allowLegacyUnlinked = sections.length === 1
+    && (sections[0].topic_id === null || sections[0].topic_id === undefined);
   const invalidExistingQuestion = existingQuestions.find((question) => {
-    const section = sectionById.get(String(question?.topic_id || ''));
-    return !section || String(question?.math_topic || '').trim() !== section.math_topic;
+    return !sections.some((section) => existingQuestionMatchesLessonSection(
+      question,
+      section,
+      { allowLegacyUnlinked },
+    ));
   });
   if (invalidExistingQuestion) {
     throw new QuestionGenerationError(
@@ -5317,8 +5334,10 @@ const resolveLessonTopicPlan = ({
     targets,
     topicId: sections.length === 1 ? sections[0].topic_id : null,
     mathTopic: sections.length === 1 ? sections[0].math_topic : null,
-    documentTopic: sections.length > 1 ? sections.map((section) => section.math_topic).join(', ') : null,
-    fingerprintTopicId: sections.map((section) => section.topic_id).join(','),
+    documentTopic: sections.length > 1
+      ? sections.map((section) => section.math_topic).filter(Boolean).join(', ') || null
+      : null,
+    fingerprintTopicId: sections.map((section) => section.topic_id).filter(Boolean).join(','),
   };
 };
 
