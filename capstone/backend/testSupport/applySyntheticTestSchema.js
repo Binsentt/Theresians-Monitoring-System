@@ -213,6 +213,9 @@ const applySyntheticTestSchema = async (pool, databaseUrl) => {
     await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS current_map TEXT');
     await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS actor_account_id INTEGER REFERENCES public.accounts(id) ON DELETE SET NULL');
     await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS activity_event_id TEXT');
+    // Mirror migration 012's event idempotency structure in the disposable schema.
+    await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS event_key TEXT');
+    await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS activity_logs_student_event_key_unique ON public.activity_logs(student_id, event_key) WHERE event_key IS NOT NULL');
     await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS canonical_activity_id TEXT');
     await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS map_id TEXT');
     await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS session_id TEXT');
