@@ -2456,10 +2456,13 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
          SET generation_status = 'failed', generation_stage = 'failed',
              generation_failed_at = CURRENT_TIMESTAMP, generation_error_code = $2,
              generation_completed_count = 0,
-             generation_remaining_count = $4,
-             generation_failed_batch_index = $5
+             generation_remaining_count = $3,
+             generation_failed_batch_index = $4
          WHERE id = $1`;
-    await pool.query(failureQuery, [learningFile.id, errorCode, generatedCount, Number(targetQuestionCount), failedBatchIndex])
+    const failureParams = generatedCount > 0
+      ? [learningFile.id, errorCode, generatedCount, Number(targetQuestionCount), failedBatchIndex]
+      : [learningFile.id, errorCode, Number(targetQuestionCount), failedBatchIndex];
+    await pool.query(failureQuery, failureParams)
       .catch((persistError) => console.error('Failed to persist lesson generation status:', persistError.message));
     throw error;
   } finally {
