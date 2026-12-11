@@ -335,7 +335,6 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     delete require.cache[dbPath];
     const { app, schemaReady } = require('./server');
     appPool = require('./database/db');
-    const originalQuery = appPool.query;
     const originalConnect = appPool.connect;
     const formatSql = (query) => {
       const text = typeof query === 'string' ? query : query?.text;
@@ -346,22 +345,33 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
         console.error('PR61_RESTRICTED_ROLE_PERMISSION_SQL=' + formatSql(query));
       }
     };
-    const wrapClient = (client) => {
-      const clientQuery = client.query;
-      client.query = function tracedClientQuery(...args) {
-        return clientQuery.apply(this, args).catch((error) => {
-          traceQuery(args[0], error);
-          throw error;
-        });
+    const wrapQuery = (target) => {
+      const queryMethod = target.query;
+      target.query = function tracedQuery(...args) {
+        const callbackIndex = args.findIndex((arg) => typeof arg === 'function');
+        if (callbackIndex >= 0) {
+          const callback = args[callbackIndex];
+          args[callbackIndex] = function tracedCallback(error, ...results) {
+            traceQuery(args[0], error);
+            return callback.call(this, error, ...results);
+          };
+          return queryMethod.apply(this, args);
+        }
+        const result = queryMethod.apply(this, args);
+        return result && typeof result.catch === 'function'
+          ? result.catch((error) => {
+            traceQuery(args[0], error);
+            throw error;
+          })
+          : result;
       };
+      return () => { target.query = queryMethod; };
+    };
+    const wrapClient = (client) => {
+      wrapQuery(client);
       return client;
     };
-    appPool.query = function tracedPoolQuery(...args) {
-      return originalQuery.apply(this, args).catch((error) => {
-        traceQuery(args[0], error);
-        throw error;
-      });
-    };
+    const restorePoolQuery = wrapQuery(appPool);
     appPool.connect = function tracedPoolConnect(...args) {
       const callbackIndex = args.findIndex((arg) => typeof arg === 'function');
       if (callbackIndex >= 0) {
@@ -372,7 +382,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       return originalConnect.apply(this, args).then(wrapClient);
     };
     restorePermissionQueryTrace = () => {
-      appPool.query = originalQuery;
+      restorePoolQuery();
       appPool.connect = originalConnect;
     };
     await schemaReady;
