@@ -355,6 +355,12 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     assert.equal(progress.body.aiInsight.status, 'generated');
     assert.ok(progress.body.aiInsight.insight.strengths.length > 0);
     assert.ok(progress.body.aiInsight.insight.weaknesses.length > 0);
+    const studentProgressList = await json(base, '/api/students/progress', { token: adminToken });
+    assert.equal(studentProgressList.status, 200, 'Student Progress analytics listing must pass under the restricted role');
+    assert.ok(studentProgressList.body.length >= 1);
+    const analyticsOverview = await json(base, '/api/analytics/overview', { token: adminToken });
+    assert.equal(analyticsOverview.status, 200, 'analytics overview must pass under the restricted role');
+    assert.ok(analyticsOverview.body.studentCount >= 1);
 
     const refresh = await json(base, '/api/student-progress/' + student + '/ai-insight', {
       method: 'POST', token: adminToken, body: { refresh: true },
