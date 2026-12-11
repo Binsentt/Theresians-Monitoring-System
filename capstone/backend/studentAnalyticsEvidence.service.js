@@ -27,9 +27,8 @@ async function loadStudentEvidenceRows(progressRows, queryClient) {
   const studentIds = [...new Set(rows.map((row) => Number(row.student_id)))];
   const results = await queryClient.query(
       `SELECT gr.resolved_student_id, gr.id, gr.question_id, gr.math_topic, gr.difficulty, gr.current_map,
-              gr.map_id, gr.canonical_quest_id, gr.canonical_task_id, gr.quest_graph_version,
-              gr.canonical_battle_id, gr.canonical_milestone_id,
-              gr.result_event_id, gr.session_id, gr.percentage, gr.score,
+              gr.map_id, gr.canonical_task_id, gr.quest_graph_version,
+              gr.canonical_battle_id, gr.result_event_id, gr.session_id, gr.score,
               gr.total_items, gr.played_at, gr.question_set_id,
               lf.topic_id AS canonical_topic_id,
               lf.grade_level AS canonical_grade_level,
@@ -40,7 +39,7 @@ async function loadStudentEvidenceRows(progressRows, queryClient) {
               result_question.math_topic AS exact_question_math_topic,
               question_topics.topic_ids AS question_topic_ids,
               question_topics.math_topics AS question_math_topics,
-              gr.question_presented_at, gr.answer_submitted_at, gr.response_time_seconds
+              gr.response_time_seconds
        FROM public.game_results gr
        JOIN public.accounts student ON student.id = gr.resolved_student_id
        LEFT JOIN public.playtime_sessions result_session
@@ -88,13 +87,11 @@ async function loadStudentEvidenceRows(progressRows, queryClient) {
       [studentIds]
     );
   const milestones = await queryClient.query(
-    `SELECT student_id, milestone_id, map_id, weight, learning_cycle_version,
-           telemetry_contract_version, quest_graph_version, canonical_quest_id,
-           canonical_task_id, canonical_milestone_id, player_facing,
-           completed_at, source_activity_event_id
+    `SELECT student_id, milestone_id, map_id, learning_cycle_version,
+           canonical_task_id, canonical_milestone_id, player_facing, completed_at
        FROM public.student_quest_milestones
        WHERE student_id = ANY($1::INTEGER[])
-       ORDER BY completed_at ASC, id ASC`,
+       ORDER BY completed_at ASC, student_id ASC, milestone_id ASC, canonical_milestone_id ASC`,
     [studentIds]
   );
   const activities = await queryClient.query(

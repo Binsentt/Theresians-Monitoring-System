@@ -4,7 +4,9 @@ on:
   push:
     branches:
       - recovery/pr37-ci-20261206
+      - codex/pr61-runtime-privilege-correction-20261211
     paths:
+      - 'capstone/**'
       - '.github/workflows/frontend-node20-pr.yml'
       - '.github/workflows/backend-network-isolated.yml'
   pull_request:

@@ -12,7 +12,7 @@ async function assertSyntheticDatabase(pool, databaseUrl) {
   try { parsed = new URL(databaseUrl); } catch { throw new Error('a loopback synthetic PostgreSQL URL is required'); }
   const databaseName = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
   const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsed.hostname.toLowerCase());
-  const allowedDatabase = /^tq_(?:backend|archived_progress|game_metrics|auth_recovery|screen_time|parent_route|startup_safety)_test_ci$/i.test(databaseName);
+  const allowedDatabase = /^tq_(?:backend|archived_progress|game_metrics|auth_recovery|screen_time|parent_route|startup_safety|student_analytics_runtime)_test_ci$/i.test(databaseName);
   const sentinel = process.env.TQ_DISPOSABLE_DB_SENTINEL || '';
   if (!['postgres:', 'postgresql:'].includes(parsed.protocol) || !loopback || !allowedDatabase
       || parsed.search || parsed.hash || !/^[a-f0-9]{48}$/i.test(sentinel)) {
