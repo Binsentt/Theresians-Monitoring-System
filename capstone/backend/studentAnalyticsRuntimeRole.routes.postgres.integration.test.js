@@ -232,7 +232,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       'temporary_password_issued_at','temporary_password_expires_at','session_version','game_student_id',
       'current_learning_cycle_started_at','current_learning_cycle_version','progress_archived_at',
       'progress_archived_by','progress_archive_reason','grade_level','section','created_at','mobile_number',
-      'address','birthday','gender','status','first_name','last_name','middle_initial','employee_id',
+      'address','birthday','gender','status','first_name','last_name','middle_initial','employee_id','screen_time_reset_at',
     ]);
     await grant('SELECT', 'game_results', [
       'canonical_task_id','difficulty','grade_level','id','is_unlinked','math_topic','parent_id','played_at',
@@ -440,7 +440,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       method: 'POST',
       body: { parent_id: parentCode, student_id: studentCode, student_name: 'Synthetic Student' },
     });
-    assert.equal(lease.status, 201, 'Android playtime start must pass under the restricted role');
+    assert.equal(lease.status, 201, 'Android playtime start must pass under the restricted role; response=' + JSON.stringify(lease.body));
     assert.equal(lease.body.can_play, true);
     const save = await json(base, '/api/game/result', {
       method: 'POST',
