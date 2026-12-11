@@ -5,35 +5,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const jwt = require('jsonwebtoken');
-const { Pool, Client } = require('pg');
-const originalClientQuery = Client.prototype.query;
-const traceRestrictedRoleFailure = (sql, error) => {
-  if (global.__pr61RestrictedRoleTraceStage && error?.code === '42501') {
-    const safeSql = String(sql || '').replace(/\s+/g, ' ').trim();
-    process.stderr.write('[PR61_RESTRICTED_ROLE_TRACE] stage=' +
-      global.__pr61RestrictedRoleTraceStage + ' sql=' + safeSql + '\n');
-  }
-};
-Client.prototype.query = function (...args) {
-  const query = args[0];
-  const sql = typeof query === 'string' ? query : query?.text || '';
-  const callbackIndex = args.findIndex((argument, index) => index > 0 && typeof argument === 'function');
-  if (callbackIndex >= 0) {
-    const callback = args[callbackIndex];
-    args[callbackIndex] = function (error, ...results) {
-      traceRestrictedRoleFailure(sql, error);
-      return callback.call(this, error, ...results);
-    };
-  }
-  const result = originalClientQuery.apply(this, args);
-  if (callbackIndex < 0 && result && typeof result.catch === 'function') {
-    return result.catch((error) => {
-      traceRestrictedRoleFailure(sql, error);
-      throw error;
-    });
-  }
-  return result;
-};
+const { Pool } = require('pg');
 const { applySyntheticTestSchema, assertSyntheticDatabase } = require('./testSupport/applySyntheticTestSchema');
 const { PLAYER_FACING_TASKS, QUEST_GRAPH_VERSION } = require('./questGraph.utils');
 
@@ -89,7 +61,6 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     const headers = {};
     if (options.token) headers.Authorization = 'Bearer ' + options.token;
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-    global.__pr61RestrictedRoleTraceStage = (options.method || 'GET') + ' ' + route;
     const response = await fetch(base + route, {
       method: options.method || 'GET',
       headers,
@@ -98,7 +69,6 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     const raw = await response.text();
     let body = null;
     try { body = raw ? JSON.parse(raw) : null; } catch { body = { raw: raw.slice(0, 200) }; }
-    delete global.__pr61RestrictedRoleTraceStage;
     return { status: response.status, body };
   };
 
@@ -425,12 +395,10 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     const lessons = await json(base, '/api/learning-files', { token: teacherToken });
     assert.equal(lessons.status, 200, 'Lesson Management listing must pass under the restricted role');
     assert.ok(lessons.body.some((entry) => entry.id === fileId));
-    global.__pr61RestrictedRoleTraceStage = 'fixed-question-write';
     const fixedQuestion = await json(base, '/api/learning-files/' + draftFileId + '/questions', {
       method: 'POST', token: teacherToken,
       body: { question: 'Synthetic fixed question', options: ['1','2','3','4'], correct_answer: '4', topic_id: 'basic_addition', math_topic: 'Basic Addition' },
     });
-    delete global.__pr61RestrictedRoleTraceStage;
     assert.equal(fixedQuestion.status, 201, 'Fixed Question management write must pass under the restricted role; response=' + JSON.stringify(fixedQuestion.body));
     const gameQuestions = await json(base, '/api/game/questions?grade=Grade%201&difficulty=Easy');
     assert.equal(gameQuestions.status, 200, 'Android question retrieval must pass under the restricted role; response=' + JSON.stringify(gameQuestions.body));
@@ -502,8 +470,6 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     assert.ok(persisted.rows[0].activities >= 1);
     assert.equal(persisted.rows[0].insights, 1);
   } finally {
-    delete global.__pr61RestrictedRoleTraceStage;
-    Client.prototype.query = originalClientQuery;
     if (appServer) await new Promise((resolve) => appServer.close(resolve));
     if (appPool) await appPool.end().catch(() => {});
     if (aiService && originalAiResolver) aiService.resolveStudentAiInsight = originalAiResolver;
