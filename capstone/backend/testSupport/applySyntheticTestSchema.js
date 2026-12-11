@@ -362,6 +362,12 @@ const applySyntheticTestSchema = async (pool, databaseUrl) => {
       uploaded_by INTEGER REFERENCES public.accounts(id) ON DELETE SET NULL,
       uploaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );`);
+    // Mirror migration 014's approval fields in this disposable schema without running migrations.
+    await pool.query("ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS approval_status VARCHAR(32) NOT NULL DEFAULT 'review_required'");
+    await pool.query('ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ');
+    await pool.query('ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS approved_by INTEGER REFERENCES public.accounts(id) ON DELETE SET NULL');
+    await pool.query('ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS approved_content_fingerprint VARCHAR(64)');
+    await pool.query("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conname = 'learning_files_approval_status_check' AND conrelid = 'public.learning_files'::regclass) THEN ALTER TABLE public.learning_files ADD CONSTRAINT learning_files_approval_status_check CHECK (approval_status IN ('review_required', 'approved', 'legacy_active')); END IF; END $$");
     await pool.query('ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS file_size BIGINT');
     await pool.query('ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS difficulty VARCHAR(20)');
     await pool.query('ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS topic_id VARCHAR(100)');

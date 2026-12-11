@@ -84,6 +84,8 @@ test('Student Analytics evidence SQL runs under the exact restricted SELECT mani
       );
       CREATE TABLE public.game_results (
         id INTEGER PRIMARY KEY,
+        parent_id TEXT,
+        student_name TEXT,
         resolved_student_id INTEGER NOT NULL REFERENCES public.accounts(id),
         grade_level TEXT,
         question_id INTEGER REFERENCES public.questions(id),
@@ -98,9 +100,12 @@ test('Student Analytics evidence SQL runs under the exact restricted SELECT mani
         session_id TEXT,
         score INTEGER,
         total_items INTEGER,
+        percentage NUMERIC,
         played_at TIMESTAMPTZ,
+        playtime_session_id INTEGER,
         question_set_id INTEGER REFERENCES public.learning_files(id),
-        response_time_seconds INTEGER
+        response_time_seconds INTEGER,
+        is_unlinked BOOLEAN NOT NULL DEFAULT true
       );
       CREATE TABLE public.playtime_sessions (
         id INTEGER PRIMARY KEY,
