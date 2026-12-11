@@ -177,7 +177,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       "INSERT INTO public.learning_files (title,file_name,file_url,grade_level,difficulty,topic_id,math_topic,file_type," +
       "subject,published,source,uploaded_by,file_size,generation_status,publish_status,content_role,approval_status," +
       "approved_at,approved_by) VALUES ('Synthetic Subtraction Set','synthetic-subtraction.pdf','/synthetic-subtraction.pdf'," +
-      "'Grade 1','Easy','subtraction','Subtraction','fixed_questions','Mathematics',true,'fixed',$1,512,'complete','active'," +
+      "'Grade 1','Easy','subtraction','Subtraction','fixed_questions','Mathematics',false,'fixed',$1,512,'complete','staged'," +
       "'question_set','approved',NOW(),$1) RETURNING id",
       [teacher]
     )).rows[0].id;
@@ -432,7 +432,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     delete global.__pr61RestrictedRoleTraceStage;
     assert.equal(fixedQuestion.status, 201, 'Fixed Question management write must pass under the restricted role; response=' + JSON.stringify(fixedQuestion.body));
     const gameQuestions = await json(base, '/api/game/questions?grade=Grade%201&difficulty=Easy');
-    assert.equal(gameQuestions.status, 200, 'Android question retrieval must pass under the restricted role');
+    assert.equal(gameQuestions.status, 200, 'Android question retrieval must pass under the restricted role; response=' + JSON.stringify(gameQuestions.body));
     assert.equal(gameQuestions.body.questions.length, 5);
     assert.equal(gameQuestions.body.availability.available, true);
 
