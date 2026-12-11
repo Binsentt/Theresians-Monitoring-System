@@ -230,6 +230,11 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       'map_id','milestone_id','player_facing','quest_graph_version','source_activity_event_id',
       'student_id','telemetry_contract_version','weight',
     ]);
+    // Match the already-approved production runtime grant used by writeAdminAuditLog.
+    await grant('INSERT', 'admin_audit_logs', [
+      'action','admin_account_id','admin_name','after_metadata','before_metadata','created_at',
+      'operation_type','reason','target_account_id','target_user',
+    ]);
     await grant('INSERT', 'activity_logs', [
       'activity_description','activity_event_id','activity_timestamp','actor_account_id','canonical_activity_id',
       'canonical_milestone_id','canonical_quest_id','canonical_task_id','completed_at','created_at','current_map',
@@ -389,7 +394,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       method: 'POST', token: teacherToken,
       body: { question: 'Synthetic fixed question', options: ['1','2','3','4'], correct_answer: '4', topic_id: 'basic_addition', math_topic: 'Basic Addition' },
     });
-    assert.equal(fixedQuestion.status, 201, 'Fixed Question management write must pass under the restricted role');
+    assert.equal(fixedQuestion.status, 201, 'Fixed Question management write must pass under the restricted role; response=' + JSON.stringify(fixedQuestion.body));
     const gameQuestions = await json(base, '/api/game/questions?grade=Grade%201&difficulty=Easy');
     assert.equal(gameQuestions.status, 200, 'Android question retrieval must pass under the restricted role');
     assert.equal(gameQuestions.body.questions.length, 5);
