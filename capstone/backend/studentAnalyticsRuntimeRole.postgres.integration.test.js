@@ -97,7 +97,7 @@ test('Student Analytics evidence SQL runs under the exact restricted SELECT mani
         quest_graph_version TEXT,
         canonical_battle_id TEXT,
         result_event_id TEXT,
-        session_id TEXT,
+        session_id BIGINT,
         score INTEGER,
         total_items INTEGER,
         percentage NUMERIC,

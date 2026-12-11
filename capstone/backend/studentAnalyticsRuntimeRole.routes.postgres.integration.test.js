@@ -173,7 +173,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
         "telemetry_contract_version,quest_graph_version,session_id,map_id,canonical_quest_id,canonical_task_id," +
         "canonical_battle_id,canonical_milestone_id,question_presented_at,answer_submitted_at,response_time_seconds,question_id) " +
         "VALUES ($1,'Synthetic Student',$2,'Grade 1','Easy',$3,$4,1,$4*100,$5,$6,NULL,false,'Synthetic Map',$7," +
-        "'2.0',$8,NULL,'pinehill','oakleaf',$9,'bandits',$10,NOW(),10+$4,$11)",
+        "'2.0',$8,NULL,'pinehill','oakleaf',$9,'bandits',$10,NOW(),NOW(),10+$4,$11)",
         [parent, student, topic, score, playedAt, questionSetId, 'pr61-synthetic-result-' + (index + 1),
           QUEST_GRAPH_VERSION, PLAYER_FACING_TASKS[0], playedAt, questionId]
       );
