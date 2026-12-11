@@ -187,14 +187,14 @@ test('Student Analytics evidence SQL runs under the exact restricted SELECT mani
     await bootstrap.query(`
       INSERT INTO public.accounts (id, name, role, grade_level) VALUES (7, 'Synthetic Learner', 'Student', 'Grade 1');
       INSERT INTO public.learning_files (id, grade_level, difficulty, topic_id, math_topic)
-      VALUES (41, 'Grade 1', 'Easy', 'addition', 'Addition');
+      VALUES (41, 'Grade 1', 'Easy', 'basic_addition', 'Basic Addition');
       INSERT INTO public.questions (id, learning_file_id, topic_id, math_topic)
-      VALUES (51, 41, 'addition', 'Addition');
+      VALUES (51, 41, 'basic_addition', 'Basic Addition');
       INSERT INTO public.game_results
         (id, resolved_student_id, question_id, math_topic, difficulty, current_map, map_id,
          canonical_task_id, quest_graph_version, result_event_id, score, total_items, played_at,
          question_set_id, response_time_seconds)
-      VALUES (61, 7, 51, 'Addition', 'Easy', 'Synthetic Map', 'pinehill', '${topicTask}',
+      VALUES (61, 7, 51, 'Basic Addition', 'Easy', 'Synthetic Map', 'pinehill', '${topicTask}',
               '${QUEST_GRAPH_VERSION}', 'synthetic-event-61', 1, 1, NOW(), 41, 14);
       INSERT INTO public.student_quest_milestones
         (id, student_id, milestone_id, map_id, learning_cycle_version, canonical_task_id,
@@ -234,7 +234,7 @@ test('Student Analytics evidence SQL runs under the exact restricted SELECT mani
     }, runtime);
     assert.equal(evidence.length, 1);
     assert.equal(evidence[0].quizSessions.length, 1);
-    assert.equal(evidence[0].metrics.topicPerformance[0]?.topicId, 'addition');
+    assert.equal(evidence[0].metrics.topicPerformance[0]?.topicId, 'basic_addition');
     assert.equal(evidence[0].metrics.mapBreakdown['Synthetic Map']?.totalQuestions, 1);
     assert.equal(evidence[0].completedMilestones[0]?.map_id, 'pinehill');
     assert.ok(evidence[0].completedMilestones[0]?.completed_at);

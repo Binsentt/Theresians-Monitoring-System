@@ -123,14 +123,14 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       "INSERT INTO public.learning_files (title,file_name,file_url,grade_level,difficulty,topic_id,math_topic,file_type," +
       "subject,published,source,uploaded_by,file_size,generation_status,publish_status,content_role,approval_status," +
       "approved_at,approved_by) VALUES ('Synthetic Addition Set','synthetic-addition.pdf','/synthetic-addition.pdf'," +
-      "'Grade 1','Easy','addition','Addition','fixed_questions','Mathematics',true,'fixed',$1,512,'complete','active'," +
+      "'Grade 1','Easy','basic_addition','Basic Addition','fixed_questions','Mathematics',true,'fixed',$1,512,'complete','active'," +
       "'question_set','approved',NOW(),$1) RETURNING id",
       [teacher]
     )).rows[0].id;
     const draftFileId = (await admin.query(
       "INSERT INTO public.learning_files (title,file_name,file_url,grade_level,difficulty,topic_id,math_topic,file_type," +
       "subject,published,source,uploaded_by,file_size,generation_status,publish_status,content_role) VALUES " +
-      "('Synthetic Draft Set','synthetic-draft.pdf','/synthetic-draft.pdf','Grade 1','Easy','addition','Addition'," +
+      "('Synthetic Draft Set','synthetic-draft.pdf','/synthetic-draft.pdf','Grade 1','Easy','basic_addition','Basic Addition'," +
       "'fixed_questions','Mathematics',false,'fixed',$1,128,'complete','staged','question_set') RETURNING id",
       [teacher]
     )).rows[0].id;
@@ -138,7 +138,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     for (let index = 0; index < 5; index += 1) {
       const question = await admin.query(
         "INSERT INTO public.questions (learning_file_id,question,options,correct_answer,grade_level,difficulty," +
-        "math_topic,source,published,topic_id) VALUES ($1,$2,$3::jsonb,'4','Grade 1','Easy','Addition','synthetic',true,'addition') RETURNING id",
+        "math_topic,source,published,topic_id) VALUES ($1,$2,$3::jsonb,'4','Grade 1','Easy','Basic Addition','synthetic',true,'basic_addition') RETURNING id",
         [fileId, 'Synthetic addition question ' + (index + 1), JSON.stringify(['1','2','3','4'])]
       );
       questionIds.push(question.rows[0].id);
@@ -162,7 +162,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     }
     for (let index = 0; index < 9; index += 1) {
       const isAddition = index < 5;
-      const topic = isAddition ? 'Addition' : 'Subtraction';
+      const topic = isAddition ? 'Basic Addition' : 'Subtraction';
       const score = isAddition ? 1 : 0;
       const playedAt = new Date(Date.now() - (9 - index) * 60000).toISOString();
       const questionSetId = isAddition ? fileId : subtractionFileId;
@@ -188,8 +188,8 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       "INSERT INTO public.student_quest_milestones (student_id,milestone_id,map_id,weight,learning_cycle_version," +
       "canonical_task_id,canonical_milestone_id,player_facing,completed_at,telemetry_contract_version," +
       "quest_graph_version,canonical_quest_id,source_activity_event_id) " +
-      "VALUES ($1,$2,'pinehill',1,0,$2,'tutorial.complete',true,NOW(),'2.0',$3,'oakleaf','seed-tutorial')",
-      [student, PLAYER_FACING_TASKS[0], QUEST_GRAPH_VERSION]
+      "VALUES ($1,$2,'pinehill',1,0,$4,'tutorial.complete',true,NOW(),'2.0',$3,'oakleaf','seed-tutorial')",
+      [student, PLAYER_FACING_TASKS[0], QUEST_GRAPH_VERSION, PLAYER_FACING_TASKS[0]]
     );
 
     await admin.query('CREATE ROLE ' + role + ' LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT');
@@ -377,7 +377,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     assert.equal(quizzes.body.data.length, 9);
     const topics = await json(base, '/api/parent/children/' + student + '/topics', { token: parentToken });
     assert.equal(topics.status, 200);
-    assert.ok(topics.body.some((topic) => topic.math_topic === 'Addition'));
+    assert.ok(topics.body.some((topic) => topic.math_topic === 'Basic Addition'));
     assert.ok(topics.body.some((topic) => topic.math_topic === 'Subtraction'));
     const denied = await json(base, '/api/student-progress/' + unrelatedStudent, { token: parentToken });
     assert.equal(denied.status, 403, 'Parent access must remain limited to linked Students');
@@ -387,7 +387,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     assert.ok(lessons.body.some((entry) => entry.id === fileId));
     const fixedQuestion = await json(base, '/api/learning-files/' + draftFileId + '/questions', {
       method: 'POST', token: teacherToken,
-      body: { question: 'Synthetic fixed question', options: ['1','2','3','4'], correct_answer: '4', topic_id: 'addition', math_topic: 'Addition' },
+      body: { question: 'Synthetic fixed question', options: ['1','2','3','4'], correct_answer: '4', topic_id: 'basic_addition', math_topic: 'Basic Addition' },
     });
     assert.equal(fixedQuestion.status, 201, 'Fixed Question management write must pass under the restricted role');
     const gameQuestions = await json(base, '/api/game/questions?grade=Grade%201&difficulty=Easy');
