@@ -834,6 +834,7 @@ test('explicit Refresh AI Insight bypasses an unchanged current cache and stores
   });
   const refreshed = await resolveStudentAiInsight({
     ...base,
+    actorId: 2,
     forceRefresh: true,
     generateInsight: async () => {
       providerCalls += 1;
@@ -851,8 +852,11 @@ test('explicit Refresh AI Insight bypasses an unchanged current cache and stores
   assert.equal(initial.status, 'generated');
   assert.equal(refreshed.status, 'regenerated');
   assert.equal(refreshed.insight.performance_insight, 'Manually refreshed analysis.');
-  const upsert = harness.calls.find(({ sql }) => sql.includes('insert into public.student_ai_insights'));
+  const upsert = harness.calls.filter(({ sql }) => sql.includes('insert into public.student_ai_insights')).at(-1);
   assert.match(upsert.sql, /generated_at = greatest\(clock_timestamp\(\), existing\.generated_at \+ interval '1 millisecond'\)/);
+  assert.match(upsert.sql, /generated_by = \$4/);
+  assert.doesNotMatch(upsert.sql, /generated_by = excluded\.generated_by/i);
+  assert.equal(upsert.params[3], 2, 'refresh persists the authenticated actor through the existing bound value');
   assert.equal(reused.status, 'cached');
   assert.equal(reused.insight.performance_insight, 'Manually refreshed analysis.');
   assert.equal(providerCalls, 2);

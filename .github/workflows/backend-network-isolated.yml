@@ -6,6 +6,7 @@ on:
       - codex/student-progress-child-progress-ai-refresh-20261031
       - main
       - recovery/pr37-ci-20261206
+      - codex/pr61-runtime-privilege-correction-20261211
     paths:
       - '.github/workflows/backend-network-isolated.yml'
       - '.github/workflows/frontend-node20-pr.yml'
@@ -33,7 +34,7 @@ concurrency:
 
 jobs:
   backend:
-    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/codex/student-progress-child-progress-ai-refresh-20261031' || github.ref == 'refs/heads/codex/read-only-startup-schema-safety-20261105' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/recovery/pr37-ci-20261206' }}
+    if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/codex/student-progress-child-progress-ai-refresh-20261031' || github.ref == 'refs/heads/codex/read-only-startup-schema-safety-20261105' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/recovery/pr37-ci-20261206' || github.ref == 'refs/heads/codex/pr61-runtime-privilege-correction-20261211' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -479,6 +480,7 @@ jobs:
             tq_website_session_migration_test_ci \
             tq_parent_route_test_ci \
             tq_student_progress_diagnostics_test_ci \
+            tq_student_analytics_runtime_test_ci \
             tq_startup_safety_test_ci \
             tq_tls_test_ci \
             tq_preflight_valid_test_ci \
@@ -506,6 +508,7 @@ jobs:
             tq_website_session_migration_test_ci \
             tq_parent_route_test_ci \
             tq_student_progress_diagnostics_test_ci \
+            tq_student_analytics_runtime_test_ci \
             tq_startup_safety_test_ci \
             tq_tls_test_ci \
             tq_preflight_valid_test_ci \
@@ -804,6 +807,35 @@ jobs:
           set -e
           echo "Per-file backend suite exit_code=$test_status"
           exit "$test_status"
+      - name: Verify Student Analytics SQL with restricted runtime role
+        id: student-analytics-runtime-postgres
+        timeout-minutes: 5
+        shell: bash
+        env:
+          TQ_DISPOSABLE_DB_SENTINEL: ${{ steps.start-postgres.outputs.sentinel }}
+          TQ_STUDENT_ANALYTICS_RUNTIME_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/tq_student_analytics_runtime_test_ci
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=5s 90s docker run --rm \
+            --network container:tq-backend-test-postgres \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            --pids-limit=128 \
+            --memory=1g \
+            --cpus=1 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=128m,mode=1777 \
+            --volume "$GITHUB_WORKSPACE/capstone/backend:/workspace/capstone/backend:ro" \
+            --volume "$RUNNER_TEMP/tq-backend-dependencies/node_modules:/backend-deps/node_modules:ro" \
+            --workdir /workspace/capstone/backend \
+            --user "$(id -u):$(id -g)" \
+            --env NODE_PATH=/backend-deps/node_modules \
+            --env NODE_ENV=test \
+            --env CI=true \
+            --env TQ_DISPOSABLE_DB_SENTINEL \
+            --env TQ_STUDENT_ANALYTICS_RUNTIME_TEST_DATABASE_URL \
+            --env PR61_RUNTIME_ROLE_TEST_REQUIRED=true \
+            node:20-bookworm node --test --test-concurrency=1 --test-reporter=tap studentAnalyticsRuntimeRole.postgres.integration.test.js studentAnalyticsRuntimeRole.routes.postgres.integration.test.js
       - name: Verify strict TLS and hostname against disposable PostgreSQL
         id: database-tls-postgres
         if: ${{ github.event_name == 'pull_request' || hashFiles('capstone/backend/database/databaseTlsPostgres.integration.test.js') != '' }}

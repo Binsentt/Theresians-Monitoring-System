@@ -12,7 +12,7 @@ async function assertSyntheticDatabase(pool, databaseUrl) {
   try { parsed = new URL(databaseUrl); } catch { throw new Error('a loopback synthetic PostgreSQL URL is required'); }
   const databaseName = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
   const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsed.hostname.toLowerCase());
-  const allowedDatabase = /^tq_(?:backend|archived_progress|game_metrics|auth_recovery|screen_time|parent_route|startup_safety)_test_ci$/i.test(databaseName);
+  const allowedDatabase = /^tq_(?:backend|archived_progress|game_metrics|auth_recovery|screen_time|parent_route|startup_safety|student_analytics_runtime)_test_ci$/i.test(databaseName);
   const sentinel = process.env.TQ_DISPOSABLE_DB_SENTINEL || '';
   if (!['postgres:', 'postgresql:'].includes(parsed.protocol) || !loopback || !allowedDatabase
       || parsed.search || parsed.hash || !/^[a-f0-9]{48}$/i.test(sentinel)) {
@@ -213,6 +213,9 @@ const applySyntheticTestSchema = async (pool, databaseUrl) => {
     await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS current_map TEXT');
     await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS actor_account_id INTEGER REFERENCES public.accounts(id) ON DELETE SET NULL');
     await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS activity_event_id TEXT');
+    // Mirror migration 012's event idempotency structure in the disposable schema.
+    await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS event_key TEXT');
+    await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS activity_logs_student_event_key_unique ON public.activity_logs(student_id, event_key) WHERE event_key IS NOT NULL');
     await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS canonical_activity_id TEXT');
     await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS map_id TEXT');
     await pool.query('ALTER TABLE public.activity_logs ADD COLUMN IF NOT EXISTS session_id TEXT');
@@ -362,6 +365,12 @@ const applySyntheticTestSchema = async (pool, databaseUrl) => {
       uploaded_by INTEGER REFERENCES public.accounts(id) ON DELETE SET NULL,
       uploaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );`);
+    // Mirror migration 014's approval fields in this disposable schema without running migrations.
+    await pool.query("ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS approval_status VARCHAR(32) NOT NULL DEFAULT 'review_required'");
+    await pool.query('ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ');
+    await pool.query('ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS approved_by INTEGER REFERENCES public.accounts(id) ON DELETE SET NULL');
+    await pool.query('ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS approved_content_fingerprint VARCHAR(64)');
+    await pool.query("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conname = 'learning_files_approval_status_check' AND conrelid = 'public.learning_files'::regclass) THEN ALTER TABLE public.learning_files ADD CONSTRAINT learning_files_approval_status_check CHECK (approval_status IN ('review_required', 'approved', 'legacy_active')); END IF; END $$");
     await pool.query('ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS file_size BIGINT');
     await pool.query('ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS difficulty VARCHAR(20)');
     await pool.query('ALTER TABLE public.learning_files ADD COLUMN IF NOT EXISTS topic_id VARCHAR(100)');
