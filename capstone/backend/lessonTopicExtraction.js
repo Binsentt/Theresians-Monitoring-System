@@ -19,9 +19,17 @@ const normalizeTopicMetadata = (value) => {
   if (value === null || value === undefined) return null;
   return String(value).trim();
 };
-const existingQuestionMatchesLessonSection = (question, section) => Boolean(question && section)
-  && normalizeTopicMetadata(question.topic_id) === normalizeTopicMetadata(section.topic_id)
-  && normalizeTopicMetadata(question.math_topic) === normalizeTopicMetadata(section.math_topic);
+const existingQuestionMatchesLessonSection = (question, section, { allowLegacyUnlinked = false } = {}) => {
+  if (!question || !section
+    || normalizeTopicMetadata(question.topic_id) !== normalizeTopicMetadata(section.topic_id)) return false;
+  const questionTopic = normalizeTopicMetadata(question.math_topic);
+  const sectionTopic = normalizeTopicMetadata(section.math_topic);
+  return questionTopic === sectionTopic
+    || (allowLegacyUnlinked
+      && normalizeTopicMetadata(section.topic_id) === null
+      && questionTopic === null
+      && Boolean(sectionTopic));
+};
 
 const LESSON_TOPIC_SYNONYMS = new Map([
   ['place_value_of_whole_numbers', ['whole number place value']],
@@ -199,7 +207,12 @@ const resolveLessonTopicSections = ({ lessonText, gradeLevel, difficulty } = {})
     if (heading) {
       if (active) rawSections.push(active);
       if (heading.kind === 'unknown' && !looksLikeScopeQualifiedTopicHeading(line)) {
-        active = { topic: null, heading: String(line || '').trim(), lines: [] };
+        active = {
+          topic: null,
+          heading: String(line || '').trim(),
+          headingLabel: String(heading.label || '').trim(),
+          lines: [],
+        };
         continue;
       }
       if (heading.kind !== 'valid') {
@@ -227,17 +240,22 @@ const resolveLessonTopicSections = ({ lessonText, gradeLevel, difficulty } = {})
   }
 
   const grouped = new Map();
-  rawSections.forEach(({ topic, heading, lines }) => {
+  rawSections.forEach(({ topic, heading, headingLabel, lines }) => {
     const sectionText = lines.join('\n').trim();
     if (!topic) {
       if (!sectionText || !isClearlyMathematicalContent(sectionText)) {
         throw new LessonTopicExtractionError('LESSON_TOPIC_UNKNOWN', 'The unlinked lesson section does not contain enough readable Mathematics evidence. Correct the heading or add clear mathematical lesson content.');
       }
+      const unlinkedLabel = String(headingLabel || '').trim();
+      if (!unlinkedLabel) {
+        throw new LessonTopicExtractionError('LESSON_TOPIC_UNKNOWN', 'Each unlinked Mathematics section needs a readable heading so its questions can remain distinguishable without a canonical topic link.');
+      }
+      const groupKey = `unlinked:${normalizeLabel(unlinkedLabel)}`;
       const unlinkedText = [heading, sectionText].filter(Boolean).join('\n');
-      const prior = grouped.get(null);
-      grouped.set(null, {
+      const prior = grouped.get(groupKey);
+      grouped.set(groupKey, {
         topic_id: null,
-        math_topic: null,
+        math_topic: unlinkedLabel,
         section_text: prior ? `${prior.section_text}\n\n${unlinkedText}` : unlinkedText,
       });
       return;
@@ -245,8 +263,9 @@ const resolveLessonTopicSections = ({ lessonText, gradeLevel, difficulty } = {})
     if (!sectionText) {
       throw new LessonTopicExtractionError('LESSON_TOPIC_SECTION_EMPTY', 'Each canonical topic heading must have lesson content beneath it.');
     }
-    const prior = grouped.get(topic.topic_id);
-    grouped.set(topic.topic_id, {
+    const groupKey = `topic:${topic.topic_id}`;
+    const prior = grouped.get(groupKey);
+    grouped.set(groupKey, {
       topic_id: topic.topic_id,
       math_topic: topic.display_label,
       section_text: prior ? `${prior.section_text}\n\n${sectionText}` : sectionText,
@@ -269,10 +288,19 @@ const allocateLessonQuestionTargets = ({ sections, questionCount, existingQuesti
     throw new LessonTopicExtractionError('LESSON_QUESTION_COUNT_BELOW_TOPIC_COUNT', `Question Count must be at least ${selectedSections.length} so every verified lesson topic is represented.`);
   }
 
-  const sectionIds = new Set(selectedSections.map((section) => section.topic_id));
-  const counts = selectedSections.map((section) => (Array.isArray(existingQuestions) ? existingQuestions : [])
-    .filter((question) => question?.topic_id === section.topic_id).length);
-  const priorTotal = (Array.isArray(existingQuestions) ? existingQuestions : []).length;
+  const savedQuestions = Array.isArray(existingQuestions) ? existingQuestions : [];
+  const allowLegacyUnlinked = selectedSections.length === 1
+    && normalizeTopicMetadata(selectedSections[0].topic_id) === null;
+  const unassignedExistingQuestion = savedQuestions.find((question) => !selectedSections.some((section) => (
+    existingQuestionMatchesLessonSection(question, section, { allowLegacyUnlinked })
+  )));
+  if (unassignedExistingQuestion) {
+    throw new LessonTopicExtractionError('LESSON_EXISTING_TOPIC_METADATA_INVALID', 'Saved questions cannot be assigned unambiguously to the detected lesson sections. Existing questions were preserved.');
+  }
+  const existingCounts = selectedSections.map((section) => savedQuestions
+    .filter((question) => existingQuestionMatchesLessonSection(question, section, { allowLegacyUnlinked })).length);
+  const counts = [...existingCounts];
+  const priorTotal = savedQuestions.length;
   if (priorTotal > total) {
     throw new LessonTopicExtractionError('LESSON_EXISTING_QUESTION_COUNT_EXCEEDS_TARGET', 'The saved question set already exceeds the requested question count. Existing questions were preserved.');
   }
@@ -280,17 +308,16 @@ const allocateLessonQuestionTargets = ({ sections, questionCount, existingQuesti
   for (let remaining = total - priorTotal; remaining > 0; remaining -= 1) {
     let targetIndex = -1;
     for (let index = 0; index < selectedSections.length; index += 1) {
-      if (!sectionIds.has(selectedSections[index].topic_id)) continue;
       if (targetIndex < 0 || counts[index] < counts[targetIndex]) targetIndex = index;
     }
     counts[targetIndex] += 1;
   }
 
   return selectedSections.map((section, index) => ({
-    topic_id: section.topic_id,
+    topic_id: section.topic_id ?? null,
+    math_topic: normalizeTopicMetadata(section.math_topic),
     target_count: counts[index],
-    existing_count: (Array.isArray(existingQuestions) ? existingQuestions : [])
-      .filter((question) => question?.topic_id === section.topic_id).length,
+    existing_count: existingCounts[index],
   }));
 };
 

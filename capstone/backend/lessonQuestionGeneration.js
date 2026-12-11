@@ -246,9 +246,8 @@ const parseGeneratedQuestions = (outputText, expectedCount) => {
   return questions;
 };
 
-const buildGenerationInput = ({ lessonText, title, gradeLevel, difficulty, mathTopic, questionCount, avoidQuestions = [] }) => {
+const buildGenerationInput = ({ lessonText, gradeLevel, difficulty, mathTopic, questionCount, avoidQuestions = [] }) => {
   const lesson = asTrimmedString(lessonText);
-  const fallbackTitle = asTrimmedString(title);
   if (!lesson) {
     throw new QuestionGenerationError('QUESTION_AI_EMPTY_LESSON', 'No readable lesson text was found for question generation.');
   }
@@ -266,7 +265,7 @@ const buildGenerationInput = ({ lessonText, title, gradeLevel, difficulty, mathT
       role: 'system',
       content: [{
         type: 'input_text',
-        text: 'You create age-appropriate mathematics multiple-choice questions. Use only the supplied lesson content for facts, methods, and examples. Do not include explanations, markdown, or extra fields. Every question must have exactly four distinct nonempty options. Every correct_answer must exactly match one options value.',
+        text: 'You create age-appropriate mathematics multiple-choice questions. Use only the supplied lesson content for facts, methods, and examples. Check that each correct answer is mathematically correct and can be derived from the supplied content. Do not include explanations, markdown, or extra fields. Every question must have exactly four distinct nonempty options. Every correct_answer must exactly match one options value.',
       }],
     },
     {
@@ -277,16 +276,18 @@ const buildGenerationInput = ({ lessonText, title, gradeLevel, difficulty, mathT
           `Create exactly ${questionCount} questions.`,
           `Grade: ${asTrimmedString(gradeLevel)}.`,
           `Difficulty: ${asTrimmedString(difficulty)}.`,
+          'Use Grade and Difficulty only to calibrate complexity; do not treat them as additional sources of lesson facts.',
+          'Prior questions are for de-duplication only and are not evidence or factual sources.',
+          'Only the readable lesson content below may support question facts, methods, examples, and answers.',
           ...(selectedMathTopic
             ? [
               `Selected canonical Mathematics topic: ${selectedMathTopic}.`,
               'Generate every question only about this selected topic, using only the supplied lesson material.',
             ]
-            : ['The lesson can cover multiple topics. Generate only from its readable material and do not introduce unrelated material.']),
+            : ['This Mathematics section is not linked to a canonical topic. Use only its supplied readable content; do not introduce unrelated topics or assign a canonical topic.']),
           ...(normalizedAvoidQuestions.length > 0
             ? [`Do not repeat or closely restate any of these previously generated questions:\n- ${normalizedAvoidQuestions.join('\n- ')}`]
             : []),
-          `Lesson title: ${fallbackTitle || 'Untitled lesson'}.`,
           'Lesson content:',
           lesson,
         ].join('\n'),
@@ -327,7 +328,7 @@ const generateLessonQuestions = async ({
   const boundedTimeoutMs = Number.isInteger(timeoutMs) && timeoutMs > 0
     ? timeoutMs
     : QUESTION_GENERATION_TIMEOUT_MS;
-  const input = buildGenerationInput({ lessonText, title, gradeLevel, difficulty, mathTopic, questionCount, avoidQuestions });
+  const input = buildGenerationInput({ lessonText, gradeLevel, difficulty, mathTopic, questionCount, avoidQuestions });
   const controller = new AbortController();
   const requestStartedAt = Date.now();
   const timeoutHandle = setTimeout(() => controller.abort(), boundedTimeoutMs);

@@ -72,6 +72,52 @@ test('Grade 4 Easy lesson accepts a same-grade topic listed under another regist
   assert.ok(questions.every((question) => question.options.filter((option) => option === question.correct_answer).length === 1));
 });
 
+test('unlinked Mathematics generation uses only its supplied section and keeps grade and difficulty as complexity controls', async () => {
+  const lessonSection = [
+    'Topic: Ratio Tables',
+    'To make an equivalent ratio, multiply both parts by the same number.',
+  ].join('\n');
+  let request;
+
+  const questions = await generateLessonQuestions({
+    lessonText: lessonSection,
+    title: 'Owner title not contained in source',
+    gradeLevel: 'Grade 4',
+    difficulty: 'Easy',
+    mathTopic: null,
+    questionCount: 1,
+    avoidQuestions: ['A prior generated question used only to avoid repetition.'],
+    apiKey: 'test-key',
+    fetchImpl: async (_url, options) => {
+      request = JSON.parse(options.body);
+      return {
+        ok: true,
+        json: async () => ({
+          output_text: JSON.stringify({
+            questions: [{
+              question: 'Which ratio is equivalent to 2:3 after multiplying both parts by 2?',
+              options: ['4:6', '4:3', '2:6', '3:4'],
+              correct_answer: '4:6',
+            }],
+          }),
+        }),
+      };
+    },
+  });
+
+  const requestText = request.input.find((item) => item.role === 'user').content[0].text;
+  assert.ok(requestText.includes(lessonSection));
+  assert.ok(requestText.includes('Grade: Grade 4.'));
+  assert.ok(requestText.includes('Difficulty: Easy.'));
+  assert.ok(requestText.includes('only to calibrate complexity'));
+  assert.ok(requestText.includes('not linked to a canonical topic'));
+  assert.ok(requestText.includes('Prior questions are for de-duplication only and are not evidence or factual sources.'));
+  assert.ok(requestText.includes('A prior generated question used only to avoid repetition.'));
+  assert.ok(!requestText.includes('Owner title not contained in source'));
+  assert.ok(!requestText.includes('Selected canonical Mathematics topic'));
+  assert.deepEqual(Object.keys(questions[0]).sort(), ['correct_answer', 'options', 'question']);
+});
+
 test('lesson generation fails with a configuration error before calling OpenAI when the server key is absent', async () => {
   let called = false;
 
@@ -851,7 +897,7 @@ test('unlinked lesson content stays unlinked while AI generation uses it as the 
     difficulty: 'Easy',
   });
   assert.equal(section.topic_id, null);
-  assert.equal(section.math_topic, null);
+  assert.equal(section.math_topic, 'Ratio Tables');
 
   const generated = Array.from({ length: 5 }, (_, index) => ({
     question: `Which equivalent ratio matches ${index + 1}:2?`,
@@ -864,7 +910,7 @@ test('unlinked lesson content stays unlinked while AI generation uses it as the 
     title: 'Synthetic ratios lesson',
     gradeLevel: 'Grade 6',
     difficulty: 'Easy',
-    mathTopic: section.math_topic,
+    mathTopic: section.topic_id ? section.math_topic : null,
     questionCount: 5,
     apiKey: 'test-key',
     fetchImpl: async (_url, options) => {
