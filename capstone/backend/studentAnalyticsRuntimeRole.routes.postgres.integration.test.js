@@ -46,7 +46,6 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
   let appPool = null;
   let aiService = null;
   let originalAiResolver = null;
-  let restorePermissionQueryTrace = () => {};
   const serverPath = require.resolve('./server');
   const dbPath = require.resolve('./database/db');
   const oldEnv = {
@@ -335,56 +334,6 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     delete require.cache[dbPath];
     const { app, schemaReady } = require('./server');
     appPool = require('./database/db');
-    const originalConnect = appPool.connect;
-    const formatSql = (query) => {
-      const text = typeof query === 'string' ? query : query?.text;
-      return typeof text === 'string' ? text.replace(/\s+/g, ' ').trim().slice(0, 500) : '[non-text query]';
-    };
-    const traceQuery = (query, error) => {
-      if (error?.code === '42501') {
-        console.error('PR61_RESTRICTED_ROLE_PERMISSION_SQL=' + formatSql(query));
-      }
-    };
-    const wrapQuery = (target) => {
-      const queryMethod = target.query;
-      target.query = function tracedQuery(...args) {
-        const callbackIndex = args.findIndex((arg) => typeof arg === 'function');
-        if (callbackIndex >= 0) {
-          const callback = args[callbackIndex];
-          args[callbackIndex] = function tracedCallback(error, ...results) {
-            traceQuery(args[0], error);
-            return callback.call(this, error, ...results);
-          };
-          return queryMethod.apply(this, args);
-        }
-        const result = queryMethod.apply(this, args);
-        return result && typeof result.catch === 'function'
-          ? result.catch((error) => {
-            traceQuery(args[0], error);
-            throw error;
-          })
-          : result;
-      };
-      return () => { target.query = queryMethod; };
-    };
-    const wrapClient = (client) => {
-      wrapQuery(client);
-      return client;
-    };
-    const restorePoolQuery = wrapQuery(appPool);
-    appPool.connect = function tracedPoolConnect(...args) {
-      const callbackIndex = args.findIndex((arg) => typeof arg === 'function');
-      if (callbackIndex >= 0) {
-        const callback = args[callbackIndex];
-        args[callbackIndex] = (error, client, release) => callback(error, client ? wrapClient(client) : client, release);
-        return originalConnect.apply(this, args);
-      }
-      return originalConnect.apply(this, args).then(wrapClient);
-    };
-    restorePermissionQueryTrace = () => {
-      restorePoolQuery();
-      appPool.connect = originalConnect;
-    };
     await schemaReady;
     appServer = await new Promise((resolve) => {
       const server = app.listen(0, '127.0.0.1', () => resolve(server));
@@ -511,7 +460,6 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     assert.ok(persisted.rows[0].activities >= 1);
     assert.equal(persisted.rows[0].insights, 1);
   } finally {
-    restorePermissionQueryTrace();
     if (appServer) await new Promise((resolve) => appServer.close(resolve));
     if (appPool) await appPool.end().catch(() => {});
     if (aiService && originalAiResolver) aiService.resolveStudentAiInsight = originalAiResolver;

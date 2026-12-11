@@ -276,7 +276,7 @@ async function resolveStudentAiInsight({
        ON CONFLICT (student_id) DO UPDATE
        SET input_fingerprint = EXCLUDED.input_fingerprint,
            insight = EXCLUDED.insight,
-           generated_by = EXCLUDED.generated_by,
+           generated_by = $4,
            generated_at = GREATEST(clock_timestamp(), existing.generated_at + INTERVAL '1 millisecond'),
            stale_at = NULL,
            updated_at = clock_timestamp()
