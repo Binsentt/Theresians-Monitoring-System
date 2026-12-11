@@ -1199,6 +1199,8 @@ test('lesson upload fails gracefully and persists a failed source record without
 
   let insertCalled = false;
   let failedStatusPersisted = false;
+  let failedStatusUpdateSql = null;
+  let failedStatusUpdateParams = null;
   let insertedLearningFileParams = null;
   setQueryHandler(async (sql, params) => {
     if (sql.startsWith('insert into public.learning_files')) {
@@ -1215,6 +1217,8 @@ test('lesson upload fails gracefully and persists a failed source record without
     }
     if (sql.startsWith('update public.learning_files') && sql.includes("generation_status = 'failed'")) {
       failedStatusPersisted = true;
+      failedStatusUpdateSql = sql;
+      failedStatusUpdateParams = params;
     }
     return emptyResult;
   });
@@ -1244,6 +1248,12 @@ test('lesson upload fails gracefully and persists a failed source record without
     'basic_addition',
   ]);
   assert.equal(failedStatusPersisted, true);
+  assert.deepEqual(failedStatusUpdateParams, [303, 'QUESTION_AI_NOT_CONFIGURED', 2, null]);
+  assert.deepEqual(
+    [...failedStatusUpdateSql.matchAll(/\$(\d+)/g)].map((match) => Number(match[1])).sort(),
+    [1, 2, 3, 4],
+    'the failure status query must use every bound parameter with contiguous PostgreSQL placeholders'
+  );
 });
 
 test('a failed AI generation key cannot replay, while a deliberate new key creates one new attempt', async (t) => {
