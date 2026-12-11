@@ -143,18 +143,39 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       );
       questionIds.push(question.rows[0].id);
     }
-    for (let index = 0; index < 5; index += 1) {
-      const score = index < 3 ? 1 : 0;
-      const playedAt = new Date(Date.now() - (5 - index) * 60000).toISOString();
+    const subtractionFileId = (await admin.query(
+      "INSERT INTO public.learning_files (title,file_name,file_url,grade_level,difficulty,topic_id,math_topic,file_type," +
+      "subject,published,source,uploaded_by,file_size,generation_status,publish_status,content_role,approval_status," +
+      "approved_at,approved_by) VALUES ('Synthetic Subtraction Set','synthetic-subtraction.pdf','/synthetic-subtraction.pdf'," +
+      "'Grade 1','Easy','subtraction','Subtraction','fixed_questions','Mathematics',true,'fixed',$1,512,'complete','active'," +
+      "'question_set','approved',NOW(),$1) RETURNING id",
+      [teacher]
+    )).rows[0].id;
+    const subtractionQuestionIds = [];
+    for (let index = 0; index < 4; index += 1) {
+      const question = await admin.query(
+        "INSERT INTO public.questions (learning_file_id,question,options,correct_answer,grade_level,difficulty," +
+        "math_topic,source,published,topic_id) VALUES ($1,$2,$3::jsonb,'4','Grade 1','Easy','Subtraction','synthetic',true,'subtraction') RETURNING id",
+        [subtractionFileId, 'Synthetic subtraction question ' + (index + 1), JSON.stringify(['1','2','3','4'])]
+      );
+      subtractionQuestionIds.push(question.rows[0].id);
+    }
+    for (let index = 0; index < 9; index += 1) {
+      const isAddition = index < 5;
+      const topic = isAddition ? 'Addition' : 'Subtraction';
+      const score = isAddition ? 1 : 0;
+      const playedAt = new Date(Date.now() - (9 - index) * 60000).toISOString();
+      const questionSetId = isAddition ? fileId : subtractionFileId;
+      const questionId = isAddition ? questionIds[index] : subtractionQuestionIds[index - 5];
       await admin.query(
         "INSERT INTO public.game_results (parent_id,student_name,resolved_student_id,grade_level,difficulty,math_topic," +
         "score,total_items,percentage,played_at,question_set_id,playtime_session_id,is_unlinked,current_map,result_event_id," +
         "telemetry_contract_version,quest_graph_version,session_id,map_id,canonical_quest_id,canonical_task_id," +
         "canonical_battle_id,canonical_milestone_id,question_presented_at,answer_submitted_at,response_time_seconds,question_id) " +
-        "VALUES ($1,'Synthetic Student',$2,'Grade 1','Easy','Addition',$3,1,$3*100,$4,$5,NULL,false,'Synthetic Map',$6," +
-        "'2.0',$7,NULL,'pinehill','oakleaf',$8,'bandits',$9,NOW(),10+$3,$10)",
-        [parent, student, score, playedAt, fileId, 'pr61-synthetic-result-' + (index + 1),
-          QUEST_GRAPH_VERSION, PLAYER_FACING_TASKS[0], playedAt, questionIds[index]]
+        "VALUES ($1,'Synthetic Student',$2,'Grade 1','Easy',$3,$4,1,$4*100,$5,$6,NULL,false,'Synthetic Map',$7," +
+        "'2.0',$8,NULL,'pinehill','oakleaf',$9,'bandits',$10,NOW(),10+$4,$11)",
+        [parent, student, topic, score, playedAt, questionSetId, 'pr61-synthetic-result-' + (index + 1),
+          QUEST_GRAPH_VERSION, PLAYER_FACING_TASKS[0], playedAt, questionId]
       );
     }
     await admin.query(
@@ -310,7 +331,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       }),
     });
     delete require.cache[serverPath];
-    delete require.cache(dbPath);
+    delete require.cache[dbPath];
     const { app, schemaReady } = require('./server');
     appPool = require('./database/db');
     await schemaReady;
@@ -347,10 +368,11 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     assert.equal(children.body.children[0].id, student);
     const quizzes = await json(base, '/api/parent/children/' + student + '/quizzes', { token: parentToken });
     assert.equal(quizzes.status, 200);
-    assert.equal(quizzes.body.data.length, 5);
+    assert.equal(quizzes.body.data.length, 9);
     const topics = await json(base, '/api/parent/children/' + student + '/topics', { token: parentToken });
     assert.equal(topics.status, 200);
-    assert.equal(topics.body[0].math_topic, 'Addition');
+    assert.ok(topics.body.some((topic) => topic.math_topic === 'Addition'));
+    assert.ok(topics.body.some((topic) => topic.math_topic === 'Subtraction'));
     const denied = await json(base, '/api/student-progress/' + unrelatedStudent, { token: parentToken });
     assert.equal(denied.status, 403, 'Parent access must remain limited to linked Students');
 
@@ -436,7 +458,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     if (appPool) await appPool.end().catch(() => {});
     if (aiService && originalAiResolver) aiService.resolveStudentAiInsight = originalAiResolver;
     delete require.cache[serverPath];
-    delete require.cache(dbPath);
+    delete require.cache[dbPath];
     if (oldEnv.databaseUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = oldEnv.databaseUrl;
     if (oldEnv.dbSsl === undefined) delete process.env.DB_SSL;

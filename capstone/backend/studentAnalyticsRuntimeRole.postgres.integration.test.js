@@ -85,6 +85,7 @@ test('Student Analytics evidence SQL runs under the exact restricted SELECT mani
       CREATE TABLE public.game_results (
         id INTEGER PRIMARY KEY,
         resolved_student_id INTEGER NOT NULL REFERENCES public.accounts(id),
+        grade_level TEXT,
         question_id INTEGER REFERENCES public.questions(id),
         math_topic TEXT,
         difficulty TEXT,
