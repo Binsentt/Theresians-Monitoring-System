@@ -115,6 +115,7 @@ const {
 const {
   LessonTopicExtractionError,
   allocateLessonQuestionTargets,
+  existingQuestionMatchesLessonSection,
   resolveLessonTopicSections,
 } = require('./lessonTopicExtraction');
 const {
@@ -5286,8 +5287,9 @@ const resolveLessonTopicPlan = ({
 
   const sectionById = new Map(sections.map((section) => [section.topic_id, section]));
   const invalidExistingQuestion = existingQuestions.find((question) => {
-    const section = sectionById.get(String(question?.topic_id || ''));
-    return !section || String(question?.math_topic || '').trim() !== section.math_topic;
+    const topicId = question?.topic_id == null ? null : String(question.topic_id);
+    const section = sectionById.get(topicId);
+    return !existingQuestionMatchesLessonSection(question, section);
   });
   if (invalidExistingQuestion) {
     throw new QuestionGenerationError(
@@ -5317,8 +5319,10 @@ const resolveLessonTopicPlan = ({
     targets,
     topicId: sections.length === 1 ? sections[0].topic_id : null,
     mathTopic: sections.length === 1 ? sections[0].math_topic : null,
-    documentTopic: sections.length > 1 ? sections.map((section) => section.math_topic).join(', ') : null,
-    fingerprintTopicId: sections.map((section) => section.topic_id).join(','),
+    documentTopic: sections.length > 1
+      ? sections.map((section) => section.math_topic).filter(Boolean).join(', ') || null
+      : null,
+    fingerprintTopicId: sections.map((section) => section.topic_id).filter(Boolean).join(','),
   };
 };
 
