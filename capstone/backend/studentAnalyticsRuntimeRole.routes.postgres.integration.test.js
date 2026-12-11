@@ -234,7 +234,8 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       'progress_archived_by','progress_archive_reason','grade_level','section','created_at','mobile_number',
       'address','birthday','gender','status','first_name','last_name','middle_initial','employee_id','screen_time_reset_at',
     ]);
-    await grant('SELECT', 'game_results', [
+    // Minimal approved UPDATE column required to lock the Student row during a game save.
+    await grant('UPDATE', 'accounts', ['current_learning_cycle_version']);    await grant('SELECT', 'game_results', [
       'canonical_task_id','difficulty','grade_level','id','is_unlinked','math_topic','parent_id','played_at',
       'playtime_session_id','question_set_id','resolved_student_id','result_event_id','score','session_id',
       'student_name','total_items',
@@ -459,7 +460,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
         response_time_seconds: 10, question_set_id: fileId, question_id: questionIds[0],
       },
     });
-    assert.equal(save.status, 201, 'Android game save must pass under the restricted role');
+    assert.equal(save.status, 201, 'Android game save must pass under the restricted role; response=' + JSON.stringify(save.body));
     assert.equal(save.body.resolved, true);
     const savedProgress = await json(base, '/api/game/progress', {
       method: 'POST',
