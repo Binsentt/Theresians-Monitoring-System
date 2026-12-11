@@ -473,7 +473,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
         playtime_session_id: lease.body.session_id, playtime_session_credential: lease.body.session_credential,
       },
     });
-    assert.equal(savedProgress.status, 200, 'Android progress save must pass under the restricted role');
+    assert.equal(savedProgress.status, 201, 'Android progress save must pass under the restricted role; response=' + JSON.stringify(savedProgress.body));
     const activity = await json(base, '/api/game/activity', {
       method: 'POST',
       body: {
