@@ -303,6 +303,7 @@ export default function LessonQuestionManager() {
   const [deletionReason, setDeletionReason] = useState('');
   const [deletionError, setDeletionError] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const deletionInFlightRef = useRef(false);
   const [selectedLessonSourceId, setSelectedLessonSourceId] = useState('');
   const [savingLessonSource, setSavingLessonSource] = useState(false);
   const pageSize = 10;
@@ -384,9 +385,11 @@ export default function LessonQuestionManager() {
       }
       setTrashFiles((await trashFilesRes.json()).map(normalizeManagedLearningFile));
       setStorageSummary(await storageRes.json());
+      return true;
     } catch (error) {
       console.error(error);
       showNotification('Unable to load lesson manager data.', 'error');
+      return false;
     } finally {
       if (initial) setLoading(false);
     }
@@ -951,13 +954,14 @@ export default function LessonQuestionManager() {
   };
 
   const confirmDeletion = async () => {
-    if (!pendingDeletion || deleting) return;
+    if (!pendingDeletion || deletionInFlightRef.current) return;
     const reason = String(deletionReason || '').trim();
     if (!reason) {
       setDeletionError('A deletion reason is required.');
       return;
     }
 
+    deletionInFlightRef.current = true;
     setDeleting(true);
     try {
       let response;
@@ -1006,8 +1010,27 @@ export default function LessonQuestionManager() {
         });
         data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Unable to empty Trash.');
-        showNotification('Trash emptied.');
-        await loadFilesAndFolders();
+        const refreshed = await loadFilesAndFolders();
+        const deletedCount = Array.isArray(data.deleted_file_ids) ? data.deleted_file_ids.length : 0;
+        const retainedItems = Array.isArray(data.retained_items) ? data.retained_items : [];
+        if (refreshed) {
+          if (retainedItems.length > 0) {
+            const reasonLabels = {
+              ACTIVE_QUESTION_SET_CANNOT_BE_DELETED: 'active in Game',
+              LESSON_GENERATION_IN_PROGRESS: 'question generation is still in progress',
+              QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE: 'has historical game results',
+              REUSABLE_SOURCE_STILL_REFERENCED: 'is used by a live question set',
+              TRASHED_DERIVATIVE_NOT_SELECTED: 'has a trashed generated set that was not selected',
+              TRASHED_DERIVATIVE_MUST_REMAIN: 'is required by another protected trashed set',
+            };
+            const details = retainedItems.map((item) => `${item.title || `Item ${item.file_id}`} (${reasonLabels[item.reason_code] || 'protected by existing references'})`);
+            const deletedLabel = `${deletedCount} eligible item${deletedCount === 1 ? '' : 's'} deleted`;
+            const retainedLabel = `${retainedItems.length} protected item${retainedItems.length === 1 ? ' remains' : 's remain'}`;
+            showNotification(`${deletedCount > 0 ? 'Trash partially emptied' : 'No Trash items were deleted'}. ${deletedLabel}; ${retainedLabel}: ${details.join('; ')}.`, 'error');
+          } else {
+            showNotification(`Trash emptied. ${deletedCount} item${deletedCount === 1 ? '' : 's'} permanently deleted.`);
+          }
+        }
       }
       setPendingDeletion(null);
       setDeletionReason('');
@@ -1016,6 +1039,7 @@ export default function LessonQuestionManager() {
       console.error(error);
       setDeletionError(error.message || 'Deletion failed.');
     } finally {
+      deletionInFlightRef.current = false;
       setDeleting(false);
     }
   };

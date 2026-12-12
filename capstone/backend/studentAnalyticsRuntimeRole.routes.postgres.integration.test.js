@@ -276,6 +276,9 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     await grant('UPDATE', 'learning_files', [
       'approval_status','approved_at','approved_by','approved_content_fingerprint','last_fetched_at',
     ]);
+    // This test-only role models the minimum table DELETE needed by the
+    // authenticated Empty Trash endpoint. Production grants remain separate.
+    await admin.query('GRANT DELETE ON TABLE public.questions, public.learning_files TO ' + role);
 
     await grant('UPDATE', 'activity_logs', [
       'activity_timestamp','current_quest','difficulty_level','quest_progress','save_status','total_play_time',
@@ -469,6 +472,31 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     assert.ok(persisted.rows[0].milestones >= 2);
     assert.ok(persisted.rows[0].activities >= 1);
     assert.equal(persisted.rows[0].insights, 1);
+
+    await admin.query('UPDATE public.learning_files SET deleted_at=NOW() WHERE id = ANY($1)', [[draftFileId, subtractionFileId]]);
+    const emptiedTrash = await json(base, '/api/learning-files/trash', {
+      method: 'DELETE', token: teacherToken,
+      body: { file_ids: [draftFileId, subtractionFileId], reason: 'Synthetic restricted-role Trash integration test.' },
+    });
+    assert.equal(emptiedTrash.status, 200, 'Empty Trash must execute under its isolated restricted role; response=' + JSON.stringify(emptiedTrash.body));
+    assert.deepEqual(emptiedTrash.body.deleted_file_ids, [draftFileId]);
+    assert.deepEqual(emptiedTrash.body.retained_items, [{
+      file_id: subtractionFileId,
+      title: 'Synthetic Subtraction Set',
+      reason_code: 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE',
+    }]);
+    const trashVerification = await admin.query(
+      'SELECT ' +
+      '(SELECT COUNT(*)::int FROM public.learning_files WHERE id=$1) AS deleted_file_count, ' +
+      '(SELECT COUNT(*)::int FROM public.questions WHERE learning_file_id=$1) AS deleted_question_count, ' +
+      '(SELECT COUNT(*)::int FROM public.learning_files WHERE id=$2 AND deleted_at IS NOT NULL) AS retained_file_count, ' +
+      '(SELECT COUNT(*)::int FROM public.game_results WHERE question_set_id=$2) AS retained_history_count',
+      [draftFileId, subtractionFileId]
+    );
+    assert.equal(trashVerification.rows[0].deleted_file_count, 0);
+    assert.equal(trashVerification.rows[0].deleted_question_count, 0);
+    assert.equal(trashVerification.rows[0].retained_file_count, 1);
+    assert.equal(Number(trashVerification.rows[0].retained_history_count), 4);
   } finally {
     if (appServer) await new Promise((resolve) => appServer.close(resolve));
     if (appPool) await appPool.end().catch(() => {});

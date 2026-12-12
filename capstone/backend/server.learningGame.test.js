@@ -1758,7 +1758,7 @@ test('Lesson source upload accepts a structurally valid DOCX and persists its co
   assert.equal(response.body.lessonSource.source_file_mime_type, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
 });
 
-test('lesson upload rejects missing topic headings even when the client submits a topic', async (t) => {
+test('lesson upload generates from readable Mathematics prose without a required heading or caller topic hint', async (t) => {
   const server = await listen();
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lesson-topic-missing-test-'));
@@ -1767,10 +1767,10 @@ test('lesson upload rejects missing topic headings even when the client submits 
   const uploadsBefore = new Set(fs.readdirSync(uploadsDir));
   const priorKey = process.env.OPENAI_API_KEY;
   const originalFetch = global.fetch;
-  let learningFileInserted = false;
-  fs.writeFileSync(tempPdf, '%PDF-1.4\nArithmetic lesson without a topic heading');
+  let learningFileInsertParams = null;
+  fs.writeFileSync(tempPdf, '%PDF-1.4\nCounting counters in groups');
   process.env.OPENAI_API_KEY = 'server-test-key';
-  parsedPdfText = 'Addition combines quantities using counters.';
+  parsedPdfText = 'A counter is a small object. Put one counter beside one more counter to make two counters. Add one more counter to two counters to make three counters.';
   nextUploadedFile = {
     path: tempPdf,
     originalname: 'untagged-lesson.pdf',
@@ -1791,7 +1791,7 @@ test('lesson upload rejects missing topic headings even when the client submits 
   };
   setQueryHandler(async (sql, params) => {
     if (sql.startsWith('insert into public.learning_files')) {
-      learningFileInserted = true;
+      learningFileInsertParams = params;
       return resultRows([{
         id: 302,
         grade_level: params[3],
@@ -1823,9 +1823,9 @@ test('lesson upload rejects missing topic headings even when the client submits 
 
   const response = await requestJson(baseUrl, '/api/learning-files/upload', {
     method: 'POST',
-    headers: { 'Idempotency-Key': 'missing-topic-heading-test' },
+    headers: { 'Idempotency-Key': 'unheaded-math-generation-test' },
     body: JSON.stringify({
-      title: 'Untitled arithmetic lesson',
+      title: 'Counters in Groups',
       grade_level: 'Grade 1',
       difficulty: 'Easy',
       topic_id: 'basic_addition',
@@ -1835,9 +1835,10 @@ test('lesson upload rejects missing topic headings even when the client submits 
     }),
   });
 
-  assert.equal(response.status, 422);
-  assert.equal(response.body.code, 'LESSON_TOPIC_HEADING_REQUIRED');
-  assert.equal(learningFileInserted, false);
+  assert.equal(response.status, 201);
+  assert.equal(response.body.learningFile.question_count, 2);
+  assert.equal(learningFileInsertParams[5], null);
+  assert.equal(learningFileInsertParams[6], null);
 });
 
 test('lesson upload generates exactly the requested staged questions through the server-side OpenAI call', async (t) => {
@@ -2770,7 +2771,7 @@ test('active question sets cannot be permanently deleted', async (t) => {
   assert.equal(destructiveDeleteCalled, false);
 });
 
-test('emptying trash validates every selected set before permanently deleting any of them', async (t) => {
+test('emptying trash deletes eligible sets and reports historically referenced sets that must remain', async (t) => {
   const server = await listen();
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   t.after(async () => {
@@ -2778,14 +2779,11 @@ test('emptying trash validates every selected set before permanently deleting an
     await close(server);
   });
 
-  let destructiveDeleteCalled = false;
-  let rollbackCalled = false;
+  const deletedQuestionSets = [];
+  let commitCalled = false;
   setQueryHandler(async (sql, params) => {
     if (sql === 'begin') return emptyResult;
-    if (sql === 'rollback') {
-      rollbackCalled = true;
-      return emptyResult;
-    }
+    if (sql === 'commit') { commitCalled = true; return emptyResult; }
     if (sql.includes('from public.learning_files') && sql.includes('id = any($1)') && sql.includes('for update')) {
       assert.deepEqual(params, [[44, 45]]);
       return resultRows([
@@ -2797,8 +2795,14 @@ test('emptying trash validates every selected set before permanently deleting an
       assert.deepEqual(params, [[44, 45]]);
       return resultRows([{ question_set_id: 45 }]);
     }
-    if (sql.startsWith('delete from public.questions') || sql.startsWith('delete from public.learning_files')) {
-      destructiveDeleteCalled = true;
+    if (sql.startsWith('delete from public.questions')) {
+      assert.deepEqual(params, [[44]]);
+      deletedQuestionSets.push(44);
+      return emptyResult;
+    }
+    if (sql.startsWith('delete from public.learning_files') && sql.includes('returning id, file_url')) {
+      assert.deepEqual(params, [44]);
+      return resultRows([{ id: 44, file_url: '/uploads/eligible.json' }]);
     }
     return emptyResult;
   });
@@ -2808,14 +2812,19 @@ test('emptying trash validates every selected set before permanently deleting an
     body: JSON.stringify({ file_ids: [44, 45], reason: 'Remove reviewed trash.' }),
   });
 
-  assert.equal(response.status, 409);
-  assert.equal(response.body.code, 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE');
-  assert.deepEqual(response.body.blocked_file_ids, [45]);
-  assert.equal(rollbackCalled, true);
-  assert.equal(destructiveDeleteCalled, false);
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.deleted_file_ids, [44]);
+  assert.deepEqual(response.body.retained_items, [{
+    file_id: 45,
+    title: 'Historical Set',
+    reason_code: 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE',
+  }]);
+  assert.equal(response.body.success, true);
+  assert.equal(commitCalled, true);
+  assert.deepEqual(deletedQuestionSets, [44]);
 });
 
-test('emptying trash blocks every selected target when one is still active', async (t) => {
+test('emptying trash preserves an active set while deleting unrelated eligible trash', async (t) => {
   const server = await listen();
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   t.after(async () => {
@@ -2823,17 +2832,23 @@ test('emptying trash blocks every selected target when one is still active', asy
     await close(server);
   });
 
-  let destructiveDeleteCalled = false;
-  setQueryHandler(async (sql) => {
-    if (sql === 'begin' || sql === 'rollback') return emptyResult;
+  const deletedQuestionSets = [];
+  setQueryHandler(async (sql, params) => {
+    if (sql === 'begin' || sql === 'commit') return emptyResult;
     if (sql.includes('from public.learning_files') && sql.includes('id = any($1)') && sql.includes('for update')) {
       return resultRows([
         { id: 44, title: 'Active Set', published: true, publish_status: 'active', deleted_at: '2026-09-01T00:00:00.000Z' },
         { id: 45, title: 'Other Trashed Set', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z' },
       ]);
     }
-    if (sql.startsWith('delete from public.questions') || sql.startsWith('delete from public.learning_files')) {
-      destructiveDeleteCalled = true;
+    if (sql.startsWith('delete from public.questions')) {
+      assert.deepEqual(params, [[45]]);
+      deletedQuestionSets.push(45);
+      return emptyResult;
+    }
+    if (sql.startsWith('delete from public.learning_files') && sql.includes('returning id, file_url')) {
+      assert.deepEqual(params, [45]);
+      return resultRows([{ id: 45, file_url: '/uploads/eligible.json' }]);
     }
     return emptyResult;
   });
@@ -2843,10 +2858,66 @@ test('emptying trash blocks every selected target when one is still active', asy
     body: JSON.stringify({ file_ids: [44, 45], reason: 'Remove reviewed trash.' }),
   });
 
-  assert.equal(response.status, 409);
-  assert.equal(response.body.code, 'ACTIVE_QUESTION_SET_CANNOT_BE_DELETED');
-  assert.deepEqual(response.body.blocked_file_ids, [44]);
-  assert.equal(destructiveDeleteCalled, false);
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.deleted_file_ids, [45]);
+  assert.deepEqual(response.body.retained_items, [{
+    file_id: 44,
+    title: 'Active Set',
+    reason_code: 'ACTIVE_QUESTION_SET_CANNOT_BE_DELETED',
+  }]);
+  assert.deepEqual(deletedQuestionSets, [45]);
+});
+
+test('emptying trash preserves a source required by a protected child and still removes unrelated eligible trash', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => {
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  setQueryHandler(async (sql, params) => {
+    if (sql === 'begin' || sql === 'commit') return emptyResult;
+    if (sql.includes('from public.learning_files') && sql.includes('id = any($1)') && sql.includes('for update')) {
+      return resultRows([
+        { id: 50, title: 'Reusable Source', file_name: 'source.pdf', file_url: '/uploads/source.pdf', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z', source_learning_file_id: null },
+        { id: 51, title: 'Protected Generated Set', file_name: 'generated.json', file_url: '/uploads/generated.json', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z', source_learning_file_id: 50 },
+        { id: 52, title: 'Eligible Unrelated Set', file_name: 'unrelated.json', file_url: '/uploads/unrelated.json', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z', source_learning_file_id: null },
+        { id: 53, title: 'Generating Set', file_name: 'generating.json', file_url: '/uploads/generating.json', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z', source_learning_file_id: null, generation_status: 'generating' },
+      ]);
+    }
+    if (sql.includes('from public.game_results') && sql.includes('question_set_id = any($1)')) {
+      assert.deepEqual(params, [[50, 51, 52, 53]]);
+      return resultRows([{ question_set_id: 51 }]);
+    }
+    if (sql.includes('from public.learning_files') && sql.includes('source_learning_file_id = any($1)') && sql.includes('deleted_at is null')) return emptyResult;
+    if (sql.includes('from public.learning_files') && sql.includes('source_learning_file_id = any($1)') && sql.includes('deleted_at is not null')) {
+      return resultRows([{ id: 51, source_learning_file_id: 50 }]);
+    }
+    if (sql.startsWith('delete from public.questions')) {
+      assert.deepEqual(params, [[52]]);
+      return emptyResult;
+    }
+    if (sql.startsWith('delete from public.learning_files') && sql.includes('returning id, file_url')) {
+      assert.deepEqual(params, [52]);
+      return resultRows([{ id: 52, file_url: '/uploads/unrelated.json' }]);
+    }
+    return emptyResult;
+  });
+
+  const response = await requestJson(baseUrl, '/api/learning-files/trash', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ file_ids: [50, 51, 52, 53], reason: 'Remove unrelated test trash.' }),
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.deleted_file_ids, [52]);
+  assert.deepEqual(response.body.retained_items, [
+    { file_id: 50, title: 'Reusable Source', reason_code: 'TRASHED_DERIVATIVE_MUST_REMAIN' },
+    { file_id: 51, title: 'Protected Generated Set', reason_code: 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE' },
+    { file_id: 53, title: 'Generating Set', reason_code: 'LESSON_GENERATION_IN_PROGRESS' },
+  ]);
 });
 
 test('historically referenced question sets cannot be permanently deleted', async (t) => {

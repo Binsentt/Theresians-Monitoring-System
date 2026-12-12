@@ -39,6 +39,7 @@ export default function ParentChildProgress() {
   const [unlinkedCount, setUnlinkedCount] = useState(0);
   const [unlinkedWarningDismissed, setUnlinkedWarningDismissed] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refreshingProgress, setRefreshingProgress] = useState(false);
   const [error, setError] = useState('');
   const [refreshToken, setRefreshToken] = useState(0);
   const childRequestVersion = useRef(0);
@@ -105,6 +106,7 @@ export default function ParentChildProgress() {
         setError('Analytics currently unavailable. Please try again later.');
       } finally {
         setLoading(false);
+        setRefreshingProgress(false);
       }
     };
 
@@ -118,6 +120,11 @@ export default function ParentChildProgress() {
   }, [selectedStudentId, students]);
 
   const focusStudentId = focusStudent?.student_id || focusStudent?.id || null;
+  const refreshChildProgress = () => {
+    if (loading || refreshingProgress || insightLoading) return;
+    setRefreshingProgress(true);
+    setRefreshToken((current) => current + 1);
+  };
 
   useEffect(() => {
     const requestVersion = ++childRequestVersion.current;
@@ -334,6 +341,15 @@ export default function ParentChildProgress() {
               <h1>Child Progress</h1>
               <p>Monitor your child's learning journey and academic performance.</p>
             </div>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              aria-label="Refresh Child Progress"
+              onClick={refreshChildProgress}
+              disabled={loading || refreshingProgress || insightLoading}
+            >
+              {refreshingProgress ? 'Refreshing Progress...' : 'Refresh Child Progress'}
+            </button>
             {focusStudent && students.length > 1 && (
               <label className="child-dashboard-switcher">
                 <span>Child</span>

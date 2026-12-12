@@ -6565,15 +6565,20 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
       throw createLifecycleHttpError('One or more selected files are no longer in Trash.', 404);
     }
 
-    const activeFileIds = files
-      .filter((file) => file.published || file.publish_status === 'active')
-      .map((file) => file.id);
-    if (activeFileIds.length > 0) {
-      const error = createLifecycleHttpError('An Active in Game question set must be removed from Game before permanent deletion.', 409);
-      error.code = 'ACTIVE_QUESTION_SET_CANNOT_BE_DELETED';
-      error.blockedFileIds = activeFileIds;
-      throw error;
-    }
+    const byId = new Map(files.map((file) => [Number(file.id), file]));
+    const selectedSet = new Set(fileIds);
+    const retainedById = new Map();
+    const retain = (fileId, reasonCode) => {
+      const id = Number(fileId);
+      if (selectedSet.has(id) && !retainedById.has(id)) retainedById.set(id, reasonCode);
+    };
+
+    files
+      .filter((file) => file.published || String(file.publish_status || '').toLowerCase() === 'active')
+      .forEach((file) => retain(file.id, 'ACTIVE_QUESTION_SET_CANNOT_BE_DELETED'));
+    files
+      .filter((file) => ['queued', 'extracting', 'generating', 'validating', 'saving'].includes(String(file.generation_status || '').toLowerCase()))
+      .forEach((file) => retain(file.id, 'LESSON_GENERATION_IN_PROGRESS'));
 
     const historicalResult = await client.query(
       `SELECT DISTINCT question_set_id
@@ -6584,14 +6589,7 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
     const historicalFileIds = historicalResult.rows
       .map((row) => Number(row.question_set_id))
       .filter((id) => Number.isSafeInteger(id));
-    if (historicalFileIds.length > 0) {
-      const error = createLifecycleHttpError('Question sets with historical results cannot be permanently deleted.', 409);
-      error.code = 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE';
-      error.blockedFileIds = historicalFileIds;
-      throw error;
-    }
-
-    const selectedSet = new Set(fileIds);
+    historicalFileIds.forEach((id) => retain(id, 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE'));
     const liveDependencyResult = await client.query(
       `SELECT id, source_learning_file_id
        FROM public.learning_files
@@ -6599,12 +6597,7 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
          AND deleted_at IS NULL`,
       [fileIds]
     );
-    if (liveDependencyResult.rows.length > 0) {
-      const error = createLifecycleHttpError('A reusable source is still referenced by a live question set and cannot be purged.', 409);
-      error.code = 'REUSABLE_SOURCE_STILL_REFERENCED';
-      error.blockedFileIds = liveDependencyResult.rows.map((row) => row.source_learning_file_id);
-      throw error;
-    }
+    liveDependencyResult.rows.forEach((row) => retain(row.source_learning_file_id, 'REUSABLE_SOURCE_STILL_REFERENCED'));
 
     const unselectedTrashedChildrenResult = await client.query(
       `SELECT id, source_learning_file_id
@@ -6613,35 +6606,47 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
          AND deleted_at IS NOT NULL`,
       [fileIds]
     );
-    const unselectedTrashedChildren = unselectedTrashedChildrenResult.rows.filter((row) => !selectedSet.has(Number(row.id)));
-    if (unselectedTrashedChildren.length > 0) {
-      const error = createLifecycleHttpError('A trashed generated set must be selected with its reusable source before permanent deletion.', 409);
-      error.code = 'TRASHED_DERIVATIVE_NOT_SELECTED';
-      error.blockedFileIds = unselectedTrashedChildren.map((row) => row.id);
-      throw error;
+    unselectedTrashedChildrenResult.rows
+      .filter((row) => !selectedSet.has(Number(row.id)))
+      .forEach((row) => retain(row.source_learning_file_id, 'TRASHED_DERIVATIVE_NOT_SELECTED'));
+
+    // If a selected child must remain (for example, it has game history), its
+    // selected reusable source must remain too. Propagate that protection up
+    // the selected-file dependency chain before computing the delete set.
+    let dependencyChanged = true;
+    while (dependencyChanged) {
+      dependencyChanged = false;
+      for (const file of files) {
+        const id = Number(file.id);
+        const parentId = Number(file.source_learning_file_id);
+        if (retainedById.has(id) && selectedSet.has(parentId) && !retainedById.has(parentId)) {
+          retainedById.set(parentId, 'TRASHED_DERIVATIVE_MUST_REMAIN');
+          dependencyChanged = true;
+        }
+      }
     }
 
-    const inFlightIds = files.filter((file) => ['queued', 'extracting', 'generating', 'validating', 'saving'].includes(String(file.generation_status || '').toLowerCase())).map((file) => file.id);
-    if (inFlightIds.length > 0) {
-      await client.query(
-        `UPDATE public.learning_files
-         SET generation_status = 'failed', generation_stage = 'failed',
-             generation_failed_at = CURRENT_TIMESTAMP, generation_error_code = 'TRASH_PURGED'
-         WHERE id = ANY($1)`,
-        [inFlightIds]
-      );
-      inFlightIds.forEach((id) => activeLessonGenerationJobs.delete(Number(id)));
-    }
+    const retainedItems = files
+      .filter((file) => retainedById.has(Number(file.id)))
+      .map((file) => ({
+        file_id: Number(file.id),
+        title: file.title || file.file_name || `Item ${file.id}`,
+        reason_code: retainedById.get(Number(file.id)),
+      }));
+    const eligibleFileIds = fileIds.filter((id) => !retainedById.has(id));
+    const eligibleSet = new Set(eligibleFileIds);
+    const eligibleFiles = files.filter((file) => eligibleSet.has(Number(file.id)));
 
-    await client.query('DELETE FROM public.questions WHERE learning_file_id = ANY($1)', [fileIds]);
-    const byId = new Map(files.map((file) => [Number(file.id), file]));
+    if (eligibleFileIds.length > 0) {
+      await client.query('DELETE FROM public.questions WHERE learning_file_id = ANY($1)', [eligibleFileIds]);
+    }
     const depth = (id, seen = new Set()) => {
       if (seen.has(id)) return 0;
       seen.add(id);
       const parent = byId.get(id)?.source_learning_file_id;
       return parent && selectedSet.has(Number(parent)) ? 1 + depth(Number(parent), seen) : 0;
     };
-    const orderedFileIds = [...fileIds].sort((left, right) => depth(right) - depth(left));
+    const orderedFileIds = [...eligibleFileIds].sort((left, right) => depth(right) - depth(left));
     const deletedRows = [];
     for (const id of orderedFileIds) {
       const deleted = await client.query(
@@ -6653,21 +6658,29 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
       deletedRows.push(...deleted.rows);
     }
     const deletedResult = { rows: deletedRows };
-    if (deletedResult.rows.length !== fileIds.length) {
+    if (deletedResult.rows.length !== eligibleFileIds.length) {
       throw createLifecycleHttpError('One or more selected files could not be permanently deleted.', 409);
     }
-    await writeAdminAuditLog(req.authenticatedUser, 'Empty Question Set Trash', { name: `${files.length} Question Sets` }, {
+    await writeAdminAuditLog(req.authenticatedUser, 'Empty Question Set Trash', { name: `${deletedResult.rows.length} Question Sets` }, {
       reason: reasonResult.reason,
       // Keep the audit operation code within the deployed schema's VARCHAR(32)
       // limit.  The longer historical label caused PostgreSQL 22001 and made
       // an otherwise successful transactional Trash purge roll back.
       operationType: 'question_trash_bulk_delete',
-      beforeMetadata: { files: files.map((file) => ({ id: file.id, title: file.title, file_name: file.file_name, deleted_at: file.deleted_at })) },
-      afterMetadata: { permanently_deleted_file_ids: deletedResult.rows.map((file) => file.id) },
+      beforeMetadata: { files: eligibleFiles.map((file) => ({ id: file.id, title: file.title, file_name: file.file_name, deleted_at: file.deleted_at })) },
+      afterMetadata: {
+        permanently_deleted_file_ids: deletedResult.rows.map((file) => file.id),
+        retained_items: retainedItems,
+      },
     }, client);
     await client.query('COMMIT');
+    deletedResult.rows.forEach((file) => activeLessonGenerationJobs.delete(Number(file.id)));
     deletedResult.rows.forEach((file) => removeFileFromDisk(file.file_url));
-    return res.json({ success: true, deleted_file_ids: deletedResult.rows.map((file) => file.id) });
+    return res.json({
+      success: true,
+      deleted_file_ids: deletedResult.rows.map((file) => Number(file.id)),
+      retained_items: retainedItems,
+    });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     return res.status(err.statusCode || 500).json({
