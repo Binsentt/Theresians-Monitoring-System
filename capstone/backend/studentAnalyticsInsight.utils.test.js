@@ -513,6 +513,7 @@ test('uses a mocked claim selection and returns only backend-rendered text', asy
   });
 
   assert.equal(providerRequest.url, 'https://api.openai.com/v1/responses');
+  assert.equal(providerRequest.body.model, 'gpt-6.1-terra');
   assert.ok(Number.isInteger(providerRequest.body.max_output_tokens));
   assert.equal(providerRequest.body.max_output_tokens, ANALYTICS_INSIGHT_MAX_OUTPUT_TOKENS);
   assert.ok(providerRequest.body.max_output_tokens >= 900);
@@ -521,6 +522,26 @@ test('uses a mocked claim selection and returns only backend-rendered text', asy
   assert.match(insight.performance_insight, /Current quest: Fraction Forest/);
   assert.deepEqual(insight.strengths, []); // Four answers cannot establish a Math strength.
   assert.equal(JSON.stringify(insight).includes('85%'), false);
+});
+
+test('grounded Student Progress Insights honor the server-side OPENAI_MODEL override', async () => {
+  let requestBody;
+  const originalModel = process.env.OPENAI_MODEL;
+  process.env.OPENAI_MODEL = '  gpt-6.1-luna  ';
+  try {
+    await generateGroundedStudentInsight({
+      input: inputFor(),
+      apiKey: 'test-key',
+      fetchImpl: async (_url, options) => {
+        requestBody = JSON.parse(options.body);
+        return jsonResponse({ output_text: JSON.stringify(validSelection) });
+      },
+    });
+  } finally {
+    if (originalModel === undefined) delete process.env.OPENAI_MODEL;
+    else process.env.OPENAI_MODEL = originalModel;
+  }
+  assert.equal(requestBody.model, 'gpt-6.1-luna');
 });
 
 test('rejects an incomplete grounded claim selection instead of rendering partial insight output', async () => {

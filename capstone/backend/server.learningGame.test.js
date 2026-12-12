@@ -1940,7 +1940,7 @@ test('lesson upload generates exactly the requested staged questions through the
 
   assert.equal(response.status, 201);
   assert.equal(openAiRequests.length, 2);
-  assert.equal(openAiRequests.every((request) => request.model === 'gpt-5-mini'), true);
+  assert.equal(openAiRequests.every((request) => request.model === 'gpt-6.1-terra'), true);
   assert.deepEqual(openAiRequests.map((request) => request.text.format.schema.properties.questions.maxItems), [1, 1]);
   assert.match(openAiRequests[0].input[1].content[0].text, /Selected canonical Mathematics topic: Basic Addition\./);
   assert.match(openAiRequests[1].input[1].content[0].text, /Selected canonical Mathematics topic: Subtraction\./);

@@ -709,14 +709,63 @@ export default function LessonQuestionManager() {
     }
   };
 
+  const openLessonReuploadForRetry = (file) => {
+    const requestedCount = Number(file?.requested_question_count || 0);
+    const message = 'This question set has no linked lesson source. Upload the original lesson to create a new set; existing questions remain unchanged.';
+    setForm({
+      ...initialFormState,
+      grade_level: file?.grade_level || '',
+      difficulty: file?.difficulty || '',
+      file_type: 'lesson',
+      expected_question_count: Number.isSafeInteger(requestedCount) && requestedCount > 0
+        ? String(requestedCount)
+        : '',
+    });
+    setSelectedLessonSourceId('');
+    setFormErrors({});
+    setFixedUploadValidation(null);
+    setUploadError(message);
+    closeQuestionPreview();
+    setShowUploadForm(true);
+  };
+
+  const getLinkedLessonSourceId = (file) => {
+    const sourceId = Number(file?.source_learning_file_id || 0);
+    return Number.isSafeInteger(sourceId) && sourceId > 0 ? sourceId : null;
+  };
+
+  const retryFailedGeneration = () => {
+    const sourceId = getLinkedLessonSourceId(previewFile);
+    if (!sourceId) {
+      openLessonReuploadForRetry(previewFile);
+      return;
+    }
+    const requestedCount = Number(previewFile?.requested_question_count || 0);
+    setForm({
+      ...initialFormState,
+      grade_level: previewFile?.grade_level || '',
+      difficulty: previewFile?.difficulty || '',
+      file_type: 'lesson',
+      expected_question_count: Number.isSafeInteger(requestedCount) && requestedCount > 0
+        ? String(requestedCount)
+        : '',
+    });
+    setSelectedLessonSourceId(String(sourceId));
+    setFormErrors({});
+    setFixedUploadValidation(null);
+    setUploadError('Review the lesson settings, then select Generate Question Set to retry.');
+    closeQuestionPreview();
+    setShowUploadForm(true);
+  };
+
   const retryPartialGeneration = async () => {
     const requestedCount = Number(previewFile?.requested_question_count || 0);
-    const sourceId = Number(previewFile?.source_learning_file_id || 0);
+    const sourceId = getLinkedLessonSourceId(previewFile);
     if (!Number.isSafeInteger(requestedCount) || requestedCount < 1) {
       showNotification('The saved question count is unavailable. Upload the lesson again to retry.', 'error');
       return;
     }
-    if (Number.isSafeInteger(sourceId) && sourceId > 0) {
+    if (sourceId) {
       const previewGrade = previewFile.grade_level || form.grade_level;
       const previewDifficulty = previewFile.difficulty || form.difficulty;
       const retryScope = {
@@ -734,9 +783,7 @@ export default function LessonQuestionManager() {
       await generateQuestionSetFromLessonSource(String(requestedCount), retryScope, sourceId);
       return;
     }
-    closeQuestionPreview();
-    setShowUploadForm(true);
-    setUploadError('Select the original lesson file to retry the remaining questions. Existing generated questions will be preserved.');
+    openLessonReuploadForRetry(previewFile);
   };
 
   const handleUpload = async (event) => {
@@ -2123,7 +2170,7 @@ export default function LessonQuestionManager() {
                           </p>
                         )}
                         <p className="manager-inline-error">{previewFile.generation_error_message || previewFile.generation_error_code || 'The question set could not be generated.'}</p>
-                        <button type="button" className="btn btn-secondary" onClick={previewGenerationStatus.partial ? retryPartialGeneration : () => { closeQuestionPreview(); setSelectedLessonSourceId(String(previewFile.source_learning_file_id || previewFile.id || '')); setShowUploadForm(true); }}>{previewGenerationStatus.partial ? 'Retry remaining questions' : 'Retry'}</button>
+                        <button type="button" className="btn btn-secondary" onClick={previewGenerationStatus.partial ? retryPartialGeneration : retryFailedGeneration}>{previewGenerationStatus.partial ? 'Retry remaining questions' : getLinkedLessonSourceId(previewFile) ? 'Retry' : 'Re-upload lesson'}</button>
                       </section>
                     ) : previewQuestions.length === 0 ? (
                       <>
@@ -2144,7 +2191,7 @@ export default function LessonQuestionManager() {
                               </p>
                             )}
                             {previewGenerationStatus.failed && <p className="manager-inline-error">{previewFile.generation_error_message || previewFile.generation_error_code || 'The question set could not be generated.'}</p>}
-                            {previewGenerationStatus.failed && <button type="button" className="btn btn-secondary" onClick={previewGenerationStatus.partial ? retryPartialGeneration : () => { closeQuestionPreview(); setSelectedLessonSourceId(String(previewFile.source_learning_file_id || previewFile.id || '')); setShowUploadForm(true); }}>{previewGenerationStatus.partial ? 'Retry remaining questions' : 'Retry'}</button>}
+                            {previewGenerationStatus.failed && <button type="button" className="btn btn-secondary" onClick={previewGenerationStatus.partial ? retryPartialGeneration : retryFailedGeneration}>{previewGenerationStatus.partial ? 'Retry remaining questions' : getLinkedLessonSourceId(previewFile) ? 'Retry' : 'Re-upload lesson'}</button>}
                           </section>
                         )}
                         <p className="question-review-count-summary">

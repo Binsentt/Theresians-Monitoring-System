@@ -1,5 +1,6 @@
 const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses';
-const QUESTION_GENERATION_MODEL = 'gpt-5-mini';
+const { DEFAULT_OPENAI_MODEL, resolveOpenAiModel } = require('./openAiModelConfig');
+const QUESTION_GENERATION_MODEL = DEFAULT_OPENAI_MODEL;
 const MAX_LESSON_TEXT_CHARS = 24000;
 // Five structured questions plus model reasoning can legitimately exceed a
 // short request deadline. Keep one bounded provider-call deadline so the
@@ -344,7 +345,7 @@ const generateLessonQuestions = async ({
       },
       signal: controller.signal,
       body: JSON.stringify({
-        model: QUESTION_GENERATION_MODEL,
+        model: resolveOpenAiModel(),
         max_output_tokens: getQuestionGenerationMaxOutputTokens(questionCount),
         input,
         text: {

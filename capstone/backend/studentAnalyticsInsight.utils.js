@@ -34,7 +34,8 @@ const {
 const CANONICAL_TASK_SET = new Set(['tutorial', ...PLAYER_FACING_TASKS]);
 
 const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses';
-const ANALYTICS_INSIGHT_MODEL = 'gpt-5-mini';
+const { DEFAULT_OPENAI_MODEL, resolveOpenAiModel } = require('./openAiModelConfig');
+const ANALYTICS_INSIGHT_MODEL = DEFAULT_OPENAI_MODEL;
 // Grounded insights contain only a compact claim-selection object; this budget
 // leaves room for model reasoning while bounding provider output cost.
 const ANALYTICS_INSIGHT_MAX_OUTPUT_TOKENS = 1200;
@@ -630,7 +631,7 @@ async function generateGroundedStudentInsight({
       },
       signal: controller.signal,
       body: JSON.stringify({
-        model: ANALYTICS_INSIGHT_MODEL,
+        model: resolveOpenAiModel(),
         max_output_tokens: ANALYTICS_INSIGHT_MAX_OUTPUT_TOKENS,
         input: [
           {

@@ -194,7 +194,7 @@ test('lesson generation sends only lesson context to the server-side Responses A
   assert.equal(request.options.method, 'POST');
   assert.equal(request.options.headers.Authorization, 'Bearer test-key');
   const requestBody = JSON.parse(request.options.body);
-  assert.equal(requestBody.model, QUESTION_GENERATION_MODEL);
+  assert.equal(requestBody.model, 'gpt-6.1-terra');
   assert.ok(Number.isInteger(requestBody.max_output_tokens));
   assert.equal(requestBody.max_output_tokens, getQuestionGenerationMaxOutputTokens(2));
   assert.ok(requestBody.max_output_tokens >= 2000);
@@ -209,6 +209,31 @@ test('lesson generation sends only lesson context to the server-side Responses A
     assert.equal(question.options.filter((option) => option === question.correct_answer).length, 1);
   });
   assert.equal(new Set(questions.map((question) => question.options.indexOf(question.correct_answer))).size, 2);
+});
+
+test('lesson generation honors the server-side OPENAI_MODEL override', async () => {
+  let requestBody;
+  const originalModel = process.env.OPENAI_MODEL;
+  process.env.OPENAI_MODEL = '  gpt-6.1-luna  ';
+  try {
+    await generateLessonQuestions({
+      lessonText: 'Addition combines two quantities. Use counters to find sums.',
+      title: 'Addition lesson',
+      gradeLevel: 'Grade 1',
+      difficulty: 'Easy',
+      mathTopic: 'Basic Addition',
+      questionCount: 2,
+      apiKey: 'test-key',
+      fetchImpl: async (_url, options) => {
+        requestBody = JSON.parse(options.body);
+        return { ok: true, json: async () => ({ output_text: JSON.stringify({ questions: validQuestions }) }) };
+      },
+    });
+  } finally {
+    if (originalModel === undefined) delete process.env.OPENAI_MODEL;
+    else process.env.OPENAI_MODEL = originalModel;
+  }
+  assert.equal(requestBody.model, 'gpt-6.1-luna');
 });
 
 test('lesson generation prompt uses an explicitly selected canonical Mathematics topic', async () => {
