@@ -870,6 +870,7 @@ jobs:
             --env CI=true \
             --env TQ_DISPOSABLE_DB_SENTINEL \
             --env TQ_PR66_TRASH_INSPECTION_TEST_DATABASE_URL \
+            --env PR66_TRASH_SQL_TEST_REQUIRED=true \
             node:20-bookworm node --test --test-concurrency=1 scripts/pr66-trash-inspection.postgres.integration.test.cjs
       - name: Verify strict TLS and hostname against disposable PostgreSQL
         id: database-tls-postgres

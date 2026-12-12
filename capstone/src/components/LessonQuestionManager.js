@@ -1040,7 +1040,7 @@ export default function LessonQuestionManager() {
           };
           const retainedDetails = retainedItems.map((item) => `${item.title || `Item ${item.file_id}`} (${reasonLabels[item.reason_code] || 'protected by existing references'})`);
           const parts = [`${deletedCount} eligible Trash record${deletedCount === 1 ? '' : 's'} permanently deleted`];
-          if (retainedItems.length > 0) parts.push(`${retainedItems.length} protected record${retainedItems.length === 1 ? ' remains' : 's remain'}: ${retainedDetails.join('; ')}`);
+          if (retainedItems.length > 0) parts.push(`${retainedItems.length} protected item${retainedItems.length === 1 ? ' remains' : 's remain'}: ${retainedDetails.join('; ')}`);
           if (physicallyRetainedCount > 0) parts.push(`${physicallyRetainedCount} physical upload file${physicallyRetainedCount === 1 ? '' : 's'} retained on disk because shared or concurrent references cannot be excluded safely`);
           if (unsafePathCount > 0) parts.push(`${unsafePathCount} stored upload path${unsafePathCount === 1 ? '' : 's'} not touched because filesystem safety checks failed`);
           if (nonLocalReferenceCount > 0) parts.push(`${nonLocalReferenceCount} non-local file reference${nonLocalReferenceCount === 1 ? '' : 's'} not modified by local cleanup`);

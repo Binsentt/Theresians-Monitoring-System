@@ -15,8 +15,10 @@ const selectOnly = (sql) => assert.match(sql.trim(), /^(SELECT|WITH)\b/i);
 test('PR66 metadata SQL uses the synthetic least-privilege role in read-only repeatable-read mode', async (t) => {
   const connectionString = process.env.TQ_PR66_TRASH_INSPECTION_TEST_DATABASE_URL;
   if (!connectionString) {
-    if (process.env.CI === 'true') throw new Error('Required disposable PR66 PostgreSQL URL is missing');
-    t.skip('disposable PR66 PostgreSQL URL is not configured');
+    if (process.env.PR66_TRASH_SQL_TEST_REQUIRED === 'true') {
+      throw new Error('Required disposable PR66 PostgreSQL URL is missing');
+    }
+    t.skip('disposable PR66 PostgreSQL URL is not configured outside the dedicated disposable PostgreSQL step');
     return;
   }
   const url = new URL(connectionString);
