@@ -3500,3 +3500,82 @@ test('reusable Lesson generation covers canonical and unlinked sections independ
   assert.deepEqual(insertedQuestions.map((params) => params[7]), ['basic_addition', 'subtraction', null]);
   assert.deepEqual(insertedQuestions.map((params) => params[6]), ['Basic Addition', 'Subtraction', 'Ratio Tables']);
 });
+
+
+test('eligible Trash record deletion retains physical bytes shared with an unselected active set', async (t) => {
+  const server = await listen();
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  const uploadsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pr66-shared-upload-'));
+  const previousTestUploadsRoot = process.env.PR66_TEST_UPLOADS_ROOT;
+  const previousNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'test';
+  process.env.PR66_TEST_UPLOADS_ROOT = uploadsRoot;
+  const sharedName = 'pr66-shared-' + process.pid + '-' + Date.now() + '.pdf';
+  const sharedPath = path.join(uploadsRoot, sharedName);
+  const sharedUrl = '/uploads/' + sharedName;
+  fs.writeFileSync(sharedPath, 'synthetic shared upload');
+  const selectedTrash = {
+    id: 941,
+    title: 'Eligible trashed set',
+    file_name: sharedName,
+    file_url: sharedUrl,
+    published: false,
+    publish_status: 'staged',
+    deleted_at: '2026-12-12T00:00:00.000Z',
+    source_learning_file_id: null,
+    generation_status: 'completed',
+  };
+  const unselectedActiveSet = { id: 942, file_url: sharedUrl, published: true, publish_status: 'active', deleted_at: null };
+  const syntheticLearningFiles = new Map([[selectedTrash.id, selectedTrash], [unselectedActiveSet.id, unselectedActiveSet]]);
+  const targetedLearningFileDeletes = [];
+  t.after(async () => {
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+    if (fs.existsSync(sharedPath)) fs.unlinkSync(sharedPath);
+    fs.rmSync(uploadsRoot, { recursive: true, force: true });
+    if (previousTestUploadsRoot === undefined) delete process.env.PR66_TEST_UPLOADS_ROOT;
+    else process.env.PR66_TEST_UPLOADS_ROOT = previousTestUploadsRoot;
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+  });
+  setQueryHandler(async (sql, params) => {
+    if (sql === 'begin' || sql === 'commit' || sql === 'rollback') return emptyResult;
+    if (sql.includes('from public.learning_files') && sql.includes('id = any($1)') && sql.includes('for update')) {
+      assert.deepEqual(params, [[selectedTrash.id]]);
+      return resultRows([selectedTrash]);
+    }
+    if (sql.includes('from public.game_results') && sql.includes('question_set_id = any($1)')) return emptyResult;
+    if (sql.includes('from public.learning_files') && sql.includes('source_learning_file_id = any($1)') && sql.includes('deleted_at is null')) return emptyResult;
+    if (sql.includes('from public.learning_files') && sql.includes('source_learning_file_id = any($1)') && sql.includes('deleted_at is not null')) return emptyResult;
+    if (sql.startsWith('delete from public.questions')) {
+      assert.deepEqual(params, [[selectedTrash.id]]);
+      return emptyResult;
+    }
+    if (sql.startsWith('delete from public.learning_files') && sql.includes('returning id, file_url')) {
+      const deletedId = Number(params[0]);
+      targetedLearningFileDeletes.push(deletedId);
+      const deletedFile = syntheticLearningFiles.get(deletedId);
+      syntheticLearningFiles.delete(deletedId);
+      return resultRows(deletedFile ? [{ id: deletedFile.id, file_url: deletedFile.file_url }] : []);
+    }
+    return emptyResult;
+  });
+  const response = await requestJson(baseUrl, '/api/learning-files/trash', {
+    method: 'DELETE',
+    body: JSON.stringify({ file_ids: [selectedTrash.id], reason: 'Remove reviewed synthetic trash.' }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.deleted_file_ids, [selectedTrash.id]);
+  assert.deepEqual(targetedLearningFileDeletes, [selectedTrash.id]);
+  assert.equal(unselectedActiveSet.file_url, selectedTrash.file_url);
+  assert.notEqual(unselectedActiveSet.id, selectedTrash.id);
+  assert.equal(syntheticLearningFiles.has(unselectedActiveSet.id), true);
+  assert.equal(syntheticLearningFiles.has(selectedTrash.id), false);
+  assert.deepEqual(response.body.physical_file_dispositions, [{
+    file_id: selectedTrash.id,
+    state: 'retained',
+    reason_code: 'REFERENCE_RACE_GUARD_UNAVAILABLE',
+    physical_file_deleted: false,
+  }]);
+  assert.equal(fs.readFileSync(sharedPath, 'utf8'), 'synthetic shared upload');
+});

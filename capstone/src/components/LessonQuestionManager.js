@@ -985,7 +985,18 @@ export default function LessonQuestionManager() {
         });
         data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Permanent delete failed');
-        showNotification('File permanently deleted.');
+        const physicalFileDisposition = data.physical_file_disposition || null;
+        if (physicalFileDisposition?.state === 'retained') {
+          showNotification('Question-set record permanently deleted. Its physical upload was retained because shared or concurrent references cannot be excluded safely.', 'error');
+        } else if (physicalFileDisposition?.state === 'unsafe_path') {
+          showNotification('Question-set record permanently deleted. Its stored upload path was not touched because it failed filesystem safety checks.', 'error');
+        } else if (physicalFileDisposition?.state === 'missing') {
+          showNotification('Question-set record permanently deleted. Its physical upload was already missing.');
+        } else if (physicalFileDisposition?.state === 'not_local') {
+          showNotification('Question-set record permanently deleted. Its external source was not modified.');
+        } else {
+          showNotification('Question-set record permanently deleted. No local upload file was removed.');
+        }
         await loadFilesAndFolders();
       } else if (pendingDeletion.kind === 'question') {
         response = await fetchLessonManagerApi(lessonManagerApiUrl(`/api/learning-files/${pendingDeletion.file.id}/questions/${pendingDeletion.question.id}`), {
@@ -1013,23 +1024,34 @@ export default function LessonQuestionManager() {
         const refreshed = await loadFilesAndFolders();
         const deletedCount = Array.isArray(data.deleted_file_ids) ? data.deleted_file_ids.length : 0;
         const retainedItems = Array.isArray(data.retained_items) ? data.retained_items : [];
+        const physicalFileDispositions = Array.isArray(data.physical_file_dispositions) ? data.physical_file_dispositions : [];
+        const physicallyRetainedCount = physicalFileDispositions.filter((item) => item.state === 'retained').length;
+        const unsafePathCount = physicalFileDispositions.filter((item) => item.state === 'unsafe_path').length;
+        const nonLocalReferenceCount = physicalFileDispositions.filter((item) => item.state === 'not_local').length;
+        const missingFileCount = physicalFileDispositions.filter((item) => item.state === 'missing').length;
         if (refreshed) {
-          if (retainedItems.length > 0) {
-            const reasonLabels = {
-              ACTIVE_QUESTION_SET_CANNOT_BE_DELETED: 'active in Game',
-              LESSON_GENERATION_IN_PROGRESS: 'question generation is still in progress',
-              QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE: 'has historical game results',
-              REUSABLE_SOURCE_STILL_REFERENCED: 'is used by a live question set',
-              TRASHED_DERIVATIVE_NOT_SELECTED: 'has a trashed generated set that was not selected',
-              TRASHED_DERIVATIVE_MUST_REMAIN: 'is required by another protected trashed set',
-            };
-            const details = retainedItems.map((item) => `${item.title || `Item ${item.file_id}`} (${reasonLabels[item.reason_code] || 'protected by existing references'})`);
-            const deletedLabel = `${deletedCount} eligible item${deletedCount === 1 ? '' : 's'} deleted`;
-            const retainedLabel = `${retainedItems.length} protected item${retainedItems.length === 1 ? ' remains' : 's remain'}`;
-            showNotification(`${deletedCount > 0 ? 'Trash partially emptied' : 'No Trash items were deleted'}. ${deletedLabel}; ${retainedLabel}: ${details.join('; ')}.`, 'error');
-          } else {
-            showNotification(`Trash emptied. ${deletedCount} item${deletedCount === 1 ? '' : 's'} permanently deleted.`);
-          }
+          const reasonLabels = {
+            ACTIVE_QUESTION_SET_CANNOT_BE_DELETED: 'active in Game',
+            LESSON_GENERATION_IN_PROGRESS: 'question generation is still in progress',
+            QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE: 'has historical game results',
+            REUSABLE_SOURCE_STILL_REFERENCED: 'is used by a live question set',
+            TRASHED_DERIVATIVE_NOT_SELECTED: 'has a trashed generated set that was not selected',
+            TRASHED_DERIVATIVE_MUST_REMAIN: 'is required by another protected trashed set',
+          };
+          const retainedDetails = retainedItems.map((item) => `${item.title || `Item ${item.file_id}`} (${reasonLabels[item.reason_code] || 'protected by existing references'})`);
+          const parts = [`${deletedCount} eligible Trash record${deletedCount === 1 ? '' : 's'} permanently deleted`];
+          if (retainedItems.length > 0) parts.push(`${retainedItems.length} protected record${retainedItems.length === 1 ? ' remains' : 's remain'}: ${retainedDetails.join('; ')}`);
+          if (physicallyRetainedCount > 0) parts.push(`${physicallyRetainedCount} physical upload file${physicallyRetainedCount === 1 ? '' : 's'} retained on disk because shared or concurrent references cannot be excluded safely`);
+          if (unsafePathCount > 0) parts.push(`${unsafePathCount} stored upload path${unsafePathCount === 1 ? '' : 's'} not touched because filesystem safety checks failed`);
+          if (nonLocalReferenceCount > 0) parts.push(`${nonLocalReferenceCount} non-local file reference${nonLocalReferenceCount === 1 ? '' : 's'} not modified by local cleanup`);
+          if (missingFileCount > 0) parts.push(`${missingFileCount} stored upload path${missingFileCount === 1 ? '' : 's'} already missing`);
+          const needsAttention = retainedItems.length > 0 || physicallyRetainedCount > 0 || unsafePathCount > 0 || nonLocalReferenceCount > 0;
+          const heading = retainedItems.length > 0
+            ? 'Trash partially emptied'
+            : needsAttention
+              ? 'Trash records cleared; upload cleanup deferred'
+              : 'Trash emptied';
+          showNotification(`${heading}. ${parts.join('; ')}.`, needsAttention ? 'error' : undefined);
         }
       }
       setPendingDeletion(null);

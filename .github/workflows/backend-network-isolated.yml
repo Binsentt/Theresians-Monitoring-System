@@ -486,6 +486,7 @@ jobs:
             tq_parent_route_test_ci \
             tq_student_progress_diagnostics_test_ci \
             tq_student_analytics_runtime_test_ci \
+            tq_pr66_trash_inspection_test_ci \
             tq_startup_safety_test_ci \
             tq_tls_test_ci \
             tq_preflight_valid_test_ci \
@@ -514,6 +515,7 @@ jobs:
             tq_parent_route_test_ci \
             tq_student_progress_diagnostics_test_ci \
             tq_student_analytics_runtime_test_ci \
+            tq_pr66_trash_inspection_test_ci \
             tq_startup_safety_test_ci \
             tq_tls_test_ci \
             tq_preflight_valid_test_ci \
@@ -841,6 +843,34 @@ jobs:
             --env TQ_STUDENT_ANALYTICS_RUNTIME_TEST_DATABASE_URL \
             --env PR61_RUNTIME_ROLE_TEST_REQUIRED=true \
             node:20-bookworm node --test --test-concurrency=1 --test-reporter=tap studentAnalyticsRuntimeRole.postgres.integration.test.js studentAnalyticsRuntimeRole.routes.postgres.integration.test.js
+      - name: Verify PR66 bounded Trash inspection SQL with restricted synthetic role
+        id: pr66-trash-inspection-postgres
+        timeout-minutes: 5
+        shell: bash
+        env:
+          TQ_DISPOSABLE_DB_SENTINEL: ${{ steps.start-postgres.outputs.sentinel }}
+          TQ_PR66_TRASH_INSPECTION_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/tq_pr66_trash_inspection_test_ci
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=5s 90s docker run --rm \
+            --network container:tq-backend-test-postgres \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            --pids-limit=128 \
+            --memory=1g \
+            --cpus=1 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=128m,mode=1777 \
+            --volume "$GITHUB_WORKSPACE/capstone/backend:/workspace/capstone/backend:ro" \
+            --volume "$RUNNER_TEMP/tq-backend-dependencies/node_modules:/backend-deps/node_modules:ro" \
+            --workdir /workspace/capstone/backend \
+            --user "$(id -u):$(id -g)" \
+            --env NODE_PATH=/backend-deps/node_modules \
+            --env NODE_ENV=test \
+            --env CI=true \
+            --env TQ_DISPOSABLE_DB_SENTINEL \
+            --env TQ_PR66_TRASH_INSPECTION_TEST_DATABASE_URL \
+            node:20-bookworm node --test --test-concurrency=1 scripts/pr66-trash-inspection.postgres.integration.test.cjs
       - name: Verify strict TLS and hostname against disposable PostgreSQL
         id: database-tls-postgres
         if: ${{ github.event_name == 'pull_request' || hashFiles('capstone/backend/database/databaseTlsPostgres.integration.test.js') != '' }}

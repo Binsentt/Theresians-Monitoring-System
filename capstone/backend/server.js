@@ -6,6 +6,7 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const crypto = require('crypto');
 const fs = require('fs');
+const { buildPhysicalFileDisposition } = require('./uploadFileSafety');
 const multer = require('multer');
 const pdfParse = require('pdf-parse');
 
@@ -2132,16 +2133,20 @@ const extractAndValidateFixedQuestionsFile = async (file) => {
   return validateFixedQuestions(await parseFixedQuestionsFile(file));
 };
 
-const removeFileFromDisk = (fileUrl) => {
-  if (!fileUrl) return;
-  const filePath = fileUrl.startsWith('http') ? null : path.join(__dirname, fileUrl.replace('/uploads/', 'uploads/'));
-  if (filePath && fs.existsSync(filePath)) {
-    try {
-      fs.unlinkSync(filePath);
-    } catch (error) {
-      console.warn('Failed to delete file from disk:', error.message);
-    }
-  }
+// Physical upload deletion is deliberately deferred: database reference writers do
+// not share a cross-process lock with filesystem cleanup, so unlinking after a
+// successful row transaction could remove bytes referenced by concurrent records.
+const getPhysicalFileDisposition = (fileId, fileUrl) => {
+  // Test-only root override permits route-level filesystem coverage in the
+  // read-only CI container without changing production upload paths.
+  const testUploadRoot = process.env.NODE_ENV === 'test'
+    ? process.env.PR66_TEST_UPLOADS_ROOT
+    : null;
+  return buildPhysicalFileDisposition(
+    fileId,
+    fileUrl,
+    testUploadRoot || path.join(__dirname, 'uploads')
+  );
 };
 
 const buildLearningFileResponse = (row) => ({
@@ -3346,7 +3351,7 @@ const removeLearningFileAndQuestions = async (id) => {
   const file = await getLearningFileById(id);
   await pool.query('DELETE FROM public.questions WHERE learning_file_id = $1', [id]);
   await pool.query('DELETE FROM public.learning_files WHERE id = $1', [id]);
-  if (file) removeFileFromDisk(file.file_url);
+  return file ? getPhysicalFileDisposition(id, file.file_url) : null;
 };
 
 const buildLearningFileMetadataResponse = (row) => ({
@@ -5276,17 +5281,24 @@ app.delete('/api/folders/:id/permanent', requireLessonQuestionManagerAccess, asy
       'SELECT id, file_url FROM public.learning_files WHERE folder_id = $1 AND deleted_at IS NOT NULL',
       [folderId]
     );
+    const deletedFileIds = [];
+    const physicalFileDispositions = [];
     for (const file of fileResult.rows) {
       await pool.query('DELETE FROM public.questions WHERE learning_file_id = $1', [file.id]);
       await pool.query('DELETE FROM public.learning_files WHERE id = $1', [file.id]);
-      removeFileFromDisk(file.file_url);
+      deletedFileIds.push(Number(file.id));
+      physicalFileDispositions.push(getPhysicalFileDisposition(file.id, file.file_url));
     }
     const result = await pool.query(
       'DELETE FROM public.folders WHERE id = $1 AND deleted_at IS NOT NULL RETURNING id',
       [folderId]
     );
     if (result.rows.length === 0) return res.status(404).json({ error: 'Trashed folder not found' });
-    res.json({ success: true });
+    res.json({
+      success: true,
+      deleted_file_ids: deletedFileIds,
+      physical_file_dispositions: physicalFileDispositions,
+    });
   } catch (err) {
     console.error('Permanent folder delete failed:', err.message);
     res.status(500).json({ error: 'Failed to permanently delete folder' });
@@ -6661,6 +6673,7 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
     if (deletedResult.rows.length !== eligibleFileIds.length) {
       throw createLifecycleHttpError('One or more selected files could not be permanently deleted.', 409);
     }
+    const physicalFileDispositions = deletedResult.rows.map((file) => getPhysicalFileDisposition(file.id, file.file_url));
     await writeAdminAuditLog(req.authenticatedUser, 'Empty Question Set Trash', { name: `${deletedResult.rows.length} Question Sets` }, {
       reason: reasonResult.reason,
       // Keep the audit operation code within the deployed schema's VARCHAR(32)
@@ -6671,15 +6684,16 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
       afterMetadata: {
         permanently_deleted_file_ids: deletedResult.rows.map((file) => file.id),
         retained_items: retainedItems,
+        physical_file_dispositions: physicalFileDispositions,
       },
     }, client);
     await client.query('COMMIT');
     deletedResult.rows.forEach((file) => activeLessonGenerationJobs.delete(Number(file.id)));
-    deletedResult.rows.forEach((file) => removeFileFromDisk(file.file_url));
     return res.json({
       success: true,
       deleted_file_ids: deletedResult.rows.map((file) => Number(file.id)),
       retained_items: retainedItems,
+      physical_file_dispositions: physicalFileDispositions,
     });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -6762,7 +6776,6 @@ app.delete('/api/learning-files/:id/permanent', requireLessonQuestionManagerAcce
   const reasonResult = resolveLearningContentReason(req.body?.reason);
   if (reasonResult.error) return res.status(400).json({ error: reasonResult.error });
   const client = await pool.connect();
-  let fileUrl = null;
   try {
     await client.query('BEGIN');
     const fileResult = await client.query(
@@ -6771,7 +6784,6 @@ app.delete('/api/learning-files/:id/permanent', requireLessonQuestionManagerAcce
     );
     if (fileResult.rows.length === 0) throw createLifecycleHttpError('Trashed file not found', 404);
     const file = fileResult.rows[0];
-    fileUrl = file.file_url;
     if (file.published || file.publish_status === 'active') {
       const error = createLifecycleHttpError('This question set is Active in Game. Remove from Game before permanently deleting this question set.', 409);
       error.code = 'ACTIVE_QUESTION_SET_CANNOT_BE_DELETED';
@@ -6793,8 +6805,8 @@ app.delete('/api/learning-files/:id/permanent', requireLessonQuestionManagerAcce
       afterMetadata: { id: fileId, permanently_deleted: true },
     }, client);
     await client.query('COMMIT');
-    removeFileFromDisk(fileUrl);
-    return res.json({ success: true });
+    const physicalFileDisposition = getPhysicalFileDisposition(file.id, file.file_url);
+    return res.json({ success: true, physical_file_disposition: physicalFileDisposition });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     console.error('Permanent learning file delete failed:', err.message);

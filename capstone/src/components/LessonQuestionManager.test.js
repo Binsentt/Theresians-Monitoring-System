@@ -1280,6 +1280,7 @@ describe('LessonQuestionManager upload and trash controls', () => {
       success: true,
       deleted_file_ids: [31],
       retained_items: [{ file_id: 32, title: 'Historical Quiz', reason_code: 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE' }],
+      physical_file_dispositions: [{ file_id: 31, state: 'retained', reason_code: 'REFERENCE_RACE_GUARD_UNAVAILABLE', physical_file_deleted: false }],
     };
 
     await act(async () => root.render(<LessonQuestionManager />));
@@ -1301,6 +1302,9 @@ describe('LessonQuestionManager upload and trash controls', () => {
     expect(container.textContent).toContain('Trash partially emptied');
     expect(container.textContent).toContain('1 protected item remains');
     expect(container.textContent).toContain('Historical Quiz');
+    expect(container.textContent).toContain('1 physical upload file retained on disk');
+    expect(container.textContent).toContain('shared or concurrent references cannot be excluded safely');
+    expect(container.textContent).not.toContain('Trash emptied');
     expect(container.textContent).not.toContain('Eligible Quiz');
   });
 
