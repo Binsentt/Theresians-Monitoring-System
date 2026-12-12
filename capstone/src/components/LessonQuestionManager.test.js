@@ -533,7 +533,7 @@ describe('LessonQuestionManager upload and trash controls', () => {
   test('edits every staged question in one workspace, preserves correct-choice mapping, and saves through scoped backend routes', async () => {
     fixtures.files = [buildReviewRequiredFile({ id: 77, title: 'editable.docx', file_name: 'editable.docx' })];
     await act(async () => root.render(<LessonQuestionManager />));
-    await act(async () => clickByText(container, 'Preview'));
+    await act(async () => container.querySelector('.file-preview-trigger').dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await act(async () => clickByText(document.body, 'Edit Questions'));
 
     expect(document.body.querySelectorAll('.question-preview-editor')).toHaveLength(5);
@@ -566,7 +566,7 @@ describe('LessonQuestionManager upload and trash controls', () => {
   test('shows Add Question for a pending preview and persists a valid manual question', async () => {
     fixtures.files = [buildReviewRequiredFile({ id: 77, title: 'manual-add.docx', file_name: 'manual-add.docx' })];
     await act(async () => root.render(<LessonQuestionManager />));
-    await act(async () => clickByText(container, 'Preview'));
+    await act(async () => container.querySelector('.file-preview-trigger').dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await act(async () => clickByText(document.body, 'Edit Questions'));
     const addButton = Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent.includes('Add Question'));
     expect(addButton).toBeTruthy();
@@ -1929,6 +1929,143 @@ describe('LessonQuestionManager upload and trash controls', () => {
     expect(failedRow.textContent).toContain('Not Generated');
     expect(failedRow.textContent).toContain('Question AI is unavailable. Retry after the service is restored.');
     expect(failedRow.textContent).not.toContain('Pending');
+  });
+
+  test('failed historical lesson retry with no source link asks for re-upload instead of using the question-set ID', async () => {
+    fixtures.files = [{
+      id: 89,
+      title: 'failed-presentation',
+      file_name: 'failed-presentation.pptx',
+      grade_level: 'Grade 4',
+      difficulty: 'Easy',
+      file_type: 'lesson',
+      question_count: 0,
+      requested_question_count: 20,
+      generation_status: 'failed',
+      generation_error_code: 'QUESTION_AI_GENERATION_FAILED',
+      source_learning_file_id: null,
+      publish_status: 'staged',
+      published: false,
+    }];
+
+    await act(async () => {
+      root.render(<LessonQuestionManager />);
+    });
+    const gradeFourCard = Array.from(container.querySelectorAll('.fixed-question-folder'))
+      .find((card) => card.querySelector('.system-grade-button')?.textContent.includes('Grade 4'));
+    await act(async () => {
+      gradeFourCard.querySelector('.system-grade-button').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await act(async () => {
+      Array.from(gradeFourCard.querySelectorAll('.system-difficulty-button'))
+        .find((button) => button.textContent.trim() === 'Easy')
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+    const failedSet = container.querySelector('.file-preview-trigger');
+    await act(async () => {
+      failedSet.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await act(async () => {
+      clickByText(document.body, 'Re-upload lesson');
+    });
+
+    const retryModal = getUploadModal();
+    expect(retryModal).toBeTruthy();
+    expect(retryModal.querySelector('input[type="file"]')).toBeTruthy();
+    expect(retryModal.querySelector('button[type="submit"]').textContent).toContain('Upload File');
+    expect(retryModal.textContent).toContain('no linked lesson source');
+    expect(getUploadModalSelects()[0].value).toBe('Grade 4');
+    expect(getUploadModalSelects()[1].value).toBe('Easy');
+    expect(retryModal.querySelector('input[name="expected_question_count"]').value).toBe('20');
+    expect(global.fetch.mock.calls.some(([url]) => /lesson-sources\/89\/generate/.test(String(url)))).toBe(false);
+  });
+
+  test('failed lesson retry uses only the explicit linked lesson-source ID', async () => {
+    fixtures.files = [{
+      id: 89,
+      title: 'failed-presentation',
+      file_name: 'failed-presentation.pptx',
+      grade_level: 'Grade 4',
+      difficulty: 'Easy',
+      file_type: 'lesson',
+      question_count: 0,
+      requested_question_count: 20,
+      generation_status: 'failed',
+      source_learning_file_id: 801,
+      publish_status: 'staged',
+      published: false,
+    }];
+
+    await act(async () => root.render(<LessonQuestionManager />));
+    const gradeFourCard = Array.from(container.querySelectorAll('.fixed-question-folder'))
+      .find((card) => card.querySelector('.system-grade-button')?.textContent.includes('Grade 4'));
+    await act(async () => gradeFourCard.querySelector('.system-grade-button').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await act(async () => {
+      Array.from(gradeFourCard.querySelectorAll('.system-difficulty-button'))
+        .find((button) => button.textContent.trim() === 'Easy')
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const failedSet = container.querySelector('.file-preview-trigger');
+    expect(failedSet).toBeTruthy();
+    await act(async () => failedSet.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await act(async () => clickByText(document.body, 'Retry'));
+
+    const retryModal = getUploadModal();
+    expect(retryModal).toBeTruthy();
+    expect(retryModal.querySelector('input[type="file"]')).toBeNull();
+    expect(retryModal.querySelector('input[name="expected_question_count"]').value).toBe('20');
+    expect(global.fetch.mock.calls.some(([url]) => /lesson-sources\/\d+\/generate/.test(String(url)))).toBe(false);
+
+    await act(async () => {
+      retryModal.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(global.fetch.mock.calls.some(([url, options]) => (
+      String(url).endsWith('/api/learning-files/lesson-sources/801/generate') && options.method === 'POST'
+    ))).toBe(true);
+    expect(global.fetch.mock.calls.some(([url, options]) => (
+      String(url).endsWith('/api/learning-files/lesson-sources/89/generate') && options.method === 'POST'
+    ))).toBe(false);
+  });
+
+  test('partial failed lesson without a source link offers a new upload and preserves the old set', async () => {
+    fixtures.files = [{
+      id: 90,
+      title: 'partial-presentation',
+      file_name: 'partial-presentation.pptx',
+      grade_level: 'Grade 4',
+      difficulty: 'Easy',
+      file_type: 'lesson',
+      question_count: 5,
+      requested_question_count: 20,
+      generation_completed_count: 5,
+      generation_remaining_count: 15,
+      generation_status: 'partial_failed',
+      source_learning_file_id: null,
+      publish_status: 'staged',
+      published: false,
+    }];
+
+    await act(async () => root.render(<LessonQuestionManager />));
+    const gradeFourCard = Array.from(container.querySelectorAll('.fixed-question-folder'))
+      .find((card) => card.querySelector('.system-grade-button')?.textContent.includes('Grade 4'));
+    await act(async () => gradeFourCard.querySelector('.system-grade-button').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await act(async () => {
+      Array.from(gradeFourCard.querySelectorAll('.system-difficulty-button'))
+        .find((button) => button.textContent.trim() === 'Easy')
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const partialSet = container.querySelector('.file-preview-trigger');
+    expect(partialSet).toBeTruthy();
+    await act(async () => partialSet.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await act(async () => clickByText(document.body, 'Retry remaining questions'));
+
+    const retryModal = getUploadModal();
+    expect(retryModal.querySelector('input[type="file"]')).toBeTruthy();
+    expect(retryModal.textContent).toContain('no linked lesson source');
+    expect(retryModal.textContent).toContain('existing questions remain unchanged');
+    expect(fixtures.files.some((file) => file.id === 90 && file.question_count === 5)).toBe(true);
+    expect(global.fetch.mock.calls.some(([url]) => /lesson-sources\/90\/generate/.test(String(url)))).toBe(false);
   });
 
   test('Delete removes a staged upload from the table', async () => {
