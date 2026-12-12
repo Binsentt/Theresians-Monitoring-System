@@ -128,6 +128,7 @@ const {
   generateLessonQuestionsInBatches,
   toQuestionGenerationHttpFailure,
 } = require('./lessonQuestionGeneration');
+const { buildLessonGenerationDiagnostic } = require('./lessonGenerationDiagnostics');
 const {
   AI_PAUSED_CODE,
   AI_PAUSED_MESSAGE,
@@ -2297,6 +2298,22 @@ const generateQuestionTextFromLesson = async ({ filePath, fileName, mimeType, le
 };
 
 const activeLessonGenerationJobs = new Set();
+const pendingLessonGenerationJobs = new Set();
+const loggedLessonGenerationErrors = new WeakSet();
+
+const scheduleLessonGenerationJob = (jobInput) => {
+  const jobId = Number(jobInput?.learningFile?.id);
+  if (!Number.isSafeInteger(jobId) || jobId < 1) return false;
+  if (activeLessonGenerationJobs.has(jobId) || pendingLessonGenerationJobs.has(jobId)) return false;
+  pendingLessonGenerationJobs.add(jobId);
+  setImmediate(() => {
+    pendingLessonGenerationJobs.delete(jobId);
+    processLessonGenerationJob(jobInput).catch(() => {
+      // processLessonGenerationJob emits one sanitized diagnostic before rethrowing.
+    });
+  });
+  return true;
+};
 
 const processLessonGenerationJob = async ({ learningFile, sourceFilePath, sourceFileName, sourceMimeType, title, gradeLevel, difficulty, questionCount, targetQuestionCount = questionCount, lessonText = null, topicSections: suppliedTopicSections = null }) => {
   const jobId = Number(learningFile?.id);
@@ -2305,17 +2322,23 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
   let generatedCount = 0;
   let existingQuestions = [];
   let failedBatchIndex = null;
+  let processingStage = 'initializing';
+  let sectionIndex = null;
+  let sectionCount = null;
   try {
+    processingStage = 'section_allocation';
     const poolScope = resolveQuestionPoolScope({
       grade_level: learningFile?.grade_level || gradeLevel,
       difficulty: learningFile?.difficulty || difficulty,
     });
     if (!poolScope) throw new QuestionGenerationError('LESSON_TOPIC_SCOPE_INVALID', 'Select a supported Grade and Difficulty before generating questions.');
+    processingStage = 'source_extraction';
     const cleanLessonText = lessonText || await extractLessonTextForGeneration({
       filePath: sourceFilePath,
       fileName: sourceFileName,
       mimeType: sourceMimeType,
     });
+    processingStage = 'section_allocation';
     resolveLessonTopicPlan({
       lessonText: cleanLessonText,
       sections: suppliedTopicSections,
@@ -2323,9 +2346,11 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
       difficulty: poolScope.difficulty,
       questionCount: Number(targetQuestionCount),
     });
+    processingStage = 'provider_configuration';
     if (!String(process.env.OPENAI_API_KEY || '').trim()) {
       throw new QuestionGenerationError('QUESTION_AI_NOT_CONFIGURED', 'Question AI is not configured.');
     }
+    processingStage = 'question_read';
     const existingResult = await pool.query(
       `SELECT id, question, options, correct_answer, grade_level, difficulty, math_topic, topic_id, source
        FROM public.questions
@@ -2343,8 +2368,10 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
       questionCount: Number(targetQuestionCount),
       existingQuestions,
     });
+    sectionCount = topicPlan.sections.length;
     const remainingQuestionCount = Math.max(0, Number(targetQuestionCount) - generatedCount);
     if (remainingQuestionCount === 0) {
+      processingStage = 'completion_status_persistence';
       const completed = await pool.query(
         `UPDATE public.learning_files
          SET generation_status = 'ready_for_review', generation_stage = 'completed',
@@ -2357,6 +2384,7 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
       );
       return { learningFile: completed.rows[0] || learningFile, questions: existingQuestions };
     }
+    processingStage = 'generation_status_persistence';
     await pool.query(
       `UPDATE public.learning_files
        SET generation_status = 'extracting', generation_stage = 'extracting',
@@ -2369,13 +2397,16 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
     const generatedQuestions = [];
     const allowLegacyUnlinked = topicPlan.sections.length === 1
       && (topicPlan.sections[0].topic_id === null || topicPlan.sections[0].topic_id === undefined);
-    for (const target of topicPlan.targets) {
+    for (const [targetIndex, target] of topicPlan.targets.entries()) {
+      sectionIndex = targetIndex + 1;
+      processingStage = 'section_allocation';
       const section = topicPlan.sections.find((item) => existingQuestionMatchesLessonSection(target, item));
       if (!section) {
         throw new QuestionGenerationError('LESSON_TOPIC_SECTION_IDENTITY_INVALID', 'The generated question allocation no longer matches a verified lesson section.');
       }
       const sectionQuestionCount = target.target_count - target.existing_count;
       if (sectionQuestionCount < 1) continue;
+      processingStage = 'provider_request';
       const sectionQuestions = await generateQuestionTextFromLesson({
         filePath: sourceFilePath,
         fileName: sourceFileName,
@@ -2393,6 +2424,7 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
         )),
         onBatch: async ({ batch, batch_index }) => {
           failedBatchIndex = batch_index;
+          processingStage = 'question_persistence';
           await saveQuestionsForFile(learningFile.id, batch.map((question) => ({
             ...question,
             grade_level: poolScope.grade_level,
@@ -2402,6 +2434,7 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
             source: 'ai',
           })));
           generatedCount += batch.length;
+          processingStage = 'progress_persistence';
           await pool.query(
             `UPDATE public.learning_files
              SET generation_status = 'generating', generation_stage = 'generating',
@@ -2415,6 +2448,7 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
       generatedQuestions.push(...sectionQuestions);
     }
     const questions = [...existingQuestions, ...generatedQuestions];
+    processingStage = 'completion_status_persistence';
     await pool.query(
       `UPDATE public.learning_files
        SET generation_status = 'validating', generation_stage = 'validating', generation_completed_count = $2
@@ -2443,6 +2477,7 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
       );
     return { learningFile: completed.rows[0] || learningFile, questions };
   } catch (error) {
+    const failedAtStage = processingStage;
     const errorCode = error instanceof QuestionGenerationError ? error.code : 'QUESTION_GENERATION_FAILED';
     const failureQuery = generatedCount > 0
       ? `UPDATE public.learning_files
@@ -2462,8 +2497,27 @@ const processLessonGenerationJob = async ({ learningFile, sourceFilePath, source
     const failureParams = generatedCount > 0
       ? [learningFile.id, errorCode, generatedCount, Number(targetQuestionCount), failedBatchIndex]
       : [learningFile.id, errorCode, Number(targetQuestionCount), failedBatchIndex];
-    await pool.query(failureQuery, failureParams)
-      .catch((persistError) => console.error('Failed to persist lesson generation status:', persistError.message));
+    let failureStatusPersisted = false;
+    let failureStatusError = null;
+    try {
+      processingStage = 'failure_status_persistence';
+      const failureStatusResult = await pool.query(failureQuery, failureParams);
+      failureStatusPersisted = failureStatusResult?.rowCount !== 0;
+    } catch (persistError) {
+      failureStatusError = persistError;
+    }
+    console.error(JSON.stringify(buildLessonGenerationDiagnostic({
+      error: error instanceof QuestionGenerationError ? error : { code: errorCode },
+      processingStage: failedAtStage,
+      sectionIndex,
+      sectionCount,
+      batchIndex: failedBatchIndex,
+      requestedQuestionCount: Number(targetQuestionCount),
+      generatedQuestionCount: generatedCount,
+      failureStatusPersisted,
+      failureStatusError,
+    })));
+    if (error && typeof error === 'object') loggedLessonGenerationErrors.add(error);
     throw error;
   } finally {
     activeLessonGenerationJobs.delete(jobId);
@@ -2510,9 +2564,7 @@ const resumePartialLessonGeneration = async ({
     lessonText,
   };
   if (remainingQuestionCount > 5) {
-    setImmediate(() => processLessonGenerationJob(jobInput).catch((error) => {
-      if (!(error instanceof QuestionGenerationError)) console.error('Queued lesson generation retry failed:', error.message);
-    }));
+    scheduleLessonGenerationJob(jobInput);
     return res.status(202).json({
       ...buildLessonGenerationResponse(learningFile, { idempotent: true }),
       code: 'AI_GENERATION_RETRY_QUEUED',
@@ -5581,9 +5633,7 @@ app.post('/api/learning-files/lesson-sources/:id/generate', requireLessonQuestio
       topicSections: topicPlan.sections,
     };
     if (queuedGeneration) {
-      setImmediate(() => processLessonGenerationJob(jobInput).catch((error) => {
-        if (!(error instanceof QuestionGenerationError)) console.error('Queued lesson generation failed:', error.message);
-      }));
+      scheduleLessonGenerationJob(jobInput);
       return res.status(202).json({
         ...buildLessonGenerationResponse(childLearningFile),
         code: 'AI_GENERATION_QUEUED',
@@ -5602,7 +5652,12 @@ app.post('/api/learning-files/lesson-sources/:id/generate', requireLessonQuestio
       const failure = toQuestionGenerationHttpFailure(error);
       return res.status(failure.status).json({ error: failure.error, code: failure.code });
     }
-    console.error('Lesson source generation failed:', error.message);
+    if (!(error && typeof error === 'object' && loggedLessonGenerationErrors.has(error))) {
+      console.error(JSON.stringify(buildLessonGenerationDiagnostic({
+        error: error instanceof QuestionGenerationError ? error : { code: 'QUESTION_GENERATION_FAILED' },
+        processingStage: 'unknown',
+      })));
+    }
     return res.status(500).json({ error: 'Question generation could not be completed.' });
   }
 });
@@ -5621,29 +5676,23 @@ app.get('/api/learning-files/:id/generation-status', requireLessonQuestionManage
     );
     const row = result.rows[0];
     if (!row) return res.status(404).json({ error: 'Learning file not found.' });
-    if (isQuestionGenerationActive(row.generation_status) && !activeLessonGenerationJobs.has(Number(row.id))) {
-      const sourceResult = row.source_learning_file_id
-        ? await pool.query('SELECT * FROM public.learning_files WHERE id = $1 AND deleted_at IS NULL', [row.source_learning_file_id])
-        : { rows: [row] };
-      const source = sourceResult.rows[0];
-      const sourceFilePath = getLessonSourceFilePath(source || row);
-      if (sourceFilePath && fs.existsSync(sourceFilePath)) {
-        setImmediate(() => processLessonGenerationJob({
-          learningFile: row,
-          sourceFilePath,
-          sourceFileName: source?.file_name || row.file_name,
-          sourceMimeType: source?.source_file_mime_type || row.source_file_mime_type || 'application/pdf',
-          title: source?.title || row.title,
-          gradeLevel: row.grade_level,
-          difficulty: row.difficulty,
-          questionCount: Number(row.requested_question_count),
-          targetQuestionCount: Number(row.requested_question_count),
-        }).catch((error) => {
-          if (!(error instanceof QuestionGenerationError)) console.error('Recovered lesson generation failed:', error.message);
-        }));
+    const jobId = Number(row.id);
+    const hasLocalJob = activeLessonGenerationJobs.has(jobId) || pendingLessonGenerationJobs.has(jobId);
+    const interruptedRow = isQuestionGenerationActive(row.generation_status) && !hasLocalJob
+      ? {
+        ...row,
+        generation_status: 'failed',
+        generation_stage: 'failed',
+        generation_error_code: 'GENERATION_INTERRUPTED',
+        generation_interrupted: true,
+        generation_completed_count: Number(row.question_count || row.generation_completed_count || 0),
+        generation_remaining_count: Math.max(
+          0,
+          Number(row.requested_question_count || 0) - Number(row.question_count || 0)
+        ),
       }
-    }
-    return res.json({ success: true, learningFile: normalizeLearningFileRow(row) });
+      : row;
+    return res.json({ success: true, learningFile: normalizeLearningFileRow(interruptedRow) });
   } catch (error) {
     console.error('Generation status lookup failed:', error.message);
     return res.status(500).json({ error: 'Unable to read question generation status.' });
@@ -5963,9 +6012,7 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
         topicSections: lessonTopicSections,
       };
       if (requestedQuestionCount > 5) {
-        setImmediate(() => processLessonGenerationJob(jobInput).catch((error) => {
-          if (!(error instanceof QuestionGenerationError)) console.error('Queued upload generation failed:', error.message);
-        }));
+        scheduleLessonGenerationJob(jobInput);
         storedFilePath = null;
         return res.status(202).json({
           ...buildLessonGenerationResponse(learningFile),
@@ -6031,10 +6078,12 @@ app.post('/api/learning-files/upload', requireLessonQuestionManagerAccess, uploa
       learningFile: normalizeLearningFileRow({ ...learningFile, question_count: fixedQuestions.length }),
     });
   } catch (err) {
-    if (err instanceof QuestionGenerationError && err.providerDiagnostics) {
-      console.error('Question AI provider diagnostics:', err.providerDiagnostics);
+    if (!(err && typeof err === 'object' && loggedLessonGenerationErrors.has(err))) {
+      console.error(JSON.stringify(buildLessonGenerationDiagnostic({
+        error: err instanceof QuestionGenerationError ? err : { code: 'QUESTION_GENERATION_FAILED' },
+        processingStage: 'unknown',
+      })));
     }
-    console.error('Upload failed:', err.message);
     if (!persistedLearningFileId) {
       cleanTemporaryUpload(storedFilePath || req.file?.path);
     }
