@@ -1,0 +1,18 @@
+SELECT
+  current_user = 'tq_website_runtime_pr61' AS connected_as_expected_runtime_role,
+  COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = current_user), false) AS current_role_is_superuser,
+  has_column_privilege(current_user, 'public.learning_files', 'id', 'SELECT') AS can_read_learning_files_id,
+  has_column_privilege(current_user, 'public.learning_files', 'title', 'SELECT') AS can_read_learning_files_title,
+  has_column_privilege(current_user, 'public.learning_files', 'file_name', 'SELECT') AS can_read_learning_files_file_name,
+  has_column_privilege(current_user, 'public.learning_files', 'file_url', 'SELECT') AS can_read_learning_files_file_url,
+  has_column_privilege(current_user, 'public.learning_files', 'deleted_at', 'SELECT') AS can_read_learning_files_deleted_at,
+  has_column_privilege(current_user, 'public.learning_files', 'published', 'SELECT') AS can_read_learning_files_published,
+  has_column_privilege(current_user, 'public.learning_files', 'publish_status', 'SELECT') AS can_read_learning_files_publish_status,
+  has_column_privilege(current_user, 'public.learning_files', 'source_learning_file_id', 'SELECT') AS can_read_learning_files_source_id,
+  has_column_privilege(current_user, 'public.learning_files', 'generation_status', 'SELECT') AS can_read_learning_files_generation_status,
+  has_column_privilege(current_user, 'public.learning_files', 'content_role', 'SELECT') AS can_read_learning_files_content_role,
+  has_column_privilege(current_user, 'public.learning_files', 'grade_level', 'SELECT') AS can_read_learning_files_grade_level,
+  has_column_privilege(current_user, 'public.questions', 'learning_file_id', 'SELECT') AS can_read_questions_learning_file_id,
+  has_column_privilege(current_user, 'public.game_results', 'question_set_id', 'SELECT') AS can_read_game_results_question_set_id,
+  has_table_privilege(current_user, 'public.questions', 'DELETE') AS effective_delete_questions,
+  has_table_privilege(current_user, 'public.learning_files', 'DELETE') AS effective_delete_learning_files;

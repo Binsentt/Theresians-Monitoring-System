@@ -134,6 +134,13 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       "'fixed_questions','Mathematics',false,'fixed',$1,128,'complete','staged','question_set') RETURNING id",
       [teacher]
     )).rows[0].id;
+    const unselectedTrashFileId = (await admin.query(
+      "INSERT INTO public.learning_files (title,file_name,file_url,grade_level,difficulty,file_type,subject," +
+      "published,source,uploaded_by,file_size,generation_status,publish_status,content_role) VALUES " +
+      "('Synthetic unselected Trash item','unselected-trash.json','/unselected-trash.json','Grade 1','Easy'," +
+      "'fixed_questions','Mathematics',false,'fixed',$1,128,'complete','staged','question_set') RETURNING id",
+      [teacher]
+    )).rows[0].id;
     const questionIds = [];
     for (let index = 0; index < 5; index += 1) {
       const question = await admin.query(
@@ -276,6 +283,9 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     await grant('UPDATE', 'learning_files', [
       'approval_status','approved_at','approved_by','approved_content_fingerprint','last_fetched_at',
     ]);
+    // This test-only role models the minimum table DELETE needed by the
+    // authenticated Empty Trash endpoint. Production grants remain separate.
+    await admin.query('GRANT DELETE ON TABLE public.questions, public.learning_files TO ' + role);
 
     await grant('UPDATE', 'activity_logs', [
       'activity_timestamp','current_quest','difficulty_level','quest_progress','save_status','total_play_time',
@@ -469,6 +479,154 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     assert.ok(persisted.rows[0].milestones >= 2);
     assert.ok(persisted.rows[0].activities >= 1);
     assert.equal(persisted.rows[0].insights, 1);
+
+    await admin.query('UPDATE public.learning_files SET deleted_at=NOW() WHERE id = ANY($1)', [[draftFileId, subtractionFileId, unselectedTrashFileId]]);
+    const emptiedTrash = await json(base, '/api/learning-files/trash', {
+      method: 'DELETE', token: teacherToken,
+      body: { file_ids: [draftFileId, subtractionFileId], reason: 'Synthetic restricted-role Trash integration test.' },
+    });
+    assert.equal(emptiedTrash.status, 200, 'Empty Trash must execute under its isolated restricted role; response=' + JSON.stringify(emptiedTrash.body));
+    assert.deepEqual(emptiedTrash.body.deleted_file_ids, [draftFileId]);
+    assert.deepEqual(emptiedTrash.body.retained_items, [{
+      file_id: subtractionFileId,
+      title: 'Synthetic Subtraction Set',
+      reason_code: 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE',
+    }]);
+    const trashVerification = await admin.query(
+      'SELECT ' +
+      '(SELECT COUNT(*)::int FROM public.learning_files WHERE id=$1) AS deleted_file_count, ' +
+      '(SELECT COUNT(*)::int FROM public.questions WHERE learning_file_id=$1) AS deleted_question_count, ' +
+      '(SELECT COUNT(*)::int FROM public.learning_files WHERE id=$2 AND deleted_at IS NOT NULL) AS retained_file_count, ' +
+      '(SELECT COUNT(*)::int FROM public.game_results WHERE question_set_id=$2) AS retained_history_count, ' +
+      '(SELECT COUNT(*)::int FROM public.learning_files WHERE id=$3 AND deleted_at IS NOT NULL) AS unselected_trash_retained_count',
+      [draftFileId, subtractionFileId, unselectedTrashFileId]
+    );
+    assert.equal(trashVerification.rows[0].deleted_file_count, 0);
+    assert.equal(trashVerification.rows[0].deleted_question_count, 0);
+    assert.equal(trashVerification.rows[0].retained_file_count, 1);
+    assert.equal(Number(trashVerification.rows[0].retained_history_count), 4);
+    assert.equal(trashVerification.rows[0].unselected_trash_retained_count, 1);
+
+    const liveSourceId = (await admin.query(
+      "INSERT INTO public.learning_files (title,file_name,file_url,grade_level,difficulty,file_type,subject," +
+      "published,source,uploaded_by,file_size,deleted_at,publish_status,content_role,generation_status) VALUES " +
+      "('Synthetic trashed source with live dependent','source-active.pptx','/source-active.pptx','Grade 1','Easy'," +
+      "'lesson','Mathematics',false,'lesson',$1,1024,NOW(),'staged','lesson_source','source_ready') RETURNING id",
+      [teacher]
+    )).rows[0].id;
+    const liveChildId = (await admin.query(
+      "INSERT INTO public.learning_files (title,file_name,file_url,grade_level,difficulty,file_type,subject," +
+      "published,source,uploaded_by,file_size,deleted_at,publish_status,content_role,source_learning_file_id," +
+      "generation_status,approval_status,approved_at,approved_by) VALUES " +
+      "('Synthetic active dependent set','source-active.pptx','/active-dependent.json','Grade 1','Easy','lesson'," +
+      "'Mathematics',true,'lesson',$1,1024,NULL,'active','question_set',$2,'ready_for_review','approved',NOW(),$1) " +
+      "RETURNING id",
+      [teacher, liveSourceId]
+    )).rows[0].id;
+    const liveChildQuestionId = (await admin.query(
+      "INSERT INTO public.questions (learning_file_id,question,options,correct_answer,grade_level,difficulty," +
+      "math_topic,source,published,topic_id) VALUES ($1,'Synthetic dependent question',$2::jsonb,'4','Grade 1'," +
+      "'Easy','Basic Addition','synthetic',true,'basic_addition') RETURNING id",
+      [liveChildId, JSON.stringify(['1','2','3','4'])]
+    )).rows[0].id;
+    const liveChildResultId = (await admin.query(
+      "INSERT INTO public.game_results (parent_id,student_name,resolved_student_id,grade_level,difficulty," +
+      "math_topic,score,total_items,percentage,question_set_id,question_id,is_unlinked) " +
+      "VALUES ($1,'Synthetic Student',$2,'Grade 1','Easy','Basic Addition',1,1,100,$3,$4,false) RETURNING id",
+      [parentCode, student, liveChildId, liveChildQuestionId]
+    )).rows[0].id;
+
+    const liveSourceTrash = await json(base, '/api/learning-files/trash', {
+      method: 'DELETE', token: teacherToken,
+      body: { file_ids: [liveSourceId], reason: 'Synthetic live-source dependency safety test.' },
+    });
+    assert.equal(liveSourceTrash.status, 200);
+    assert.deepEqual(liveSourceTrash.body.deleted_file_ids, []);
+    assert.deepEqual(liveSourceTrash.body.retained_items, [{
+      file_id: liveSourceId,
+      title: 'Synthetic trashed source with live dependent',
+      reason_code: 'REUSABLE_SOURCE_STILL_REFERENCED',
+    }]);
+    const liveDependencyVerification = await admin.query(
+      'SELECT ' +
+      '(SELECT COUNT(*)::int FROM public.learning_files WHERE id=$1 AND deleted_at IS NOT NULL) AS source_retained, ' +
+      '(SELECT COUNT(*)::int FROM public.learning_files WHERE id=$2 AND deleted_at IS NULL AND source_learning_file_id=$1) AS live_child_retained, ' +
+      '(SELECT COUNT(*)::int FROM public.questions WHERE id=$3 AND learning_file_id=$2) AS live_question_retained, ' +
+      '(SELECT COUNT(*)::int FROM public.game_results WHERE id=$4 AND question_set_id=$2 AND question_id=$3) AS history_retained',
+      [liveSourceId, liveChildId, liveChildQuestionId, liveChildResultId]
+    );
+    assert.deepEqual(liveDependencyVerification.rows[0], {
+      source_retained: 1,
+      live_child_retained: 1,
+      live_question_retained: 1,
+      history_retained: 1,
+    });
+
+    const unselectedSourceId = (await admin.query(
+      "INSERT INTO public.learning_files (title,file_name,file_url,grade_level,difficulty,file_type,subject," +
+      "published,source,uploaded_by,file_size,deleted_at,publish_status,content_role,generation_status) VALUES " +
+      "('Synthetic source with unselected trashed child','unselected-source.pptx','/unselected-source.pptx'," +
+      "'Grade 1','Easy','lesson','Mathematics',false,'lesson',$1,1024,NOW(),'staged','lesson_source','source_ready') " +
+      "RETURNING id",
+      [teacher]
+    )).rows[0].id;
+    const unselectedChildId = (await admin.query(
+      "INSERT INTO public.learning_files (title,file_name,file_url,grade_level,difficulty,file_type,subject," +
+      "published,source,uploaded_by,file_size,deleted_at,publish_status,content_role,source_learning_file_id," +
+      "generation_status) VALUES ('Synthetic unselected trashed child','unselected-source.pptx','/unselected-child.json'," +
+      "'Grade 1','Easy','lesson','Mathematics',false,'lesson',$1,512,NOW(),'staged','question_set',$2,'ready_for_review') " +
+      "RETURNING id",
+      [teacher, unselectedSourceId]
+    )).rows[0].id;
+    const unselectedChildTrash = await json(base, '/api/learning-files/trash', {
+      method: 'DELETE', token: teacherToken,
+      body: { file_ids: [unselectedSourceId], reason: 'Synthetic unselected-child safety test.' },
+    });
+    assert.equal(unselectedChildTrash.status, 200);
+    assert.deepEqual(unselectedChildTrash.body.deleted_file_ids, []);
+    assert.deepEqual(unselectedChildTrash.body.retained_items, [{
+      file_id: unselectedSourceId,
+      title: 'Synthetic source with unselected trashed child',
+      reason_code: 'TRASHED_DERIVATIVE_NOT_SELECTED',
+    }]);
+    const selectedDependencyCleanup = await json(base, '/api/learning-files/trash', {
+      method: 'DELETE', token: teacherToken,
+      body: { file_ids: [unselectedSourceId, unselectedChildId], reason: 'Synthetic selected-dependency cleanup test.' },
+    });
+    assert.equal(selectedDependencyCleanup.status, 200);
+    assert.deepEqual(selectedDependencyCleanup.body.deleted_file_ids, [unselectedChildId, unselectedSourceId]);
+    assert.deepEqual(selectedDependencyCleanup.body.retained_items, []);
+
+    const trashedCandidateId = (await admin.query(
+      "INSERT INTO public.learning_files (title,file_name,file_url,grade_level,difficulty,file_type,subject," +
+      "published,source,uploaded_by,file_size,deleted_at,publish_status,content_role,generation_status) VALUES " +
+      "('Synthetic selected trashed candidate','selected-trash.json','/selected-trash.json','Grade 1','Easy'," +
+      "'fixed_questions','Mathematics',false,'fixed',$1,128,NOW(),'staged','question_set','complete') RETURNING id",
+      [teacher]
+    )).rows[0].id;
+    const untrashedCandidateId = (await admin.query(
+      "INSERT INTO public.learning_files (title,file_name,file_url,grade_level,difficulty,file_type,subject," +
+      "published,source,uploaded_by,file_size,deleted_at,publish_status,content_role,generation_status) VALUES " +
+      "('Synthetic active non-trash candidate','active.json','/active.json','Grade 1','Easy','fixed_questions'," +
+      "'Mathematics',true,'fixed',$1,128,NULL,'active','question_set','complete') RETURNING id",
+      [teacher]
+    )).rows[0].id;
+    const mixedTrashSelection = await json(base, '/api/learning-files/trash', {
+      method: 'DELETE', token: teacherToken,
+      body: { file_ids: [trashedCandidateId, untrashedCandidateId], reason: 'Synthetic Trash-scope enforcement test.' },
+    });
+    assert.equal(mixedTrashSelection.status, 404);
+    assert.match(mixedTrashSelection.body.error, /no longer in Trash/i);
+    const mixedTrashVerification = await admin.query(
+      'SELECT ' +
+      '(SELECT COUNT(*)::int FROM public.learning_files WHERE id=$1 AND deleted_at IS NOT NULL) AS trashed_candidate_retained, ' +
+      '(SELECT COUNT(*)::int FROM public.learning_files WHERE id=$2 AND deleted_at IS NULL AND published=true) AS active_candidate_retained',
+      [trashedCandidateId, untrashedCandidateId]
+    );
+    assert.deepEqual(mixedTrashVerification.rows[0], {
+      trashed_candidate_retained: 1,
+      active_candidate_retained: 1,
+    });
   } finally {
     if (appServer) await new Promise((resolve) => appServer.close(resolve));
     if (appPool) await appPool.end().catch(() => {});
