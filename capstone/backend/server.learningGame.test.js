@@ -1199,7 +1199,15 @@ test('lesson upload fails gracefully and persists a failed source record without
 
   let insertCalled = false;
   let failedStatusPersisted = false;
+  let failedStatusUpdateSql = null;
+  let failedStatusUpdateParams = null;
   let insertedLearningFileParams = null;
+  const generationDiagnosticLogs = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => generationDiagnosticLogs.push(args.map(String).join(' '));
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
   setQueryHandler(async (sql, params) => {
     if (sql.startsWith('insert into public.learning_files')) {
       insertCalled = true;
@@ -1215,6 +1223,8 @@ test('lesson upload fails gracefully and persists a failed source record without
     }
     if (sql.startsWith('update public.learning_files') && sql.includes("generation_status = 'failed'")) {
       failedStatusPersisted = true;
+      failedStatusUpdateSql = sql;
+      failedStatusUpdateParams = params;
     }
     return emptyResult;
   });
@@ -1244,6 +1254,188 @@ test('lesson upload fails gracefully and persists a failed source record without
     'basic_addition',
   ]);
   assert.equal(failedStatusPersisted, true);
+  assert.deepEqual(failedStatusUpdateParams, [303, 'QUESTION_AI_NOT_CONFIGURED', 2, null]);
+  assert.deepEqual(
+    [...failedStatusUpdateSql.matchAll(/\$(\d+)/g)].map((match) => Number(match[1])).sort(),
+    [1, 2, 3, 4],
+    'the failure status query must use every bound parameter with contiguous PostgreSQL placeholders'
+  );
+  const diagnosticText = generationDiagnosticLogs.join('\n');
+  assert.match(diagnosticText, /lesson_generation_failed/);
+  assert.match(diagnosticText, /provider_configuration/);
+  assert.match(diagnosticText, /QUESTION_AI_NOT_CONFIGURED/);
+  assert.doesNotMatch(diagnosticText, /server-test-key|Addition combines quantities/);
+});
+
+test('queued lesson generation persists failure and reports Failed without polling retries', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lesson-queued-failure-test-'));
+  const tempPdf = path.join(tempDir, 'lesson.pdf');
+  const uploadsDir = path.join(__dirname, 'uploads');
+  const uploadsBefore = new Set(fs.readdirSync(uploadsDir));
+  fs.writeFileSync(tempPdf, '%PDF-1.4\nLesson about basic addition');
+  const priorKey = process.env.OPENAI_API_KEY;
+  const priorParsedPdfText = parsedPdfText;
+  const originalFetch = global.fetch;
+  let providerCalls = 0;
+  let learningFile = null;
+  let failedStatusResolve;
+  const failedStatusWritten = new Promise((resolve) => { failedStatusResolve = resolve; });
+  const diagnosticLogs = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => diagnosticLogs.push(args.map(String).join(' '));
+  delete process.env.OPENAI_API_KEY;
+  parsedPdfText = 'Topic: Basic Addition\nAddition combines quantities using counters.';
+  nextUploadedFile = { path: tempPdf, originalname: 'lesson.pdf', mimetype: 'application/pdf', size: fs.statSync(tempPdf).size };
+  global.fetch = async (url, options) => {
+    if (String(url).startsWith('http://127.0.0.1')) return originalFetch(url, options);
+    if (String(url).startsWith('https://api.openai.com/')) providerCalls += 1;
+    throw new Error('unexpected external test request');
+  };
+  setQueryHandler(async (sql, params) => {
+    if (sql.startsWith('insert into public.learning_files')) {
+      learningFile = {
+        id: 9091,
+        title: 'Synthetic queued lesson',
+        grade_level: 'Grade 1',
+        difficulty: 'Easy',
+        math_topic: 'Basic Addition',
+        topic_id: 'basic_addition',
+        document_topic: 'Basic Addition',
+        file_type: 'lesson',
+        published: false,
+        source: 'lesson',
+        uploaded_by: 1,
+        generation_status: 'generating',
+        generation_stage: 'queued',
+        generation_completed_count: 0,
+        generation_remaining_count: 6,
+        requested_question_count: 6,
+        question_count: 0,
+        file_url: '/uploads/synthetic-queued-lesson.pdf',
+        file_name: 'lesson.pdf',
+        source_file_mime_type: 'application/pdf',
+      };
+      return resultRows([learningFile]);
+    }
+    if (sql.startsWith('update public.learning_files') && sql.includes("generation_status = 'failed'")) {
+      learningFile.generation_status = 'failed';
+      learningFile.generation_stage = 'failed';
+      learningFile.generation_error_code = params[1];
+      learningFile.generation_remaining_count = params[2];
+      failedStatusResolve({ sql, params });
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.includes('from public.learning_files lf') && sql.includes('left join public.questions')) {
+      return resultRows([learningFile]);
+    }
+    return emptyResult;
+  });
+  t.after(async () => {
+    console.error = originalConsoleError;
+    global.fetch = originalFetch;
+    parsedPdfText = priorParsedPdfText;
+    nextUploadedFile = null;
+    if (priorKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = priorKey;
+    if (fs.existsSync(tempPdf)) fs.unlinkSync(tempPdf);
+    if (fs.existsSync(tempDir)) fs.rmdirSync(tempDir);
+    for (const entry of fs.readdirSync(uploadsDir)) {
+      if (!uploadsBefore.has(entry) && entry.endsWith('_lesson.pdf')) fs.unlinkSync(path.join(uploadsDir, entry));
+    }
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  const queued = await requestJson(baseUrl, '/api/learning-files/upload', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': 'queued-missing-key' },
+    body: JSON.stringify({ title: 'Synthetic queued lesson', grade_level: 'Grade 1', difficulty: 'Easy', file_type: 'lesson', expected_question_count: '6' }),
+  });
+  assert.equal(queued.status, 202);
+  const failureWrite = await Promise.race([
+    failedStatusWritten,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Queued worker did not persist failure state')), 3000)),
+  ]);
+  assert.deepEqual(failureWrite.params, [9091, 'QUESTION_AI_NOT_CONFIGURED', 6, null]);
+  const status = await requestJson(baseUrl, '/api/learning-files/9091/generation-status');
+  assert.equal(status.status, 200);
+  assert.equal(status.body.learningFile.generation_status, 'failed');
+  assert.equal(status.body.learningFile.generation_error_code, 'QUESTION_AI_NOT_CONFIGURED');
+  assert.equal(providerCalls, 0);
+  const diagnosticText = diagnosticLogs.join('\n');
+  assert.match(diagnosticText, /lesson_generation_failed/);
+  assert.match(diagnosticText, /provider_configuration/);
+  assert.doesNotMatch(diagnosticText, /synthetic-queued-lesson|lesson\.pdf|OPENAI_API_KEY/);
+});
+
+test('generation status polling reports orphaned work as interrupted without restarting AI or mutating records', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const uploadsDir = path.join(__dirname, 'uploads');
+  const uploadName = `interrupted-generation-${Date.now()}-${Math.random().toString(16).slice(2)}.pdf`;
+  const uploadPath = path.join(uploadsDir, uploadName);
+  const priorKey = process.env.OPENAI_API_KEY;
+  const originalFetch = global.fetch;
+  const priorParsedPdfText = parsedPdfText;
+  const queryLog = [];
+  let providerCalls = 0;
+  process.env.OPENAI_API_KEY = 'synthetic-key-must-not-be-logged';
+  parsedPdfText = 'Topic: Basic Addition\nAddition combines quantities using counters.';
+  fs.writeFileSync(uploadPath, '%PDF-1.4\nsynthetic lesson fixture');
+  global.fetch = async (url, options) => {
+    if (String(url).startsWith('http://127.0.0.1')) return originalFetch(url, options);
+    if (String(url).startsWith('https://api.openai.com/')) {
+      providerCalls += 1;
+      throw new Error('synthetic provider request must not be reached');
+    }
+    throw new Error('unexpected synthetic test request');
+  };
+  setQueryHandler(async (sql, params) => {
+    queryLog.push({ sql, params });
+    if (sql.includes('from public.learning_files lf') && sql.includes('left join public.questions')) {
+      return resultRows([{
+        id: 9087,
+        uploaded_by: 1,
+        source: 'lesson',
+        deleted_at: null,
+        generation_status: 'generating',
+        generation_stage: 'generating',
+        generation_completed_count: 0,
+        generation_remaining_count: 2,
+        requested_question_count: 2,
+        question_count: 0,
+        file_url: `/uploads/${uploadName}`,
+        file_name: uploadName,
+        source_file_mime_type: 'application/pdf',
+        title: 'Synthetic stale lesson',
+        grade_level: 'Grade 1',
+        difficulty: 'Easy',
+      }]);
+    }
+    return emptyResult;
+  });
+  t.after(async () => {
+    global.fetch = originalFetch;
+    parsedPdfText = priorParsedPdfText;
+    if (priorKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = priorKey;
+    if (fs.existsSync(uploadPath)) fs.unlinkSync(uploadPath);
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  const response = await requestJson(baseUrl, '/api/learning-files/9087/generation-status');
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.learningFile.generation_status, 'failed');
+  assert.equal(response.body.learningFile.generation_error_code, 'GENERATION_INTERRUPTED');
+  assert.equal(response.body.learningFile.generation_interrupted, true);
+  assert.equal(providerCalls, 0, 'a status read must never submit another OpenAI request');
+  assert.equal(queryLog.filter(({ sql }) => /^\s*update\s|^\s*insert\s|^\s*delete\s/i.test(sql)).length, 0);
+  assert.equal(queryLog.some(({ sql }) => sql.includes('from public.learning_files where id = $1')), false);
 });
 
 test('a failed AI generation key cannot replay, while a deliberate new key creates one new attempt', async (t) => {
