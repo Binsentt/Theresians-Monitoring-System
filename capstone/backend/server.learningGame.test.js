@@ -1957,6 +1957,171 @@ test('lesson upload generates exactly the requested staged questions through the
   assert.equal(learningFileInsertParams[11], 1);
 });
 
+test('lesson upload reaches the generation provider for readable noncanonical Mathematics lessons in Grades 1 through 6', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lesson-all-grade-route-test-'));
+  const tempPdf = path.join(tempDir, 'all-grade-lesson.pdf');
+  const uploadsDir = path.join(__dirname, 'uploads');
+  const uploadsBefore = new Set(fs.readdirSync(uploadsDir));
+
+  const grades = [
+    {
+      gradeLevel: 'Grade 1',
+      title: 'Counting with Counters',
+      lessonText: 'Counting with Counters\nOne counter plus one more counter makes two. Add one more counter to two counters to make three.',
+      questions: [
+        { question: 'How many counters are there when one counter is joined by one more?', options: ['1', '2', '3', '4'], correct_answer: '2' },
+        { question: 'How many counters are there when one more is added to two?', options: ['2', '3', '4', '5'], correct_answer: '3' },
+      ],
+    },
+    {
+      gradeLevel: 'Grade 2',
+      title: 'Rows of Counters',
+      lessonText: 'Rows of Counters\nFour rows hold five counters each. Add one counter to every row to make twenty-four counters altogether.',
+      questions: [
+        { question: 'How many counters are in four rows with six counters in each row?', options: ['20', '22', '24', '26'], correct_answer: '24' },
+        { question: 'How many counters are added when one is placed in each of four rows?', options: ['2', '3', '4', '5'], correct_answer: '4' },
+      ],
+    },
+    {
+      gradeLevel: 'Grade 3',
+      title: 'Equal Rows of Blocks',
+      lessonText: 'Equal Rows of Blocks\nThree rows contain five blocks in each row. Count the complete array to find fifteen blocks.',
+      questions: [
+        { question: 'How many blocks are in three rows with five blocks in each row?', options: ['8', '12', '15', '18'], correct_answer: '15' },
+        { question: 'How many blocks are in two rows with five blocks in each row?', options: ['7', '10', '12', '15'], correct_answer: '10' },
+      ],
+    },
+    {
+      gradeLevel: 'Grade 4',
+      title: 'Combining Equal Fractions',
+      lessonText: 'Combining Equal Fractions\nOne half of a whole joined with one half of the same whole makes one whole.',
+      questions: [
+        { question: 'What whole is made from one half and one half?', options: ['One quarter', 'One half', 'One whole', 'Two wholes'], correct_answer: 'One whole' },
+        { question: 'How many halves make one whole?', options: ['1', '2', '3', '4'], correct_answer: '2' },
+      ],
+    },
+    {
+      gradeLevel: 'Grade 5',
+      title: 'Scaling a Recipe Batch',
+      lessonText: 'Scaling a Recipe Batch\nEach batch uses two cups of flour. Three equal batches need six cups altogether.',
+      questions: [
+        { question: 'How many cups are needed for three batches if each uses two cups?', options: ['4', '5', '6', '8'], correct_answer: '6' },
+        { question: 'How many cups are needed for two batches if each uses two cups?', options: ['2', '3', '4', '6'], correct_answer: '4' },
+      ],
+    },
+    {
+      gradeLevel: 'Grade 6',
+      title: 'Reading a Map Scale',
+      lessonText: 'Reading a Map Scale\nFor each centimeter on the map, the real distance is two kilometers. Five centimeters represent ten kilometers.',
+      questions: [
+        { question: 'What distance is represented by five centimeters when each centimeter represents two kilometers?', options: ['7 kilometers', '8 kilometers', '10 kilometers', '12 kilometers'], correct_answer: '10 kilometers' },
+        { question: 'What distance is represented by three centimeters at two kilometers for each centimeter?', options: ['5 kilometers', '6 kilometers', '8 kilometers', '9 kilometers'], correct_answer: '6 kilometers' },
+      ],
+    },
+  ];
+  const priorKey = process.env.OPENAI_API_KEY;
+  const originalFetch = global.fetch;
+  process.env.OPENAI_API_KEY = 'server-test-key';
+  const providerRequests = [];
+  const insertedLearningFiles = [];
+  const storedQuestionParams = [];
+  let nextFileId = 900;
+
+  global.fetch = async (url, options) => {
+    if (url !== 'https://api.openai.com/v1/responses') return originalFetch(url, options);
+    const request = JSON.parse(options.body);
+    providerRequests.push(request);
+    const grade = grades.find(({ gradeLevel }) => request.input[1].content[0].text.includes(`Grade: ${gradeLevel}.`));
+    assert.ok(grade, 'each provider request must include the selected grade in its generation prompt');
+    return {
+      ok: true,
+      json: async () => ({ output_text: JSON.stringify({ questions: grade.questions }) }),
+    };
+  };
+
+  setQueryHandler(async (sql, params) => {
+    if (sql === 'begin' || sql === 'commit' || sql === 'rollback') return emptyResult;
+    if (sql.startsWith('insert into public.learning_files')) {
+      const id = nextFileId++;
+      const file = {
+        id,
+        title: params[2],
+        grade_level: params[3],
+        difficulty: params[4],
+        math_topic: params[5],
+        topic_id: params[6],
+        document_topic: params[7],
+        file_type: 'lesson',
+        published: false,
+      };
+      insertedLearningFiles.push({ params, file });
+      return resultRows([file]);
+    }
+    if (sql.startsWith('insert into public.questions')) {
+      storedQuestionParams.push(params);
+    }
+    return emptyResult;
+  });
+
+  t.after(async () => {
+    nextUploadedFile = null;
+    parsedPdfText = '';
+    global.fetch = originalFetch;
+    if (priorKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = priorKey;
+    if (fs.existsSync(tempPdf)) fs.unlinkSync(tempPdf);
+    if (fs.existsSync(tempDir)) fs.rmdirSync(tempDir);
+    for (const entry of fs.readdirSync(uploadsDir)) {
+      if (!uploadsBefore.has(entry) && entry.endsWith('_all-grade-lesson.pdf')) {
+        const candidate = path.join(uploadsDir, entry);
+        if (fs.existsSync(candidate)) fs.unlinkSync(candidate);
+      }
+    }
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  for (const [index, grade] of grades.entries()) {
+    fs.writeFileSync(tempPdf, '%PDF-1.4\nSynthetic lesson fixture');
+    parsedPdfText = grade.lessonText;
+    nextUploadedFile = {
+      path: tempPdf,
+      originalname: 'all-grade-lesson.pdf',
+      mimetype: 'application/pdf',
+      size: fs.statSync(tempPdf).size,
+    };
+    const response = await requestJson(baseUrl, '/api/learning-files/upload', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': `all-grade-noncanonical-${index + 1}` },
+      body: JSON.stringify({
+        title: grade.title,
+        grade_level: grade.gradeLevel,
+        difficulty: 'Easy',
+        file_type: 'lesson',
+        expected_question_count: '2',
+      }),
+    });
+
+    assert.equal(response.status, 201, `${grade.gradeLevel} noncanonical lesson must reach generation`);
+    assert.equal(response.body.learningFile.grade_level, grade.gradeLevel);
+    assert.equal(response.body.learningFile.question_count, 2);
+    assert.equal(response.body.learningFile.published, false);
+    assert.equal(insertedLearningFiles[index].params[3], grade.gradeLevel);
+    assert.equal(insertedLearningFiles[index].params[5], grade.title, 'unlinked lesson labels must remain available without canonical metadata');
+    assert.equal(insertedLearningFiles[index].params[6], null);
+    assert.equal(providerRequests[index].text.format.schema.properties.questions.maxItems, 2);
+    assert.match(providerRequests[index].input[1].content[0].text, new RegExp(grade.lessonText.split('\n')[0]));
+    assert.equal(storedQuestionParams.slice(index * 2, index * 2 + 2).length, 2);
+  }
+
+  assert.equal(providerRequests.length, 6);
+  assert.equal(insertedLearningFiles.length, 6);
+  assert.equal(storedQuestionParams.length, 12);
+  assert.ok(storedQuestionParams.every((params) => params[7] === null), 'noncanonical Mathematics must not receive invented canonical topic IDs');
+});
+
 test('lesson generation replays identical uploads and rejects a conflicting idempotency key', async (t) => {
   const server = await listen();
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
