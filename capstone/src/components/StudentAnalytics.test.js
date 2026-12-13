@@ -743,4 +743,121 @@ describe('StudentAnalytics defensive rendering', () => {
     expect(report.querySelector('.student-analytics-back')).toBeFalsy();
     printSpy.mockRestore();
   });
+
+  test('Refresh Student Progress re-fetches the selected snapshot without requesting AI', async () => {
+    let detailLoads = 0;
+    global.fetch = jest.fn((url, options = {}) => {
+      const value = String(url);
+      if (value.startsWith('/api/activity-logs?')) return jsonResponse({ data: [] });
+      if (options.method === 'POST') return jsonResponse({ error: 'AI must not be requested by data refresh' });
+      if (value.startsWith('/api/student-progress/44')) {
+        detailLoads += 1;
+        return jsonResponse({
+          progress: { student_id: 44, student_name: 'Ava Santos' },
+          metrics: { validResultCount: detailLoads },
+          scoreHistory: [],
+          aiInsight: { status: 'cached', insight: { performance_insight: `Saved insight ${detailLoads}`, strengths: [], weaknesses: [], recommendations: [] } },
+        });
+      }
+      throw new Error(`Unexpected request: ${value}`);
+    });
+
+    await act(async () => root.render(<StudentAnalytics />));
+    expect(detailLoads).toBe(1);
+    expect(container.textContent).toContain('Saved insight 1');
+
+    const refreshButton = container.querySelector('button[aria-label="Refresh Student Progress"]');
+    expect(refreshButton).not.toBeNull();
+    await act(async () => refreshButton.click());
+
+    expect(detailLoads).toBe(2);
+    expect(global.fetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+    expect(container.textContent).toContain('Saved insight 2');
+    expect(container.textContent).toContain('2');
+  });
+
+  test('prevents duplicate Student Progress requests while an explicit refresh is pending', async () => {
+    let detailLoads = 0;
+    let resolveRefresh;
+    global.fetch = jest.fn((url) => {
+      const value = String(url);
+      if (value.startsWith('/api/activity-logs?')) return jsonResponse({ data: [] });
+      if (value.startsWith('/api/student-progress/44')) {
+        detailLoads += 1;
+        if (detailLoads === 2) return new Promise((resolve) => { resolveRefresh = resolve; });
+        return jsonResponse({ progress: { student_id: 44, student_name: 'Ava Santos' }, metrics: { validResultCount: detailLoads }, aiInsight: null });
+      }
+      throw new Error(`Unexpected request: ${value}`);
+    });
+
+    await act(async () => root.render(<StudentAnalytics />));
+    const refreshButton = container.querySelector('button[aria-label="Refresh Student Progress"]');
+    await act(async () => {
+      refreshButton.click();
+      refreshButton.click();
+    });
+
+    expect(detailLoads).toBe(2);
+    expect(refreshButton.disabled).toBe(true);
+    expect(global.fetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+
+    await act(async () => resolveRefresh(jsonResponse({ progress: { student_id: 44, student_name: 'Ava Santos' }, metrics: { validResultCount: 9 }, aiInsight: null })));
+    expect(container.textContent).toContain('9');
+  });
+
+  test('a failed Student Progress refresh leaves the current snapshot and saved insight visible', async () => {
+    let detailLoads = 0;
+    global.fetch = jest.fn((url) => {
+      const value = String(url);
+      if (value.startsWith('/api/activity-logs?')) return jsonResponse({ data: [] });
+      if (value.startsWith('/api/student-progress/44')) {
+        detailLoads += 1;
+        return detailLoads === 1
+          ? jsonResponse({
+            progress: { student_id: 44, student_name: 'Ava Santos' },
+            metrics: { validResultCount: 3 },
+            scoreHistory: [],
+            aiInsight: { status: 'cached', insight: { performance_insight: 'Keep the last saved insight.', strengths: [], weaknesses: [], recommendations: [] } },
+          })
+          : Promise.resolve({ ok: false, status: 503, json: async () => ({ error: 'unavailable' }) });
+      }
+      throw new Error(`Unexpected request: ${value}`);
+    });
+
+    await act(async () => root.render(<StudentAnalytics />));
+    await act(async () => container.querySelector('button[aria-label="Refresh Student Progress"]').click());
+
+    expect(container.textContent).toContain('Ava Santos');
+    expect(container.textContent).toContain('Keep the last saved insight.');
+    expect(container.textContent).toContain('Student Progress could not be refreshed');
+    expect(container.textContent).toContain('3');
+  });
+
+  test('does not apply a pending Student Progress refresh after the selected student changes', async () => {
+    let resolveOldRefresh;
+    let student44Loads = 0;
+    global.fetch = jest.fn((url) => {
+      const value = String(url);
+      if (value.startsWith('/api/activity-logs?')) return jsonResponse({ data: [] });
+      if (value.startsWith('/api/student-progress/44')) {
+        student44Loads += 1;
+        if (student44Loads === 2) return new Promise((resolve) => { resolveOldRefresh = resolve; });
+        return jsonResponse({ progress: { student_id: 44, student_name: 'Ava Santos' }, metrics: {}, aiInsight: null });
+      }
+      if (value.startsWith('/api/student-progress/45')) {
+        return jsonResponse({ progress: { student_id: 45, student_name: 'Noah Santos' }, metrics: {}, aiInsight: null });
+      }
+      throw new Error(`Unexpected request: ${value}`);
+    });
+
+    await act(async () => root.render(<StudentAnalytics />));
+    await act(async () => container.querySelector('button[aria-label="Refresh Student Progress"]').click());
+    mockStudentId = '45';
+    await act(async () => root.render(<StudentAnalytics />));
+    expect(container.textContent).toContain('Noah Santos');
+
+    await act(async () => resolveOldRefresh(jsonResponse({ progress: { student_id: 44, student_name: 'Ava Santos' }, metrics: {}, aiInsight: null })));
+    expect(container.textContent).toContain('Noah Santos');
+    expect(container.textContent).not.toContain('Ava Santos');
+  });
 });
