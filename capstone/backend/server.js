@@ -1,4 +1,5 @@
 const express = require('express');
+const { createRailwayHstsMiddleware } = require('../shared/railwayHsts');
 const cors = require('cors');
 const path = require('path');
 const dns = require('dns');
@@ -227,6 +228,7 @@ const {
 } = require('./websiteSession.service');
 
 const app = express();
+app.use(createRailwayHstsMiddleware());
 const port = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'change-this-in-production';
 const CANONICAL_CAMPAIGN_WEIGHT = PLAYER_FACING_TASKS
