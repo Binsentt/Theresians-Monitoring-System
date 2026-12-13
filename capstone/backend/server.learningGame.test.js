@@ -4,13 +4,17 @@ const Module = require('node:module');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { buildLearningFileApprovalFingerprint } = require('./learningFileApproval.utils');
+const { MAX_STORED_FILE_BYTES } = require('./learningFileDownload');
 
 const priorAiGenerationEnabled = process.env.AI_GENERATION_ENABLED;
 process.env.AI_GENERATION_ENABLED = 'true';
+const testUploadFiles = new Set();
 test.after(() => {
   if (priorAiGenerationEnabled === undefined) delete process.env.AI_GENERATION_ENABLED;
   else process.env.AI_GENERATION_ENABLED = priorAiGenerationEnabled;
+  testUploadFiles.forEach((filePath) => fs.rmSync(filePath, { force: true }));
 });
 
 const emptyResult = { rows: [] };
@@ -136,6 +140,185 @@ const requestJson = async (baseUrl, path, options = {}) => {
     body: await response.json(),
   };
 };
+
+const requestRaw = async (baseUrl, requestPath, options = {}) => fetch(`${baseUrl}${requestPath}`, {
+  ...options,
+  headers: {
+    Authorization: 'Bearer teacher-token',
+    ...(options.headers || {}),
+  },
+});
+
+const writeTestUpload = (fileName, bytes) => {
+  const uploadsRoot = path.resolve(process.env.UPLOADS_DIR || path.join(__dirname, 'uploads'));
+  fs.mkdirSync(uploadsRoot, { recursive: true });
+  const filePath = path.join(uploadsRoot, fileName);
+  fs.writeFileSync(filePath, bytes);
+  testUploadFiles.add(filePath);
+  return filePath;
+};
+
+test('authenticated manager downloads validated source bytes with the original safe filename', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const bytes = fs.readFileSync(path.join(__dirname, 'test-fixtures', 'fixed-question-four-choice.pdf'));
+  const storedName = 'pr67-download-exact.pdf';
+  writeTestUpload(storedName, bytes);
+  setQueryHandler(async (sql, params) => {
+    if (sql.startsWith('select id, file_name, file_url, file_type, source_file_mime_type')) {
+      assert.deepEqual(params, [771]);
+      return resultRows([{
+        id: 771,
+        file_name: 'Grade 1 Questions.pdf',
+        file_url: `/uploads/${storedName}`,
+        file_type: 'fixed_questions',
+        source_file_mime_type: 'application/pdf',
+        source_content_fingerprint: crypto.createHash('sha256').update(bytes).digest('hex'),
+        source_file_bytes: null,
+      }]);
+    }
+    return emptyResult;
+  });
+  t.after(async () => {
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  const response = await requestRaw(baseUrl, '/api/learning-files/771/download');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'application/pdf');
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.match(response.headers.get('content-disposition') || '', /filename="Grade 1 Questions\.pdf"/);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+});
+
+test('download uses validated database bytes when present and does not fetch stored external URLs', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const bytes = fs.readFileSync(path.join(__dirname, 'test-fixtures', 'fixed-question-four-choice.pdf'));
+  setQueryHandler(async (sql, params) => {
+    if (sql.startsWith('select id, file_name, file_url, file_type, source_file_mime_type')) {
+      assert.deepEqual(params, [772]);
+      return resultRows([{
+        id: 772,
+        file_name: 'Archived Questions.pdf',
+        file_url: 'https://files.invalid/source.pdf',
+        file_type: 'fixed_questions',
+        source_file_mime_type: 'application/pdf',
+        source_content_fingerprint: crypto.createHash('sha256').update(bytes).digest('hex'),
+        source_file_bytes: bytes,
+      }]);
+    }
+    return emptyResult;
+  });
+  t.after(async () => {
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  const response = await requestRaw(baseUrl, '/api/learning-files/772/download');
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+});
+
+test('download rejects missing or HTML error files and missing static uploads never become the SPA', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const html = Buffer.from('<!doctype html><title>Application fallback</title>');
+  writeTestUpload('error-page.pptx', html);
+  setQueryHandler(async (sql, params) => {
+    if (sql.startsWith('select id, file_name, file_url, file_type, source_file_mime_type')) {
+      const id = Number(params[0]);
+      if (id === 773) {
+        return resultRows([{
+          id,
+          file_name: 'missing-source.pdf',
+          file_url: '/uploads/pr67-missing.pdf',
+          file_type: 'fixed_questions',
+          source_file_mime_type: 'application/pdf',
+          source_content_fingerprint: null,
+          source_file_bytes: null,
+        }]);
+      }
+      return resultRows([{
+        id,
+        file_name: 'error-page.pptx',
+        file_url: '/uploads/error-page.pptx',
+        file_type: 'lesson',
+        source_file_mime_type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        source_content_fingerprint: crypto.createHash('sha256').update(html).digest('hex'),
+        source_file_bytes: null,
+      }]);
+    }
+    return emptyResult;
+  });
+  t.after(async () => {
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  const missing = await requestRaw(baseUrl, '/api/learning-files/773/download');
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).code, 'SOURCE_FILE_UNAVAILABLE');
+
+  const invalid = await requestRaw(baseUrl, '/api/learning-files/774/download');
+  assert.equal(invalid.status, 409);
+  assert.equal((await invalid.json()).code, 'SOURCE_FILE_INVALID');
+
+  const staticMissing = await requestRaw(baseUrl, '/uploads/never-uploaded.pptx');
+  assert.equal(staticMissing.status, 404);
+  assert.match(staticMissing.headers.get('content-type') || '', /application\/json/);
+  assert.equal((await staticMissing.json()).code, 'UPLOAD_NOT_FOUND');
+});
+
+test('download refuses an oversized stored database document without returning its bytes', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  setQueryHandler(async (sql, params) => {
+    if (sql.startsWith('select id, file_name, file_url, file_type, source_file_mime_type')) {
+      assert.match(sql, /octet_length\(source_file_bytes\)/);
+      assert.deepEqual(params, [775]);
+      return resultRows([{
+        id: 775,
+        file_name: 'too-large.pdf',
+        file_url: '/uploads/too-large.pdf',
+        file_type: 'fixed_questions',
+        source_file_mime_type: 'application/pdf',
+        source_content_fingerprint: null,
+        source_file_bytes: null,
+        source_file_bytes_size: MAX_STORED_FILE_BYTES + 1,
+      }]);
+    }
+    return emptyResult;
+  });
+  t.after(async () => {
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  const response = await requestRaw(baseUrl, '/api/learning-files/775/download');
+  assert.equal(response.status, 413);
+  assert.equal((await response.json()).code, 'SOURCE_FILE_TOO_LARGE');
+});
+
+test('source download requires manager authentication', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  let fileReadCount = 0;
+  setQueryHandler(async (sql) => {
+    if (sql.startsWith('select id, file_name, file_url, file_type, source_file_mime_type')) fileReadCount += 1;
+    return emptyResult;
+  });
+  t.after(async () => {
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  const response = await fetch(`${baseUrl}/api/learning-files/771/download`);
+  assert.equal(response.status, 401);
+  assert.equal(fileReadCount, 0);
+});
 
 test('AI runtime status and generation route enforce a server-side pause before database or provider work', async (t) => {
   const server = await listen();
@@ -3138,6 +3321,186 @@ test('historically referenced question sets cannot be permanently deleted', asyn
   assert.equal(response.status, 409);
   assert.match(response.body.error, /historical.*results/i);
   assert.equal(destructiveDeleteCalled, false);
+});
+
+test('individual permanent deletion rejects a generation in progress', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  let destructiveDeleteCalled = false;
+  setQueryHandler(async (sql, params) => {
+    if (sql.startsWith('select * from public.learning_files where id = $1') && sql.includes('deleted_at is not null')) {
+      return resultRows([{
+        id: Number(params[0]),
+        title: 'Generating Lesson',
+        file_name: 'generating.pdf',
+        published: false,
+        publish_status: 'staged',
+        generation_status: 'generating',
+        deleted_at: '2026-12-14T00:00:00.000Z',
+      }]);
+    }
+    if (sql.startsWith('delete from public.questions') || sql.startsWith('delete from public.learning_files')) destructiveDeleteCalled = true;
+    return emptyResult;
+  });
+  t.after(async () => {
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  const response = await requestJson(baseUrl, '/api/learning-files/780/permanent', {
+    method: 'DELETE',
+    body: JSON.stringify({ reason: 'Remove an interrupted generation.' }),
+  });
+  assert.equal(response.status, 409);
+  assert.equal(response.body.code, 'LESSON_GENERATION_IN_PROGRESS');
+  assert.equal(destructiveDeleteCalled, false);
+});
+
+test('individual permanent deletion removes an eligible trashed file and its managed questions transactionally', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const statements = [];
+  setQueryHandler(async (sql, params) => {
+    statements.push(sql);
+    if (sql.startsWith('select * from public.learning_files where id = $1') && sql.includes('deleted_at is not null')) {
+      return resultRows([{
+        id: Number(params[0]),
+        title: 'Eligible synthetic set',
+        file_name: 'eligible.json',
+        file_url: '/uploads/pr67-eligible-absent.json',
+        file_type: 'fixed_questions',
+        published: false,
+        publish_status: 'staged',
+        generation_status: 'not_applicable',
+        deleted_at: '2026-12-14T00:00:00.000Z',
+      }]);
+    }
+    if (sql.startsWith('select 1 from public.game_results where question_set_id = $1')) return emptyResult;
+    if (sql.startsWith('select id from public.learning_files where source_learning_file_id = $1')) return emptyResult;
+    if (sql.startsWith('delete from public.learning_files') && sql.includes('returning')) {
+      return resultRows([{ id: Number(params[0]), file_url: '/uploads/pr67-eligible-absent.json' }]);
+    }
+    return emptyResult;
+  });
+  t.after(async () => {
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  const response = await requestJson(baseUrl, '/api/learning-files/786/permanent', {
+    method: 'DELETE',
+    body: JSON.stringify({ reason: 'Remove eligible synthetic Trash content.' }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.success, true);
+  assert.deepEqual(statements.filter((sql) => sql.startsWith('delete from public.questions')).length, 1);
+  assert.deepEqual(statements.filter((sql) => sql.startsWith('delete from public.learning_files')).length, 1);
+  assert.ok(statements.indexOf('commit') > statements.indexOf('delete from public.learning_files'));
+  assert.equal(response.body.physical_file_disposition.physical_file_deleted, false);
+});
+
+test('restoring a trashed record clears only its Trash marker', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  setQueryHandler(async (sql, params) => {
+    if (sql.startsWith('update public.learning_files set deleted_at = null')) {
+      assert.deepEqual(params, [787]);
+      return resultRows([{
+        id: 787,
+        title: 'Restored synthetic source',
+        file_name: 'restored-source.pptx',
+        file_type: 'lesson',
+        deleted_at: null,
+      }]);
+    }
+    return emptyResult;
+  });
+  t.after(async () => {
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  const response = await requestJson(baseUrl, '/api/learning-files/787/restore', { method: 'POST' });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.success, true);
+  assert.equal(response.body.learningFile.deleted_at, null);
+});
+
+test('individual permanent deletion retains a reusable source while any child references it', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  let destructiveDeleteCalled = false;
+  setQueryHandler(async (sql, params) => {
+    if (sql.startsWith('select * from public.learning_files where id = $1') && sql.includes('deleted_at is not null')) {
+      return resultRows([{
+        id: Number(params[0]),
+        title: 'Reusable Lesson Source',
+        file_name: 'source.pdf',
+        file_type: 'lesson',
+        content_role: 'lesson_source',
+        published: false,
+        publish_status: 'staged',
+        generation_status: 'source_ready',
+        deleted_at: '2026-12-14T00:00:00.000Z',
+      }]);
+    }
+    if (sql.startsWith('select 1 from public.game_results where question_set_id = $1')) return emptyResult;
+    if (sql.startsWith('select id from public.learning_files where source_learning_file_id = $1')) {
+      assert.deepEqual(params, [781]);
+      return resultRows([{ id: 782 }]);
+    }
+    if (sql.startsWith('delete from public.questions') || sql.startsWith('delete from public.learning_files')) destructiveDeleteCalled = true;
+    return emptyResult;
+  });
+  t.after(async () => {
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  const response = await requestJson(baseUrl, '/api/learning-files/781/permanent', {
+    method: 'DELETE',
+    body: JSON.stringify({ reason: 'Remove an unused lesson source.' }),
+  });
+  assert.equal(response.status, 409);
+  assert.equal(response.body.code, 'REUSABLE_SOURCE_STILL_REFERENCED');
+  assert.equal(destructiveDeleteCalled, false);
+});
+
+test('Trash metadata reports protected history and source dependencies without returning student data', async (t) => {
+  const server = await listen();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  setQueryHandler(async (sql) => {
+    if (sql.startsWith('select lf.*') && sql.includes('where lf.deleted_at is not null')) {
+      assert.match(sql, /has_historical_game_results/);
+      assert.match(sql, /has_active_dependents/);
+      assert.match(sql, /has_trashed_dependents/);
+      assert.match(sql, /generation_in_progress/);
+      return resultRows([{
+        id: 783,
+        title: 'Protected synthetic record',
+        file_name: 'protected.json',
+        file_type: 'fixed_questions',
+        deleted_at: '2026-12-14T00:00:00.000Z',
+        has_historical_game_results: true,
+        has_active_dependents: false,
+        has_trashed_dependents: true,
+        generation_in_progress: false,
+      }]);
+    }
+    return emptyResult;
+  });
+  t.after(async () => {
+    setQueryHandler(async () => emptyResult);
+    await close(server);
+  });
+
+  const response = await requestJson(baseUrl, '/api/learning-files/trash');
+  assert.equal(response.status, 200);
+  assert.equal(response.body.length, 1);
+  assert.equal(response.body[0].has_historical_game_results, true);
+  assert.equal(response.body[0].has_trashed_dependents, true);
+  assert.equal(Object.hasOwn(response.body[0], 'student_name'), false);
+  assert.equal(Object.hasOwn(response.body[0], 'question_content'), false);
 });
 
 test('a folder with an active question set cannot be permanently deleted', async (t) => {

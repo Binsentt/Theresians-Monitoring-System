@@ -320,6 +320,16 @@ describe('LessonQuestionManager upload and trash controls', () => {
         fixtures.files = fixtures.files.filter((file) => file.id !== 77);
         return okJson({ success: true });
       }
+      if (value.includes('/api/learning-files/77/download')) {
+        return Promise.resolve({
+          ok: true,
+          headers: { get: () => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+          blob: async () => ({
+            size: 4,
+            slice: () => ({ arrayBuffer: async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04]).buffer }),
+          }),
+        });
+      }
       return okJson([]);
     });
   });
@@ -1309,6 +1319,45 @@ describe('LessonQuestionManager upload and trash controls', () => {
     });
   });
 
+  test('Trash separates protected history and disables individual permanent deletion for protected records', async () => {
+    fixtures.trashFiles = [
+      { id: 31, title: 'Eligible Quiz', file_name: 'eligible.csv', deleted_at: '2026-05-20T00:00:00.000Z' },
+      { id: 32, title: 'Historical Quiz', file_name: 'historical.csv', deleted_at: '2026-05-20T00:00:00.000Z', has_historical_game_results: true },
+    ];
+
+    await act(async () => root.render(<LessonQuestionManager />));
+    await act(async () => clickByText(container, 'Trash Bin'));
+
+    const protectedRow = Array.from(container.querySelectorAll('.data-table-row'))
+      .find((row) => row.textContent.includes('Historical Quiz'));
+    expect(protectedRow.textContent).toContain('Retained for historical game results');
+    expect(Array.from(protectedRow.querySelectorAll('button')).find((button) => button.textContent.includes('Permanently Delete')).disabled).toBe(true);
+
+    await act(async () => clickByText(container, 'Protected history and dependencies'));
+    expect(container.querySelector('.data-table-body').textContent).toContain('Historical Quiz');
+    expect(container.querySelector('.data-table-body').textContent).not.toContain('Eligible Quiz');
+
+    await act(async () => clickByText(container, 'Eligible ('));
+    expect(container.querySelector('.data-table-body').textContent).toContain('Eligible Quiz');
+    expect(container.querySelector('.data-table-body').textContent).not.toContain('Historical Quiz');
+    expect(Array.from(container.querySelectorAll('button')).find((button) => button.textContent.includes('Empty Trash')).disabled).toBe(false);
+  });
+
+  test('Empty Trash remains available when every trashed record is protected', async () => {
+    fixtures.trashFiles = [
+      { id: 32, title: 'Historical Quiz', file_name: 'historical.csv', deleted_at: '2026-05-20T00:00:00.000Z', has_historical_game_results: true },
+    ];
+    await act(async () => root.render(<LessonQuestionManager />));
+    await act(async () => clickByText(container, 'Trash Bin'));
+    await act(async () => clickByText(container, 'Eligible ('));
+    expect(container.querySelector('.data-table-body').textContent).toContain('No eligible records.');
+
+    const emptyTrashButton = Array.from(container.querySelectorAll('button')).find((button) => button.textContent.includes('Empty Trash'));
+    expect(emptyTrashButton.disabled).toBe(false);
+    await act(async () => emptyTrashButton.click());
+    expect(document.body.querySelector('[role="dialog"][aria-labelledby="question-manager-deletion-title"]')).toBeTruthy();
+  });
+
   test('partial Empty Trash reports protected items and refreshes the remaining Trash listing', async () => {
     fixtures.trashFiles = [
       { id: 31, title: 'Eligible Quiz', file_name: 'eligible.csv', deleted_at: '2026-05-20T00:00:00.000Z' },
@@ -1752,12 +1801,23 @@ describe('LessonQuestionManager upload and trash controls', () => {
     const closeButton = Array.from(modal.querySelectorAll('button')).find((button) => button.textContent === 'Close');
     expect(downloadButton.disabled).toBe(false);
 
+    const originalCreateObjectURL = window.URL.createObjectURL;
+    const originalRevokeObjectURL = window.URL.revokeObjectURL;
+    window.URL.createObjectURL = jest.fn(() => 'blob:pr67-test');
+    window.URL.revokeObjectURL = jest.fn();
     const anchorClick = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     await act(async () => {
       downloadButton.click();
+      await Promise.resolve();
+      await Promise.resolve();
     });
     expect(anchorClick).toHaveBeenCalledTimes(1);
+    const downloadCall = global.fetch.mock.calls.find(([url]) => String(url).includes('/download'));
+    expect(downloadCall?.[0]).toBe('/api/learning-files/77/download');
+    expect(downloadCall?.[1]).toEqual({ headers: { Authorization: 'Bearer lesson-manager-token' } });
     anchorClick.mockRestore();
+    window.URL.createObjectURL = originalCreateObjectURL;
+    window.URL.revokeObjectURL = originalRevokeObjectURL;
 
     await act(async () => {
       closeButton.click();

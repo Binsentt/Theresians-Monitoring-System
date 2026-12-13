@@ -164,7 +164,7 @@ const resolveSlideTarget = (target) => {
 
 const getPart = (parts, name) => (parts instanceof Map ? parts.get(name) : parts?.[name]);
 
-const extractPptxTextFromParts = (parts) => {
+const extractPptxTextFromParts = (parts, { requireReadableText = true } = {}) => {
   const contentTypes = getPart(parts, '[Content_Types].xml');
   const presentationXml = getPart(parts, 'ppt/presentation.xml');
   const relationshipsXml = getPart(parts, 'ppt/_rels/presentation.xml.rels');
@@ -196,9 +196,10 @@ const extractPptxTextFromParts = (parts) => {
     return paragraphs.length ? `Slide ${index + 1}\n${paragraphs.join('\n')}` : '';
   }).filter(Boolean);
 
-  if (slides.length === 0) {
+  if (slides.length === 0 && requireReadableText) {
     throw new LessonTextExtractionError('LESSON_TEXT_EMPTY', 'No readable lesson text was found in this presentation.');
   }
+  if (slides.length === 0) return '';
   return cleanLessonText(slides.join('\n\n'));
 };
 
@@ -215,8 +216,9 @@ const isReadablePptxPart = (name) => (
   || /^ppt\/slides\/slide\d+\.xml$/i.test(name)
 );
 
-const readPptxParts = (filePath, { openZip = yauzl.open } = {}) => new Promise((resolve, reject) => {
-  openZip(filePath, { lazyEntries: true, validateEntrySizes: true }, (openError, zipFile) => {
+const readPptxParts = (source, { openZip = yauzl.open, openZipFromBuffer = yauzl.fromBuffer } = {}) => new Promise((resolve, reject) => {
+  const open = Buffer.isBuffer(source) ? openZipFromBuffer : openZip;
+  open(source, { lazyEntries: true, validateEntrySizes: true }, (openError, zipFile) => {
     if (openError || !zipFile) {
       reject(new LessonTextExtractionError('PPTX_STRUCTURE_INVALID', 'The uploaded PPTX could not be opened safely.'));
       return;
@@ -499,7 +501,8 @@ const extractLessonText = async (file, { extractPdfText, extractDocxText, pdfPar
       throw new LessonTextExtractionError('LESSON_DOCX_EXTRACTION_FAILED', 'DOCX text extraction failed. Check the document or save it as a new DOCX file.');
     }
   }
-  const parts = pptxParts || await readPptxParts(file.path, { openZip });
+  const pptxSource = Buffer.isBuffer(file?.buffer) ? file.buffer : file.path;
+  const parts = pptxParts || await readPptxParts(pptxSource, { openZip, openZipFromBuffer });
   return extractPptxTextFromParts(parts);
 };
 

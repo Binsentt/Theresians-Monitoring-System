@@ -8,6 +8,12 @@ const bcrypt = require('bcrypt');
 const crypto = require('crypto');
 const fs = require('fs');
 const { buildPhysicalFileDisposition } = require('./uploadFileSafety');
+const {
+  MAX_STORED_FILE_BYTES,
+  readUploadBytesSafely,
+  sanitizeDownloadFileName,
+  validateDownloadDocument,
+} = require('./learningFileDownload');
 const multer = require('multer');
 const pdfParse = require('pdf-parse');
 
@@ -290,9 +296,14 @@ const getValidatedActiveParentAccount = async (parentCode) => {
 app.use(cors());
 app.use(express.json());
 
-const uploadsDir = path.join(__dirname, 'uploads');
+const uploadsDir = path.resolve(String(process.env.UPLOADS_DIR || path.join(__dirname, 'uploads')));
 fs.mkdirSync(uploadsDir, { recursive: true });
-app.use('/uploads', express.static(uploadsDir));
+app.use('/uploads', express.static(uploadsDir), (req, res) => {
+  res.status(404).type('application/json').json({
+    error: 'This uploaded file is unavailable on this server. Re-upload the original source material.',
+    code: 'UPLOAD_NOT_FOUND',
+  });
+});
 
 const upload = multer({ dest: uploadsDir, limits: { fileSize: 30 * 1024 * 1024 } });
 
@@ -6403,16 +6414,14 @@ app.get('/api/learning-files/:id/preview', requireLessonQuestionManagerAccess, a
 
     const rawFile = fileResult.rows[0];
     const file = normalizeLearningFileRow(rawFile);
-    const filePath = file.file_url && !String(file.file_url).startsWith('http')
-      ? path.join(__dirname, String(file.file_url).replace('/uploads/', 'uploads/'))
-      : null;
     const lowerName = String(file.file_name || '').toLowerCase();
     const isTextPreview = /\.(json|csv)$/i.test(lowerName);
     let content = null;
     if (isTextPreview && Buffer.isBuffer(rawFile.source_file_bytes)) {
       content = rawFile.source_file_bytes.toString('utf8');
-    } else if (isTextPreview && filePath && fs.existsSync(filePath)) {
-      content = fs.readFileSync(filePath, 'utf8');
+    } else if (isTextPreview) {
+      const localSource = readUploadBytesSafely(file.file_url, uploadsDir);
+      if (localSource.ok) content = localSource.bytes.toString('utf8');
     }
 
     res.json({
@@ -6423,6 +6432,70 @@ app.get('/api/learning-files/:id/preview', requireLessonQuestionManagerAccess, a
   } catch (err) {
     console.error('Preview learning file failed:', err.message);
     res.status(500).json({ error: 'Failed to preview file' });
+  }
+});
+
+app.get('/api/learning-files/:id/download', requireLessonQuestionManagerAccess, async (req, res) => {
+  const fileId = Number.parseInt(req.params.id, 10);
+  if (!Number.isSafeInteger(fileId) || fileId < 1) {
+    return res.status(400).json({ error: 'Invalid file ID.', code: 'LEARNING_FILE_ID_INVALID' });
+  }
+
+  try {
+    const fileResult = await pool.query(
+      `SELECT id, file_name, file_url, file_type, source_file_mime_type,
+              source_content_fingerprint,
+              CASE WHEN octet_length(source_file_bytes) <= ${MAX_STORED_FILE_BYTES}
+                   THEN source_file_bytes ELSE NULL END AS source_file_bytes,
+              octet_length(source_file_bytes) AS source_file_bytes_size
+       FROM public.learning_files
+       WHERE id = $1
+       LIMIT 1`,
+      [fileId]
+    );
+    const file = fileResult.rows[0];
+    if (!file) return res.status(404).json({ error: 'File not found.', code: 'LEARNING_FILE_NOT_FOUND' });
+    if (Number(file.source_file_bytes_size) > MAX_STORED_FILE_BYTES) {
+      return res.status(413).json({ error: 'The stored source file exceeds the supported download size.', code: 'SOURCE_FILE_TOO_LARGE' });
+    }
+
+    let bytesResult;
+    if (Buffer.isBuffer(file.source_file_bytes)) {
+      bytesResult = { ok: true, bytes: file.source_file_bytes };
+    } else {
+      bytesResult = readUploadBytesSafely(file.file_url, uploadsDir);
+    }
+    if (!bytesResult.ok) {
+      const status = bytesResult.code === 'SOURCE_FILE_UNAVAILABLE'
+        ? 404
+        : bytesResult.code === 'SOURCE_FILE_TOO_LARGE'
+          ? 413
+          : 409;
+      return res.status(status).json({ error: bytesResult.message, code: bytesResult.code });
+    }
+
+    const validated = await validateDownloadDocument({
+      fileName: file.file_name,
+      fileType: file.file_type,
+      mimeType: file.source_file_mime_type,
+      bytes: bytesResult.bytes,
+      expectedSha256: file.source_content_fingerprint,
+    });
+    if (!validated.ok) {
+      return res.status(409).json({ error: validated.message, code: validated.code });
+    }
+
+    const downloadName = sanitizeDownloadFileName(validated.fileName);
+    res.set({
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.attachment(downloadName);
+    res.type(validated.contentType);
+    return res.status(200).send(validated.bytes);
+  } catch (error) {
+    console.error('Download learning file failed.', { code: error?.code || 'SOURCE_FILE_DOWNLOAD_FAILED' });
+    return res.status(500).json({ error: 'The source file could not be downloaded safely.', code: 'SOURCE_FILE_DOWNLOAD_FAILED' });
   }
 });
 
@@ -6791,12 +6864,28 @@ app.delete('/api/learning-files/:id/permanent', requireLessonQuestionManagerAcce
       error.code = 'ACTIVE_QUESTION_SET_CANNOT_BE_DELETED';
       throw error;
     }
+    if (isQuestionGenerationActive(file.generation_status) || isQuestionGenerationActive(file.generation_stage) || activeLessonGenerationJobs.has(fileId)) {
+      const error = createLifecycleHttpError('This lesson is still generating questions and cannot be permanently deleted.', 409);
+      error.code = 'LESSON_GENERATION_IN_PROGRESS';
+      throw error;
+    }
     const historicalResult = await client.query(
       'SELECT 1 FROM public.game_results WHERE question_set_id = $1 LIMIT 1',
       [fileId]
     );
     if (historicalResult.rows.length > 0) {
-      throw createLifecycleHttpError('This question set has historical results and cannot be permanently deleted.', 409);
+      const error = createLifecycleHttpError('This question set has historical results and cannot be permanently deleted.', 409);
+      error.code = 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE';
+      throw error;
+    }
+    const dependencyResult = await client.query(
+      'SELECT id FROM public.learning_files WHERE source_learning_file_id = $1 LIMIT 1',
+      [fileId]
+    );
+    if (dependencyResult.rows.length > 0) {
+      const error = createLifecycleHttpError('This reusable lesson source is still referenced by another question set and cannot be permanently deleted.', 409);
+      error.code = 'REUSABLE_SOURCE_STILL_REFERENCED';
+      throw error;
     }
     await client.query('DELETE FROM public.questions WHERE learning_file_id = $1', [fileId]);
     await client.query('DELETE FROM public.learning_files WHERE id = $1', [fileId]);
@@ -6938,7 +7027,23 @@ app.get('/api/learning-files/trash', requireLessonQuestionManagerAccess, async (
     const result = await pool.query(
       `SELECT lf.*,
               f.name AS folder_name,
-              COALESCE(NULLIF(TRIM(a.name), ''), a.email, 'Unknown') AS uploaded_by_name
+              COALESCE(NULLIF(TRIM(a.name), ''), a.email, 'Unknown') AS uploaded_by_name,
+              (COALESCE(lf.published, false) = true OR lf.publish_status = 'active') AS is_active_question_set,
+              EXISTS (
+                SELECT 1 FROM public.game_results gr
+                WHERE gr.question_set_id = lf.id
+              ) AS has_historical_game_results,
+              EXISTS (
+                SELECT 1 FROM public.learning_files child
+                WHERE child.source_learning_file_id = lf.id
+                  AND child.deleted_at IS NULL
+              ) AS has_active_dependents,
+              EXISTS (
+                SELECT 1 FROM public.learning_files child
+                WHERE child.source_learning_file_id = lf.id
+                  AND child.deleted_at IS NOT NULL
+              ) AS has_trashed_dependents,
+              (LOWER(COALESCE(lf.generation_status, '')) IN ('queued', 'extracting', 'generating', 'validating', 'saving')) AS generation_in_progress
        FROM public.learning_files lf
        LEFT JOIN public.folders f ON lf.folder_id = f.id
        LEFT JOIN public.accounts a ON lf.uploaded_by = a.id

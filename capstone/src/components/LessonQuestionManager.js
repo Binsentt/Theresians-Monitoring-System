@@ -166,11 +166,6 @@ function formatGameFetchDate(dateString) {
   });
 }
 
-function getPublicUrl(path) {
-  if (!path) return null;
-  return path.startsWith('http') ? path : apiUrl(path);
-}
-
 function deriveUploadTitle(file) {
   return String(file?.name || '').replace(/\.[^.]+$/, '').trim() || 'Uploaded mathematics content';
 }
@@ -264,6 +259,17 @@ function getPreviewQuestionValidationErrors(question = {}) {
   return [...new Set(structuralErrors)];
 }
 
+function getTrashRetentionReasons(row = {}) {
+  const reasons = [];
+  const isTrue = (value) => value === true || String(value).toLowerCase() === 'true';
+  if (isTrue(row.is_active_question_set) || row.published || row.publish_status === 'active') reasons.push('Active in Game');
+  if (isTrue(row.generation_in_progress)) reasons.push('Question generation is in progress');
+  if (isTrue(row.has_historical_game_results)) reasons.push('Retained for historical game results');
+  if (isTrue(row.has_active_dependents)) reasons.push('Required by a question set in My Files');
+  if (isTrue(row.has_trashed_dependents)) reasons.push('Required by a trashed generated set');
+  return reasons;
+}
+
 export default function LessonQuestionManager() {
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
@@ -312,6 +318,7 @@ export default function LessonQuestionManager() {
   const [page, setPage] = useState(1);
   const [trashPage, setTrashPage] = useState(1);
   const [trashSearch, setTrashSearch] = useState('');
+  const [trashView, setTrashView] = useState('all');
   const [formErrors, setFormErrors] = useState({});
   const [replacementConfirmation, setReplacementConfirmation] = useState(null);
   const [removalConfirmation, setRemovalConfirmation] = useState(null);
@@ -540,7 +547,7 @@ export default function LessonQuestionManager() {
       : 'No question files available yet.';
   const managedStorageBytes = Number(storageSummary?.used_bytes) || 0;
   const largestFiles = useMemo(() => getLargestLearningFiles(files), [files]);
-  const trashRows = useMemo(() => [
+  const allTrashRows = useMemo(() => [
     ...trashFiles.map((file) => ({
       ...file,
       trashType: 'File',
@@ -550,6 +557,13 @@ export default function LessonQuestionManager() {
       'trashName', 'title', 'file_name', 'grade_level', 'difficulty', 'math_topic', 'file_type', 'deleted_at',
     ]))
     .sort((left, right) => new Date(right.deleted_at || 0) - new Date(left.deleted_at || 0)), [trashFiles, trashSearch]);
+  const protectedTrashRows = useMemo(() => allTrashRows.filter((row) => getTrashRetentionReasons(row).length > 0), [allTrashRows]);
+  const eligibleTrashRows = useMemo(() => allTrashRows.filter((row) => getTrashRetentionReasons(row).length === 0), [allTrashRows]);
+  const trashRows = trashView === 'protected'
+    ? protectedTrashRows
+    : trashView === 'eligible'
+      ? eligibleTrashRows
+      : allTrashRows;
   const paginatedTrashRows = paginateTableRows(trashRows, trashPage, pageSize);
 
   useEffect(() => {
@@ -558,7 +572,7 @@ export default function LessonQuestionManager() {
 
   useEffect(() => {
     setTrashPage(1);
-  }, [trashSearch]);
+  }, [trashSearch, trashView]);
 
   const handleFormChange = (field, value) => {
     setUploadError('');
@@ -1150,20 +1164,71 @@ export default function LessonQuestionManager() {
     }
   };
 
-  const downloadFile = (file) => {
-    const url = getPublicUrl(file.file_url);
-    if (!url) {
+  const downloadFile = async (file) => {
+    const fileId = Number(file?.id);
+    if (!Number.isSafeInteger(fileId) || fileId < 1) {
       showNotification('Download is not available for this file.', 'error');
       return;
     }
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = file.file_name || file.title || 'mathematics-content';
-    link.target = '_blank';
-    link.rel = 'noreferrer';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    try {
+      const response = await fetchLessonManagerApi(lessonManagerApiUrl(`/api/learning-files/${fileId}/download`));
+      if (!response.ok) {
+        let message = 'The source file is unavailable. Re-upload the original file if you still have it.';
+        try {
+          const data = await response.json();
+          if (typeof data?.error === 'string' && data.error.trim()) message = data.error;
+        } catch {
+          // Do not display or save an HTML or other untrusted error response.
+        }
+        throw new Error(message);
+      }
+
+      const fileName = String(file.file_name || file.title || 'mathematics-content')
+        .replace(/[\\/\u0000-\u001f\u007f<>:"|?*]/g, '_')
+        .trim()
+        .slice(0, 180);
+      const extension = fileName.slice(fileName.lastIndexOf('.')).toLowerCase();
+      const expectedTypes = {
+        '.pdf': 'application/pdf',
+        '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        '.json': 'application/json',
+        '.csv': 'text/csv',
+      };
+      const expectedType = expectedTypes[extension];
+      const responseType = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!expectedType || responseType !== expectedType) {
+        throw new Error('The server returned a file type that does not match the selected source. Nothing was downloaded.');
+      }
+      const blob = await response.blob();
+      if (!blob.size) throw new Error('The source file is empty. Nothing was downloaded.');
+      const prefix = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
+      const hasPrefix = (expected) => expected.every((byte, index) => prefix[index] === byte);
+      if ((extension === '.pdf' && new TextDecoder().decode(prefix.slice(0, 5)) !== '%PDF-')
+        || (['.pptx', '.docx'].includes(extension) && !hasPrefix([0x50, 0x4b, 0x03, 0x04]))) {
+        throw new Error('The downloaded file signature is invalid. Nothing was downloaded.');
+      }
+      if (extension === '.json') {
+        let parsed;
+        try { parsed = JSON.parse(await blob.text()); } catch { parsed = null; }
+        if (!Array.isArray(parsed)) throw new Error('The downloaded question file is invalid. Nothing was downloaded.');
+      }
+      if (extension === '.csv' && !(await blob.text()).trim()) {
+        throw new Error('The downloaded question file is empty. Nothing was downloaded.');
+      }
+
+      const objectUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 60_000);
+      showNotification('Source file downloaded.');
+    } catch (error) {
+      showNotification(error.message || 'The source file could not be downloaded safely.', 'error');
+    }
   };
 
   const closeQuestionPreviewImmediately = () => {
@@ -1455,7 +1520,7 @@ export default function LessonQuestionManager() {
   };
 
   const handleEmptyTrash = () => {
-    if (trashRows.length === 0) return;
+    if (allTrashRows.length === 0) return;
     openDeletionDialog({
       kind: 'trash-bulk',
       fileIds: trashFiles.map((file) => file.id),
@@ -1699,19 +1764,41 @@ export default function LessonQuestionManager() {
     { key: 'trashType', header: 'Type' },
     { key: 'deleted_at', header: 'Deleted date', render: (value) => formatUploadDate(value) },
     {
+      key: 'retention',
+      header: 'Retention',
+      render: (_, row) => {
+        const reasons = getTrashRetentionReasons(row);
+        return reasons.length > 0
+          ? <span title={reasons.join('; ')}>Protected: {reasons.join('; ')}</span>
+          : <span>Eligible for permanent deletion</span>;
+      },
+    },
+    {
       key: 'actions',
       header: '',
       className: 'drive-actions-cell no-print',
-      render: (_, row) => (
-        <div className="drive-row-actions">
-          <button type="button" className="drive-action-button" onClick={() => restoreFile(row)}>
-            <RotateCcw size={16} />Restore
-          </button>
-          <button type="button" className="drive-action-button danger" onClick={() => permanentDeleteFile(row)}>
-            <Trash2 size={16} />Permanently Delete
-          </button>
-        </div>
-      ),
+      render: (_, row) => {
+        const retentionReasons = getTrashRetentionReasons(row);
+        return (
+          <div className="drive-row-actions">
+            <button type="button" className="drive-action-button" onClick={() => downloadFile(row)}>
+              <Download size={16} />Download
+            </button>
+            <button type="button" className="drive-action-button" onClick={() => restoreFile(row)}>
+              <RotateCcw size={16} />Restore
+            </button>
+            <button
+              type="button"
+              className="drive-action-button danger"
+              onClick={() => permanentDeleteFile(row)}
+              disabled={retentionReasons.length > 0}
+              title={retentionReasons.length > 0 ? retentionReasons.join('; ') : undefined}
+            >
+              <Trash2 size={16} />Permanently Delete
+            </button>
+          </div>
+        );
+      },
     },
   ];
 
@@ -1961,10 +2048,21 @@ export default function LessonQuestionManager() {
                     <div className="drive-panel-header">
                       <div>
                         <h2>Trash Bin</h2>
-                        <p className="empty-text">Restore items or remove them permanently.</p>
+                        <p className="empty-text">Eligible items can be permanently deleted. Protected history and source dependencies remain available to restore.</p>
                       </div>
-                      <button type="button" className="btn btn-danger" onClick={handleEmptyTrash} disabled={trashRows.length === 0}>
+              <button type="button" className="btn btn-danger" onClick={handleEmptyTrash} disabled={allTrashRows.length === 0}>
                         <Trash2 size={16} />Empty Trash
+                      </button>
+                    </div>
+                    <div className="trash-view-tabs" role="tablist" aria-label="Trash record category">
+                      <button type="button" role="tab" aria-selected={trashView === 'all'} onClick={() => setTrashView('all')}>
+                        All ({allTrashRows.length})
+                      </button>
+                      <button type="button" role="tab" aria-selected={trashView === 'eligible'} onClick={() => setTrashView('eligible')}>
+                        Eligible ({eligibleTrashRows.length})
+                      </button>
+                      <button type="button" role="tab" aria-selected={trashView === 'protected'} onClick={() => setTrashView('protected')}>
+                        Protected history and dependencies ({protectedTrashRows.length})
                       </button>
                     </div>
                     <div className="manager-modal-fields trash-file-filters">
@@ -1988,7 +2086,18 @@ export default function LessonQuestionManager() {
                         showPrintHeading={false}
                       />
                     </div>
-                    <DataTable columns={trashColumns} data={paginatedTrashRows.rows} emptyMessage={trashSearch ? 'No records match the current filters.' : 'Trash is empty.'} className="drive-table" />
+                    <DataTable
+                      columns={trashColumns}
+                      data={paginatedTrashRows.rows}
+                      emptyMessage={trashSearch
+                        ? 'No records match the current filters.'
+                        : trashFiles.length === 0
+                          ? 'Trash is empty.'
+                          : trashView === 'eligible'
+                            ? 'No eligible records. Protected history and dependencies remain in the protected view.'
+                            : 'No records in this view.'}
+                      className="drive-table"
+                    />
                     <div className="pagination-row no-print">
                       <span>{formatTableRange(paginatedTrashRows)}</span>
                       <button type="button" onClick={() => setTrashPage((current) => Math.max(1, current - 1))} disabled={paginatedTrashRows.currentPage === 1}>Previous</button>
