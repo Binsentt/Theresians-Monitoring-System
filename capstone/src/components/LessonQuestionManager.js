@@ -69,6 +69,22 @@ const fetchLessonManagerApi = (url, options = {}) => fetch(url, {
   },
 });
 
+const parseLessonUploadResponse = async (response) => {
+  try {
+    return await response.json();
+  } catch {
+    const status = Number(response?.status);
+    const statusSuffix = Number.isInteger(status) && status >= 100 && status <= 599
+      ? ` (HTTP ${status})`
+      : '';
+    const error = new Error(
+      `The upload service returned an unreadable response${statusSuffix}. Check the lesson status before retrying.`
+    );
+    error.code = 'LESSON_UPLOAD_RESPONSE_INVALID';
+    throw error;
+  }
+};
+
 export const waitForLessonGeneration = async (learningFileId, {
   signal,
   onProgress,
@@ -880,7 +896,7 @@ export default function LessonQuestionManager() {
           headers: { 'Idempotency-Key': lessonGenerationIdempotencyKey },
         } : {}),
       });
-      const data = await response.json();
+      const data = await parseLessonUploadResponse(response);
       if (!response.ok) {
         if (lessonGenerationStorageKey && data.code !== 'AI_GENERATION_IN_PROGRESS') {
           clearLessonGenerationIdempotencyKey(lessonGenerationStorageKey);
@@ -930,7 +946,7 @@ export default function LessonQuestionManager() {
       resetForm();
       setShowUploadForm(false);
     } catch (error) {
-      console.error(error);
+      if (error?.code !== 'LESSON_UPLOAD_RESPONSE_INVALID') console.error(error);
       const message = error.message || 'Upload failed. Please try again.';
       setUploadError(message);
       showNotification(message, 'error');

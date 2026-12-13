@@ -954,6 +954,44 @@ describe('LessonQuestionManager upload and trash controls', () => {
     expect(getUploadModal().querySelector('button[type="submit"]').disabled).toBe(false);
   });
 
+  test('a non-JSON upload gateway response is sanitized and keeps the idempotency key for reconciliation', async () => {
+    fixtures.uploadResponse = async () => ({
+      ok: false,
+      status: 502,
+      json: async () => {
+        throw new SyntaxError('Unexpected token \'u\', "upstream error" is not valid JSON');
+      },
+    });
+
+    await act(async () => root.render(<LessonQuestionManager />));
+    await act(async () => clickByText(container, 'New'));
+    await act(async () => clickByText(container, 'Upload File'));
+    await act(async () => {
+      const selects = getUploadModalSelects();
+      setSelectValue(selects[0], 'Grade 2');
+      setSelectValue(selects[1], 'Easy');
+      setSelectValue(selects[2], 'lesson');
+      setFieldValue(getUploadModal().querySelector('input[name="expected_question_count"]'), '20');
+      const fileInput = getUploadModal().querySelector('input[type="file"]');
+      const file = new File(['%PDF-1.4 lesson'], 'grade-2.pdf', { type: 'application/pdf' });
+      Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] });
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    await act(async () => {
+      getUploadModal().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    const uploadRequests = global.fetch.mock.calls.filter(([url, options]) => (
+      String(url).endsWith('/api/learning-files/upload') && options?.method === 'POST'
+    ));
+    expect(uploadRequests).toHaveLength(1);
+    expect(getUploadModal().textContent).toContain('The upload service returned an unreadable response (HTTP 502). Check the lesson status before retrying.');
+    expect(getUploadModal().textContent).not.toContain('upstream error');
+    expect(Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.key(index)))
+      .toEqual(expect.arrayContaining([expect.stringContaining('theresians.lesson-generation.') ]));
+  });
+
   test('does not expose the reusable Lesson source selector in the normal Upload File dialog', async () => {
     fixtures.lessonSources = [{
       id: 701,

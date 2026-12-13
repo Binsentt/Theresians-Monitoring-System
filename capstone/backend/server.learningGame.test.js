@@ -2126,7 +2126,7 @@ test('lesson generation replays identical uploads and rejects a conflicting idem
   const server = await listen();
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lesson-idempotency-test-'));
-  const uploadNames = ['lesson-a.pdf', 'lesson-b.pdf', 'lesson-replay.pdf', 'lesson-conflict.pdf'];
+  const uploadNames = ['lesson-a.pdf', 'lesson-b.pdf', 'lesson-replay.pdf', 'lesson-conflict.pdf', 'lesson-reupload-after-trash.pdf'];
   const uploadPaths = uploadNames.map((name) => path.join(tempDir, name));
   const uploadsDir = path.join(__dirname, 'uploads');
   const uploadsBefore = new Set(fs.readdirSync(uploadsDir));
@@ -2273,6 +2273,24 @@ test('lesson generation replays identical uploads and rejects a conflicting idem
   assert.equal(providerCalls, 1);
   assert.equal(records.length, 1);
 
+  records[0].deleted_at = '2026-12-13T00:00:00.000Z';
+  records[0].historical_result_count = 1;
+  nextUploadedFile = {
+    path: uploadPaths[4],
+    originalname: uploadNames[0],
+    mimetype: 'application/pdf',
+    size: fs.statSync(uploadPaths[4]).size,
+  };
+  const reuploadAfterTrashResponse = await requestJson(baseUrl, '/api/learning-files/upload', {
+    ...options,
+    headers: { 'Idempotency-Key': 'new-generation-after-protected-trash' },
+  });
+  assert.equal(reuploadAfterTrashResponse.status, 201);
+  assert.equal(providerCalls, 2);
+  assert.equal(records.length, 2);
+  assert.equal(records[0].deleted_at, '2026-12-13T00:00:00.000Z');
+  assert.equal(records[0].historical_result_count, 1);
+
   nextUploadedFile = {
     path: uploadPaths[3],
     originalname: uploadNames[3],
@@ -2285,8 +2303,8 @@ test('lesson generation replays identical uploads and rejects a conflicting idem
   });
   assert.equal(conflictingTopicResponse.status, 409);
   assert.equal(conflictingTopicResponse.body.code, 'AI_GENERATION_IDEMPOTENCY_CONFLICT');
-  assert.equal(providerCalls, 1);
-  assert.equal(records.length, 1);
+  assert.equal(providerCalls, 2);
+  assert.equal(records.length, 2);
 });
 
 test('relationship lookup returns the authoritative game Student ID for linked students', async (t) => {

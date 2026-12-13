@@ -7,6 +7,7 @@ const {
   resolveHeadingTopic,
   resolveLessonTopicSections,
 } = require('./lessonTopicExtraction');
+const { getScope } = require('./curriculumScopeRegistry');
 
 test('rejects a label that matches multiple canonical Mathematics topics as ambiguous', () => {
   const matchingTopics = [
@@ -128,6 +129,88 @@ test('accepts readable Mathematics prose without headings but does not invent ca
     assert.equal(section.topic_id, null);
     assert.equal(section.math_topic, null);
     assert.equal(section.section_text, lessonText);
+  }
+});
+
+test('accepts clearly mathematical unlinked lesson material across all Grade 1–6 difficulty scopes', () => {
+  for (let grade = 1; grade <= 6; grade += 1) {
+    for (const difficulty of ['Easy', 'Normal', 'Hard']) {
+      const gradeLevel = `Grade ${grade}`;
+      assert.ok(getScope(gradeLevel, difficulty), `${gradeLevel}/${difficulty} must be a supported question scope`);
+      const [section] = resolveLessonTopicSections({
+        lessonText: [
+          'Topic: Number Relationships',
+          'Four groups of three make twelve. Twelve objects can be shared equally among four groups.',
+        ].join('\n'),
+        gradeLevel,
+        difficulty,
+      });
+      assert.equal(section.topic_id, null, `${gradeLevel}/${difficulty} must not invent canonical metadata`);
+      assert.equal(section.math_topic, 'Number Relationships');
+      assert.match(section.section_text, /shared equally among four groups/i);
+    }
+  }
+});
+
+test('keeps Grade 2 quiz question and answer content together instead of treating counters as topic headings', () => {
+  const lessonText = [
+    'Grade 2 Math Quiz',
+    'EASY',
+    'Shapes, Ordinal Numbers, and Basic Addition and Subtraction',
+    '15 questions',
+    'MEDIUM',
+    'Multiplication and Division',
+    '15 questions',
+    'Slide 2',
+    'LEVEL 1',
+    'EASY',
+    'Shapes, Ordinal Numbers, and Basic Addition and Subtraction',
+    'What shape has 4 equal sides?',
+    'Question 1 of 15',
+    'A. Rectangle',
+    'B. Square',
+    'Answer: B. Square',
+    'Question 2 of 15',
+    'Four plus three equals seven.',
+  ].join('\n');
+
+  const [section] = resolveLessonTopicSections({
+    lessonText,
+    gradeLevel: 'Grade 2',
+    difficulty: 'Easy',
+  });
+
+  assert.equal(section.topic_id, null);
+  assert.equal(section.math_topic, 'Shapes, Ordinal Numbers, and Basic Addition and Subtraction');
+  assert.match(section.section_text, /What shape has 4 equal sides\?/);
+  assert.match(section.section_text, /Question 1 of 15/);
+  assert.match(section.section_text, /Answer: B\. Square/);
+  assert.match(section.section_text, /Four plus three equals seven\./);
+});
+
+test('ignores a difficulty-summary slide and retains the Grade 3 lesson section for every selected difficulty', () => {
+  const lessonText = [
+    'Grade 3 Math Quiz',
+    'Easy • Medium • Hard • Boss Question',
+    'Slide 2',
+    'EASY ROUND',
+    'Lesson: Addition of Money and Whole Numbers',
+    'Two amounts can be added to find the total money.',
+    'EASY | Question 1 of 15',
+    'A learner has 598 pesos and receives 523 pesos more. How much money is there now?',
+    'Answer: 1,121 pesos',
+  ].join('\n');
+
+  for (const difficulty of ['Easy', 'Normal', 'Hard']) {
+    const [section] = resolveLessonTopicSections({
+      lessonText,
+      gradeLevel: 'Grade 3',
+      difficulty,
+    });
+    assert.equal(section.topic_id, null);
+    assert.match(section.section_text, /Two amounts can be added/);
+    assert.match(section.section_text, /Question 1 of 15/);
+    assert.match(section.section_text, /Answer: 1,121 pesos/);
   }
 });
 

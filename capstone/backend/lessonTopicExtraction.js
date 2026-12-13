@@ -67,6 +67,23 @@ const isGenericLessonDocumentTitle = (line) => {
     .trim();
   return /^(?:(?:math|mathematics)\s+)?(?:quiz|test|assessment|worksheet|practice|review)(?:\s+(?:set|\d+))?$/iu.test(normalized);
 };
+const isDifficultyRoundHeading = (line) => /^(?:easy|normal|medium|hard|difficult|boss)(?:\s+(?:round|question))?$/iu.test(String(line || '').trim());
+const isDifficultySummaryHeading = (line) => {
+  const labels = String(line || '').trim().split(/\s*[•|]\s*/u).map((label) => label.trim().toLocaleLowerCase());
+  const supportedLabels = new Set(['easy', 'normal', 'medium', 'hard', 'difficult', 'boss', 'boss question']);
+  return labels.length >= 3 && labels.every((label) => supportedLabels.has(label));
+};
+const isQuestionCounterHeading = (line) => /^(?:(?:easy|normal|medium|hard|difficult)\s*[|:•–—-]\s*)?question\s+\d+\s+of\s+\d+$/iu.test(String(line || '').trim());
+const isAnswerKeyHeading = (line) => /^(?:correct\s+)?answer\s*:/iu.test(String(line || '').trim());
+const isQuestionAnswerChoiceHeading = (line) => /^[A-D][.)]\s+\S/iu.test(String(line || '').trim());
+const isQuestionCountInventory = (value) => {
+  const lines = String(value || '').trim().split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  const isCountLine = (line) => /^\d+\s+(?:questions?|items?)$/iu.test(line);
+  const isSlideOrLevelLabel = (line) => /^(?:slide|level)\s+\d+$/iu.test(line);
+  return lines.length > 0
+    && lines.some(isCountLine)
+    && lines.every((line) => isCountLine(line) || isDifficultyRoundHeading(line) || isSlideOrLevelLabel(line));
+};
 const isClearlyMathematicalContent = (value) => {
   const text = String(value || '');
   const directMathematicsEvidence = [
@@ -176,13 +193,19 @@ const looksLikeScopeQualifiedTopicHeading = (line) => {
 };
 
 const resolveCanonicalTopicHeading = (line, gradeLevel, difficulty) => {
+  const rawLine = String(line || '').trim();
+  if (isDifficultyRoundHeading(rawLine)
+    || isDifficultySummaryHeading(rawLine)
+    || isQuestionCounterHeading(rawLine)
+    || isAnswerKeyHeading(rawLine)
+    || isQuestionAnswerChoiceHeading(rawLine)) return null;
+
   const parsed = parseTopicHeading(line);
   const qualifiedLabel = resolveScopeQualifiedTopicLabel(line);
   const label = qualifiedLabel || parsed.label;
   const normalized = normalizeTopicHeadingLabel(label);
   const knownCanonicalLabel = normalized && ALL_TOPICS.some((topic) => getTopicHeadingLabels(topic)
     .some((candidate) => normalizeTopicHeadingLabel(candidate) === normalized));
-  const rawLine = String(line || '').trim();
   if (!parsed.explicit && isGenericLessonDocumentTitle(rawLine)) return null;
   const hasSequencePrefix = /^(?:unit|chapter|lesson|section)\s+(?:\d+|[ivxlcdm]+)/i.test(rawLine);
   const hasMathematicsPrefix = /^mathematics\s*[–—-]/i.test(rawLine);
@@ -271,7 +294,7 @@ const resolveLessonTopicSections = ({ lessonText, gradeLevel, difficulty } = {})
       const normalizedHeading = normalizeLabel(headingLabel || heading);
       const isNonInstructionalHeading = /^(?:title|title page|cover|cover page|acknowledg(?:e)?ments?|references?|credits?|contents?)$/u.test(normalizedHeading);
       if (!sectionText && !topic) return;
-      if (isNonInstructionalHeading) return;
+      if (isNonInstructionalHeading || isQuestionCountInventory(sectionText)) return;
       if (!sectionText || !isClearlyMathematicalContent(sectionText)) {
         throw new LessonTopicExtractionError('LESSON_TOPIC_UNKNOWN', 'The unlinked lesson section does not contain enough readable Mathematics evidence. Correct the heading or add clear mathematical lesson content.');
       }
