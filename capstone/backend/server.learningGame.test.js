@@ -3250,10 +3250,11 @@ test('emptying trash preserves a source required by a protected child and still 
         { id: 51, title: 'Protected Generated Set', file_name: 'generated.json', file_url: '/uploads/generated.json', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z', source_learning_file_id: 50 },
         { id: 52, title: 'Eligible Unrelated Set', file_name: 'unrelated.json', file_url: '/uploads/unrelated.json', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z', source_learning_file_id: null },
         { id: 53, title: 'Generating Set', file_name: 'generating.json', file_url: '/uploads/generating.json', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z', source_learning_file_id: null, generation_status: 'generating' },
+        { id: 54, title: 'Active Stage Set', file_name: 'active-stage.json', file_url: '/uploads/active-stage.json', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z', source_learning_file_id: null, generation_status: 'failed', generation_stage: 'generating' },
       ]);
     }
     if (sql.includes('from public.game_results') && sql.includes('question_set_id = any($1)')) {
-      assert.deepEqual(params, [[50, 51, 52, 53]]);
+      assert.deepEqual(params, [[50, 51, 52, 53, 54]]);
       return resultRows([{ question_set_id: 51 }]);
     }
     if (sql.includes('from public.learning_files') && sql.includes('source_learning_file_id = any($1)') && sql.includes('deleted_at is null')) return emptyResult;
@@ -3274,7 +3275,7 @@ test('emptying trash preserves a source required by a protected child and still 
   const response = await requestJson(baseUrl, '/api/learning-files/trash', {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ file_ids: [50, 51, 52, 53], reason: 'Remove unrelated test trash.' }),
+    body: JSON.stringify({ file_ids: [50, 51, 52, 53, 54], reason: 'Remove unrelated test trash.' }),
   });
 
   assert.equal(response.status, 200);
@@ -3283,6 +3284,7 @@ test('emptying trash preserves a source required by a protected child and still 
     { file_id: 50, title: 'Reusable Source', reason_code: 'TRASHED_DERIVATIVE_MUST_REMAIN' },
     { file_id: 51, title: 'Protected Generated Set', reason_code: 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE' },
     { file_id: 53, title: 'Generating Set', reason_code: 'LESSON_GENERATION_IN_PROGRESS' },
+    { file_id: 54, title: 'Active Stage Set', reason_code: 'LESSON_GENERATION_IN_PROGRESS' },
   ]);
 });
 
@@ -3475,6 +3477,7 @@ test('Trash metadata reports protected history and source dependencies without r
       assert.match(sql, /has_active_dependents/);
       assert.match(sql, /has_trashed_dependents/);
       assert.match(sql, /generation_in_progress/);
+      assert.match(sql, /generation_stage/);
       return resultRows([{
         id: 783,
         title: 'Protected synthetic record',
@@ -3484,7 +3487,7 @@ test('Trash metadata reports protected history and source dependencies without r
         has_historical_game_results: true,
         has_active_dependents: false,
         has_trashed_dependents: true,
-        generation_in_progress: false,
+        generation_in_progress: true,
       }]);
     }
     return emptyResult;
@@ -3499,6 +3502,7 @@ test('Trash metadata reports protected history and source dependencies without r
   assert.equal(response.body.length, 1);
   assert.equal(response.body[0].has_historical_game_results, true);
   assert.equal(response.body[0].has_trashed_dependents, true);
+  assert.equal(response.body[0].generation_in_progress, true);
   assert.equal(Object.hasOwn(response.body[0], 'student_name'), false);
   assert.equal(Object.hasOwn(response.body[0], 'question_content'), false);
 });

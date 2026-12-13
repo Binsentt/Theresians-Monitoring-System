@@ -6639,7 +6639,7 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
     await client.query('BEGIN');
     const filesResult = await client.query(
       `SELECT id, title, file_name, file_url, published, publish_status, deleted_at,
-              source_learning_file_id, generation_status
+              source_learning_file_id, generation_status, generation_stage
        FROM public.learning_files
        WHERE id = ANY($1)
          AND deleted_at IS NOT NULL
@@ -6664,7 +6664,12 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
       .filter((file) => file.published || String(file.publish_status || '').toLowerCase() === 'active')
       .forEach((file) => retain(file.id, 'ACTIVE_QUESTION_SET_CANNOT_BE_DELETED'));
     files
-      .filter((file) => ['queued', 'extracting', 'generating', 'validating', 'saving'].includes(String(file.generation_status || '').toLowerCase()))
+      .filter((file) => (
+        isQuestionGenerationActive(file.generation_status)
+        || isQuestionGenerationActive(file.generation_stage)
+        || activeLessonGenerationJobs.has(Number(file.id))
+        || pendingLessonGenerationJobs.has(Number(file.id))
+      ))
       .forEach((file) => retain(file.id, 'LESSON_GENERATION_IN_PROGRESS'));
 
     const historicalResult = await client.query(
@@ -6864,7 +6869,10 @@ app.delete('/api/learning-files/:id/permanent', requireLessonQuestionManagerAcce
       error.code = 'ACTIVE_QUESTION_SET_CANNOT_BE_DELETED';
       throw error;
     }
-    if (isQuestionGenerationActive(file.generation_status) || isQuestionGenerationActive(file.generation_stage) || activeLessonGenerationJobs.has(fileId)) {
+    if (isQuestionGenerationActive(file.generation_status)
+      || isQuestionGenerationActive(file.generation_stage)
+      || activeLessonGenerationJobs.has(fileId)
+      || pendingLessonGenerationJobs.has(fileId)) {
       const error = createLifecycleHttpError('This lesson is still generating questions and cannot be permanently deleted.', 409);
       error.code = 'LESSON_GENERATION_IN_PROGRESS';
       throw error;
@@ -7043,14 +7051,24 @@ app.get('/api/learning-files/trash', requireLessonQuestionManagerAccess, async (
                 WHERE child.source_learning_file_id = lf.id
                   AND child.deleted_at IS NOT NULL
               ) AS has_trashed_dependents,
-              (LOWER(COALESCE(lf.generation_status, '')) IN ('queued', 'extracting', 'generating', 'validating', 'saving')) AS generation_in_progress
+              (
+                LOWER(COALESCE(lf.generation_status, '')) IN ('queued', 'extracting', 'generating', 'validating', 'saving')
+                OR LOWER(COALESCE(lf.generation_stage, '')) IN ('queued', 'extracting', 'generating', 'validating', 'saving')
+              ) AS generation_in_progress
        FROM public.learning_files lf
        LEFT JOIN public.folders f ON lf.folder_id = f.id
        LEFT JOIN public.accounts a ON lf.uploaded_by = a.id
        WHERE lf.deleted_at IS NOT NULL
        ORDER BY lf.deleted_at DESC, lf.uploaded_at DESC`
     );
-    res.json(result.rows.map(normalizeLearningFileRow));
+    res.json(result.rows.map((row) => ({
+      ...normalizeLearningFileRow(row),
+      generation_in_progress: Boolean(
+        row.generation_in_progress
+        || activeLessonGenerationJobs.has(Number(row.id))
+        || pendingLessonGenerationJobs.has(Number(row.id))
+      ),
+    })));
   } catch (err) {
     console.error('Fetch trashed learning files failed:', err.message);
     res.status(500).json({ error: 'Failed to fetch trashed files' });
