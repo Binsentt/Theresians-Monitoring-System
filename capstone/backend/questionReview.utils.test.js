@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildQuestionCountEligibility, findDuplicateQuestion, getQuestionCountState, isQuestionGenerationActive } = require('./questionReview.utils');
+const { buildQuestionCountEligibility, findDuplicateQuestion, getQuestionCountState, isQuestionGenerationActive, isQuestionGenerationInProgress } = require('./questionReview.utils');
 
 test('no requested count leaves fixed/manual sets eligible', () => { const result = buildQuestionCountEligibility({ file_type: 'fixed_questions' }, 0); assert.equal(result.eligible, true); assert.equal(result.state.applies, false); });
 test('generated set with no questions is incomplete', () => { const result = buildQuestionCountEligibility({ file_type: 'lesson', requested_question_count: 25 }, 0); assert.equal(result.eligible, false); assert.equal(result.code, 'QUESTION_COUNT_INCOMPLETE'); assert.match(result.message, /0 of 25.*Add 25 questions/); });
@@ -20,5 +20,19 @@ test('all active generation stages hide manual add and remain in-progress', () =
   assert.equal(isQuestionGenerationActive('partial_failed'), false);
   assert.equal(isQuestionGenerationActive('failed'), false);
   assert.equal(isQuestionGenerationActive('not_applicable'), false);
+});
+test('terminal generation status overrides a stale active stage', () => {
+  assert.equal(isQuestionGenerationInProgress({ generation_status: 'failed', generation_stage: 'generating' }), false);
+  assert.equal(isQuestionGenerationInProgress({ generation_status: 'complete', generation_stage: 'queued' }), false);
+  const eligibility = buildQuestionCountEligibility({ file_type: 'lesson', requested_question_count: 5, generation_status: 'failed', generation_stage: 'generating' }, 4);
+  assert.match(eligibility.message, /Add 1 question/);
+  assert.doesNotMatch(eligibility.message, /still being generated automatically/);
+});
+test('an active persisted status is sufficient, while a missing status uses only an active non-queued stage', () => {
+  for (const status of ['queued', 'extracting', 'generating', 'validating', 'saving']) {
+    assert.equal(isQuestionGenerationInProgress({ generation_status: status, generation_stage: 'completed' }), true);
+  }
+  assert.equal(isQuestionGenerationInProgress({ generation_stage: 'generating' }), true);
+  assert.equal(isQuestionGenerationInProgress({ generation_stage: 'queued' }), false);
 });
 test('question count state preserves current count for fixed/manual sets', () => { const state = getQuestionCountState({ file_type: 'fixed_questions', requested_question_count: 25 }, 3); assert.deepEqual(state, { applies: false, requested: null, current: 3, missing: 0 }); });

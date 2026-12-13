@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   Layers,
+  RefreshCw,
   Target,
   Trophy,
   XCircle,
@@ -72,16 +73,19 @@ export default function StudentAnalytics() {
   const [activityLogs, setActivityLogs] = useState([]);
   const [activityError, setActivityError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [progressRefreshing, setProgressRefreshing] = useState(false);
+  const [progressRefreshError, setProgressRefreshError] = useState('');
   const [insightLoading, setInsightLoading] = useState(false);
   const [error, setError] = useState('');
   const [insightError, setInsightError] = useState('');
   const [userRole, setUserRole] = useState('admin');
   const refreshInFlight = useRef(false);
+  const progressRefreshInFlight = useRef(false);
   const detailRequestVersion = useRef(0);
   const refreshRequestVersion = useRef(0);
   const { preparedRows, preparing: reportPreparing, prepareAndPrint } = usePreparedReportPrint();
 
-  const loadStudentActivity = async (requestedStudentId, role, isCurrentRequest) => {
+  const loadStudentActivity = async (requestedStudentId, role, isCurrentRequest, { preserveOnError = false } = {}) => {
     try {
       const activityUrl = buildScopedApiUrl(
         '/api/activity-logs?student_id=' + encodeURIComponent(requestedStudentId) + '&limit=100',
@@ -96,7 +100,7 @@ export default function StudentAnalytics() {
       }
     } catch {
       if (isCurrentRequest()) {
-        setActivityLogs([]);
+        if (!preserveOnError) setActivityLogs([]);
         setActivityError('Latest activity is currently unavailable.');
       }
     }
@@ -107,7 +111,10 @@ export default function StudentAnalytics() {
     const requestVersion = ++detailRequestVersion.current;
     refreshRequestVersion.current += 1;
     refreshInFlight.current = false;
+    progressRefreshInFlight.current = false;
     setInsightLoading(false);
+    setProgressRefreshing(false);
+    setProgressRefreshError('');
     setLoading(true);
     setError('');
     setInsightError('');
@@ -163,6 +170,42 @@ export default function StudentAnalytics() {
       }
     };
   }, [studentId]);
+
+  const refreshStudentProgress = async () => {
+    if (progressRefreshInFlight.current || !studentId || loading || insightLoading) return;
+    progressRefreshInFlight.current = true;
+    const requestedStudentId = String(studentId);
+    const detailVersion = detailRequestVersion.current;
+    const isCurrentRequest = () => (
+      detailRequestVersion.current === detailVersion
+      && requestedStudentId === String(studentId)
+    );
+    const loggedInUser = JSON.parse(localStorage.getItem('loggedInUser') || 'null');
+    setProgressRefreshing(true);
+    setProgressRefreshError('');
+    try {
+      const response = await fetch(buildStudentProgressDetailUrl(requestedStudentId, loggedInUser?.role), {
+        headers: buildAuthHeaders(),
+      });
+      const data = await response.json();
+      if (!isCurrentRequest()) return;
+      if (!response.ok) throw new Error('Student Progress could not be refreshed. Please try again.');
+      setProgress(data.progress || null);
+      setMetrics(data.metrics || null);
+      setAiInsight(data.aiInsight || null);
+      setScoreHistory(Array.isArray(data.scoreHistory) ? data.scoreHistory : []);
+      setMapPerformance(data.mapPerformance && typeof data.mapPerformance === 'object' ? data.mapPerformance : null);
+      await loadStudentActivity(requestedStudentId, loggedInUser?.role, isCurrentRequest, { preserveOnError: true });
+    } catch (err) {
+      if (isCurrentRequest()) setProgressRefreshError(err?.message || 'Student Progress could not be refreshed. Please try again.');
+    } finally {
+      if (isCurrentRequest()) {
+        progressRefreshInFlight.current = false;
+        setProgressRefreshing(false);
+      }
+    }
+  };
+
   const getBackRoute = () => {
     if (location.pathname.startsWith('/teacher')) return '/teacher/student-progress';
     if (location.pathname.startsWith('/parent')) return '/parent/child-progress';
@@ -351,9 +394,20 @@ export default function StudentAnalytics() {
               <h1>Student Analysis</h1>
               <p>Authoritative progress metrics and grounded interpretation.</p>
             </div>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              aria-label="Refresh Student Progress"
+              onClick={refreshStudentProgress}
+              disabled={loading || progressRefreshing || insightLoading || !studentId}
+            >
+              <RefreshCw size={16} aria-hidden="true" />
+              {progressRefreshing ? 'Refreshing Progress...' : 'Refresh Student Progress'}
+            </button>
           </TopBar>
           <PageContent>
     <div className="student-analytics-page no-print">
+      {progressRefreshError && <div className="fallback-note validation-error-text" role="status">{progressRefreshError}</div>}
       <button className="back-action student-analytics-back" onClick={() => navigate(getBackRoute())}>
         <ChevronLeft size={18} aria-hidden="true" />
         Back to Table

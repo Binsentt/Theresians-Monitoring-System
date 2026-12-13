@@ -1,4 +1,5 @@
 const express = require('express');
+const { createRailwayHstsMiddleware } = require('./railwayHsts');
 const cors = require('cors');
 const path = require('path');
 const dns = require('dns');
@@ -6,6 +7,13 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const crypto = require('crypto');
 const fs = require('fs');
+const { buildPhysicalFileDisposition } = require('./uploadFileSafety');
+const {
+  MAX_STORED_FILE_BYTES,
+  readUploadBytesSafely,
+  sanitizeDownloadFileName,
+  validateDownloadDocument,
+} = require('./learningFileDownload');
 const multer = require('multer');
 const pdfParse = require('pdf-parse');
 
@@ -158,6 +166,7 @@ const {
   buildQuestionCountEligibility,
   findDuplicateQuestion,
   isQuestionGenerationActive,
+  isQuestionGenerationInProgress,
 } = require('./questionReview.utils');
 const {
   buildLearningFileApprovalFingerprint,
@@ -226,6 +235,7 @@ const {
 } = require('./websiteSession.service');
 
 const app = express();
+app.use(createRailwayHstsMiddleware());
 const port = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'change-this-in-production';
 const CANONICAL_CAMPAIGN_WEIGHT = PLAYER_FACING_TASKS
@@ -287,9 +297,14 @@ const getValidatedActiveParentAccount = async (parentCode) => {
 app.use(cors());
 app.use(express.json());
 
-const uploadsDir = path.join(__dirname, 'uploads');
+const uploadsDir = path.resolve(String(process.env.UPLOADS_DIR || path.join(__dirname, 'uploads')));
 fs.mkdirSync(uploadsDir, { recursive: true });
-app.use('/uploads', express.static(uploadsDir));
+app.use('/uploads', express.static(uploadsDir), (req, res) => {
+  res.status(404).type('application/json').json({
+    error: 'This uploaded file is unavailable on this server. Re-upload the original source material.',
+    code: 'UPLOAD_NOT_FOUND',
+  });
+});
 
 const upload = multer({ dest: uploadsDir, limits: { fileSize: 30 * 1024 * 1024 } });
 
@@ -2132,16 +2147,20 @@ const extractAndValidateFixedQuestionsFile = async (file) => {
   return validateFixedQuestions(await parseFixedQuestionsFile(file));
 };
 
-const removeFileFromDisk = (fileUrl) => {
-  if (!fileUrl) return;
-  const filePath = fileUrl.startsWith('http') ? null : path.join(__dirname, fileUrl.replace('/uploads/', 'uploads/'));
-  if (filePath && fs.existsSync(filePath)) {
-    try {
-      fs.unlinkSync(filePath);
-    } catch (error) {
-      console.warn('Failed to delete file from disk:', error.message);
-    }
-  }
+// Physical upload deletion is deliberately deferred: database reference writers do
+// not share a cross-process lock with filesystem cleanup, so unlinking after a
+// successful row transaction could remove bytes referenced by concurrent records.
+const getPhysicalFileDisposition = (fileId, fileUrl) => {
+  // Test-only root override permits route-level filesystem coverage in the
+  // read-only CI container without changing production upload paths.
+  const testUploadRoot = process.env.NODE_ENV === 'test'
+    ? process.env.PR66_TEST_UPLOADS_ROOT
+    : null;
+  return buildPhysicalFileDisposition(
+    fileId,
+    fileUrl,
+    testUploadRoot || path.join(__dirname, 'uploads')
+  );
 };
 
 const buildLearningFileResponse = (row) => ({
@@ -3346,7 +3365,7 @@ const removeLearningFileAndQuestions = async (id) => {
   const file = await getLearningFileById(id);
   await pool.query('DELETE FROM public.questions WHERE learning_file_id = $1', [id]);
   await pool.query('DELETE FROM public.learning_files WHERE id = $1', [id]);
-  if (file) removeFileFromDisk(file.file_url);
+  return file ? getPhysicalFileDisposition(id, file.file_url) : null;
 };
 
 const buildLearningFileMetadataResponse = (row) => ({
@@ -5276,17 +5295,24 @@ app.delete('/api/folders/:id/permanent', requireLessonQuestionManagerAccess, asy
       'SELECT id, file_url FROM public.learning_files WHERE folder_id = $1 AND deleted_at IS NOT NULL',
       [folderId]
     );
+    const deletedFileIds = [];
+    const physicalFileDispositions = [];
     for (const file of fileResult.rows) {
       await pool.query('DELETE FROM public.questions WHERE learning_file_id = $1', [file.id]);
       await pool.query('DELETE FROM public.learning_files WHERE id = $1', [file.id]);
-      removeFileFromDisk(file.file_url);
+      deletedFileIds.push(Number(file.id));
+      physicalFileDispositions.push(getPhysicalFileDisposition(file.id, file.file_url));
     }
     const result = await pool.query(
       'DELETE FROM public.folders WHERE id = $1 AND deleted_at IS NOT NULL RETURNING id',
       [folderId]
     );
     if (result.rows.length === 0) return res.status(404).json({ error: 'Trashed folder not found' });
-    res.json({ success: true });
+    res.json({
+      success: true,
+      deleted_file_ids: deletedFileIds,
+      physical_file_dispositions: physicalFileDispositions,
+    });
   } catch (err) {
     console.error('Permanent folder delete failed:', err.message);
     res.status(500).json({ error: 'Failed to permanently delete folder' });
@@ -6389,16 +6415,14 @@ app.get('/api/learning-files/:id/preview', requireLessonQuestionManagerAccess, a
 
     const rawFile = fileResult.rows[0];
     const file = normalizeLearningFileRow(rawFile);
-    const filePath = file.file_url && !String(file.file_url).startsWith('http')
-      ? path.join(__dirname, String(file.file_url).replace('/uploads/', 'uploads/'))
-      : null;
     const lowerName = String(file.file_name || '').toLowerCase();
     const isTextPreview = /\.(json|csv)$/i.test(lowerName);
     let content = null;
     if (isTextPreview && Buffer.isBuffer(rawFile.source_file_bytes)) {
       content = rawFile.source_file_bytes.toString('utf8');
-    } else if (isTextPreview && filePath && fs.existsSync(filePath)) {
-      content = fs.readFileSync(filePath, 'utf8');
+    } else if (isTextPreview) {
+      const localSource = readUploadBytesSafely(file.file_url, uploadsDir);
+      if (localSource.ok) content = localSource.bytes.toString('utf8');
     }
 
     res.json({
@@ -6409,6 +6433,70 @@ app.get('/api/learning-files/:id/preview', requireLessonQuestionManagerAccess, a
   } catch (err) {
     console.error('Preview learning file failed:', err.message);
     res.status(500).json({ error: 'Failed to preview file' });
+  }
+});
+
+app.get('/api/learning-files/:id/download', requireLessonQuestionManagerAccess, async (req, res) => {
+  const fileId = Number.parseInt(req.params.id, 10);
+  if (!Number.isSafeInteger(fileId) || fileId < 1) {
+    return res.status(400).json({ error: 'Invalid file ID.', code: 'LEARNING_FILE_ID_INVALID' });
+  }
+
+  try {
+    const fileResult = await pool.query(
+      `SELECT id, file_name, file_url, file_type, source_file_mime_type,
+              source_content_fingerprint,
+              CASE WHEN octet_length(source_file_bytes) <= ${MAX_STORED_FILE_BYTES}
+                   THEN source_file_bytes ELSE NULL END AS source_file_bytes,
+              octet_length(source_file_bytes) AS source_file_bytes_size
+       FROM public.learning_files
+       WHERE id = $1
+       LIMIT 1`,
+      [fileId]
+    );
+    const file = fileResult.rows[0];
+    if (!file) return res.status(404).json({ error: 'File not found.', code: 'LEARNING_FILE_NOT_FOUND' });
+    if (Number(file.source_file_bytes_size) > MAX_STORED_FILE_BYTES) {
+      return res.status(413).json({ error: 'The stored source file exceeds the supported download size.', code: 'SOURCE_FILE_TOO_LARGE' });
+    }
+
+    let bytesResult;
+    if (Buffer.isBuffer(file.source_file_bytes)) {
+      bytesResult = { ok: true, bytes: file.source_file_bytes };
+    } else {
+      bytesResult = readUploadBytesSafely(file.file_url, uploadsDir);
+    }
+    if (!bytesResult.ok) {
+      const status = bytesResult.code === 'SOURCE_FILE_UNAVAILABLE'
+        ? 404
+        : bytesResult.code === 'SOURCE_FILE_TOO_LARGE'
+          ? 413
+          : 409;
+      return res.status(status).json({ error: bytesResult.message, code: bytesResult.code });
+    }
+
+    const validated = await validateDownloadDocument({
+      fileName: file.file_name,
+      fileType: file.file_type,
+      mimeType: file.source_file_mime_type,
+      bytes: bytesResult.bytes,
+      expectedSha256: file.source_content_fingerprint,
+    });
+    if (!validated.ok) {
+      return res.status(409).json({ error: validated.message, code: validated.code });
+    }
+
+    const downloadName = sanitizeDownloadFileName(validated.fileName);
+    res.set({
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.attachment(downloadName);
+    res.type(validated.contentType);
+    return res.status(200).send(validated.bytes);
+  } catch (error) {
+    console.error('Download learning file failed.', { code: error?.code || 'SOURCE_FILE_DOWNLOAD_FAILED' });
+    return res.status(500).json({ error: 'The source file could not be downloaded safely.', code: 'SOURCE_FILE_DOWNLOAD_FAILED' });
   }
 });
 
@@ -6552,7 +6640,7 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
     await client.query('BEGIN');
     const filesResult = await client.query(
       `SELECT id, title, file_name, file_url, published, publish_status, deleted_at,
-              source_learning_file_id, generation_status
+              source_learning_file_id, generation_status, generation_stage
        FROM public.learning_files
        WHERE id = ANY($1)
          AND deleted_at IS NOT NULL
@@ -6565,15 +6653,24 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
       throw createLifecycleHttpError('One or more selected files are no longer in Trash.', 404);
     }
 
-    const activeFileIds = files
-      .filter((file) => file.published || file.publish_status === 'active')
-      .map((file) => file.id);
-    if (activeFileIds.length > 0) {
-      const error = createLifecycleHttpError('An Active in Game question set must be removed from Game before permanent deletion.', 409);
-      error.code = 'ACTIVE_QUESTION_SET_CANNOT_BE_DELETED';
-      error.blockedFileIds = activeFileIds;
-      throw error;
-    }
+    const byId = new Map(files.map((file) => [Number(file.id), file]));
+    const selectedSet = new Set(fileIds);
+    const retainedById = new Map();
+    const retain = (fileId, reasonCode) => {
+      const id = Number(fileId);
+      if (selectedSet.has(id) && !retainedById.has(id)) retainedById.set(id, reasonCode);
+    };
+
+    files
+      .filter((file) => file.published || String(file.publish_status || '').toLowerCase() === 'active')
+      .forEach((file) => retain(file.id, 'ACTIVE_QUESTION_SET_CANNOT_BE_DELETED'));
+    files
+      .filter((file) => (
+        isQuestionGenerationInProgress(file)
+        || activeLessonGenerationJobs.has(Number(file.id))
+        || pendingLessonGenerationJobs.has(Number(file.id))
+      ))
+      .forEach((file) => retain(file.id, 'LESSON_GENERATION_IN_PROGRESS'));
 
     const historicalResult = await client.query(
       `SELECT DISTINCT question_set_id
@@ -6584,14 +6681,7 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
     const historicalFileIds = historicalResult.rows
       .map((row) => Number(row.question_set_id))
       .filter((id) => Number.isSafeInteger(id));
-    if (historicalFileIds.length > 0) {
-      const error = createLifecycleHttpError('Question sets with historical results cannot be permanently deleted.', 409);
-      error.code = 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE';
-      error.blockedFileIds = historicalFileIds;
-      throw error;
-    }
-
-    const selectedSet = new Set(fileIds);
+    historicalFileIds.forEach((id) => retain(id, 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE'));
     const liveDependencyResult = await client.query(
       `SELECT id, source_learning_file_id
        FROM public.learning_files
@@ -6599,12 +6689,7 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
          AND deleted_at IS NULL`,
       [fileIds]
     );
-    if (liveDependencyResult.rows.length > 0) {
-      const error = createLifecycleHttpError('A reusable source is still referenced by a live question set and cannot be purged.', 409);
-      error.code = 'REUSABLE_SOURCE_STILL_REFERENCED';
-      error.blockedFileIds = liveDependencyResult.rows.map((row) => row.source_learning_file_id);
-      throw error;
-    }
+    liveDependencyResult.rows.forEach((row) => retain(row.source_learning_file_id, 'REUSABLE_SOURCE_STILL_REFERENCED'));
 
     const unselectedTrashedChildrenResult = await client.query(
       `SELECT id, source_learning_file_id
@@ -6613,35 +6698,47 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
          AND deleted_at IS NOT NULL`,
       [fileIds]
     );
-    const unselectedTrashedChildren = unselectedTrashedChildrenResult.rows.filter((row) => !selectedSet.has(Number(row.id)));
-    if (unselectedTrashedChildren.length > 0) {
-      const error = createLifecycleHttpError('A trashed generated set must be selected with its reusable source before permanent deletion.', 409);
-      error.code = 'TRASHED_DERIVATIVE_NOT_SELECTED';
-      error.blockedFileIds = unselectedTrashedChildren.map((row) => row.id);
-      throw error;
+    unselectedTrashedChildrenResult.rows
+      .filter((row) => !selectedSet.has(Number(row.id)))
+      .forEach((row) => retain(row.source_learning_file_id, 'TRASHED_DERIVATIVE_NOT_SELECTED'));
+
+    // If a selected child must remain (for example, it has game history), its
+    // selected reusable source must remain too. Propagate that protection up
+    // the selected-file dependency chain before computing the delete set.
+    let dependencyChanged = true;
+    while (dependencyChanged) {
+      dependencyChanged = false;
+      for (const file of files) {
+        const id = Number(file.id);
+        const parentId = Number(file.source_learning_file_id);
+        if (retainedById.has(id) && selectedSet.has(parentId) && !retainedById.has(parentId)) {
+          retainedById.set(parentId, 'TRASHED_DERIVATIVE_MUST_REMAIN');
+          dependencyChanged = true;
+        }
+      }
     }
 
-    const inFlightIds = files.filter((file) => ['queued', 'extracting', 'generating', 'validating', 'saving'].includes(String(file.generation_status || '').toLowerCase())).map((file) => file.id);
-    if (inFlightIds.length > 0) {
-      await client.query(
-        `UPDATE public.learning_files
-         SET generation_status = 'failed', generation_stage = 'failed',
-             generation_failed_at = CURRENT_TIMESTAMP, generation_error_code = 'TRASH_PURGED'
-         WHERE id = ANY($1)`,
-        [inFlightIds]
-      );
-      inFlightIds.forEach((id) => activeLessonGenerationJobs.delete(Number(id)));
-    }
+    const retainedItems = files
+      .filter((file) => retainedById.has(Number(file.id)))
+      .map((file) => ({
+        file_id: Number(file.id),
+        title: file.title || file.file_name || `Item ${file.id}`,
+        reason_code: retainedById.get(Number(file.id)),
+      }));
+    const eligibleFileIds = fileIds.filter((id) => !retainedById.has(id));
+    const eligibleSet = new Set(eligibleFileIds);
+    const eligibleFiles = files.filter((file) => eligibleSet.has(Number(file.id)));
 
-    await client.query('DELETE FROM public.questions WHERE learning_file_id = ANY($1)', [fileIds]);
-    const byId = new Map(files.map((file) => [Number(file.id), file]));
+    if (eligibleFileIds.length > 0) {
+      await client.query('DELETE FROM public.questions WHERE learning_file_id = ANY($1)', [eligibleFileIds]);
+    }
     const depth = (id, seen = new Set()) => {
       if (seen.has(id)) return 0;
       seen.add(id);
       const parent = byId.get(id)?.source_learning_file_id;
       return parent && selectedSet.has(Number(parent)) ? 1 + depth(Number(parent), seen) : 0;
     };
-    const orderedFileIds = [...fileIds].sort((left, right) => depth(right) - depth(left));
+    const orderedFileIds = [...eligibleFileIds].sort((left, right) => depth(right) - depth(left));
     const deletedRows = [];
     for (const id of orderedFileIds) {
       const deleted = await client.query(
@@ -6653,21 +6750,31 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
       deletedRows.push(...deleted.rows);
     }
     const deletedResult = { rows: deletedRows };
-    if (deletedResult.rows.length !== fileIds.length) {
+    if (deletedResult.rows.length !== eligibleFileIds.length) {
       throw createLifecycleHttpError('One or more selected files could not be permanently deleted.', 409);
     }
-    await writeAdminAuditLog(req.authenticatedUser, 'Empty Question Set Trash', { name: `${files.length} Question Sets` }, {
+    const physicalFileDispositions = deletedResult.rows.map((file) => getPhysicalFileDisposition(file.id, file.file_url));
+    await writeAdminAuditLog(req.authenticatedUser, 'Empty Question Set Trash', { name: `${deletedResult.rows.length} Question Sets` }, {
       reason: reasonResult.reason,
       // Keep the audit operation code within the deployed schema's VARCHAR(32)
       // limit.  The longer historical label caused PostgreSQL 22001 and made
       // an otherwise successful transactional Trash purge roll back.
       operationType: 'question_trash_bulk_delete',
-      beforeMetadata: { files: files.map((file) => ({ id: file.id, title: file.title, file_name: file.file_name, deleted_at: file.deleted_at })) },
-      afterMetadata: { permanently_deleted_file_ids: deletedResult.rows.map((file) => file.id) },
+      beforeMetadata: { files: eligibleFiles.map((file) => ({ id: file.id, title: file.title, file_name: file.file_name, deleted_at: file.deleted_at })) },
+      afterMetadata: {
+        permanently_deleted_file_ids: deletedResult.rows.map((file) => file.id),
+        retained_items: retainedItems,
+        physical_file_dispositions: physicalFileDispositions,
+      },
     }, client);
     await client.query('COMMIT');
-    deletedResult.rows.forEach((file) => removeFileFromDisk(file.file_url));
-    return res.json({ success: true, deleted_file_ids: deletedResult.rows.map((file) => file.id) });
+    deletedResult.rows.forEach((file) => activeLessonGenerationJobs.delete(Number(file.id)));
+    return res.json({
+      success: true,
+      deleted_file_ids: deletedResult.rows.map((file) => Number(file.id)),
+      retained_items: retainedItems,
+      physical_file_dispositions: physicalFileDispositions,
+    });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     return res.status(err.statusCode || 500).json({
@@ -6749,7 +6856,6 @@ app.delete('/api/learning-files/:id/permanent', requireLessonQuestionManagerAcce
   const reasonResult = resolveLearningContentReason(req.body?.reason);
   if (reasonResult.error) return res.status(400).json({ error: reasonResult.error });
   const client = await pool.connect();
-  let fileUrl = null;
   try {
     await client.query('BEGIN');
     const fileResult = await client.query(
@@ -6758,10 +6864,16 @@ app.delete('/api/learning-files/:id/permanent', requireLessonQuestionManagerAcce
     );
     if (fileResult.rows.length === 0) throw createLifecycleHttpError('Trashed file not found', 404);
     const file = fileResult.rows[0];
-    fileUrl = file.file_url;
     if (file.published || file.publish_status === 'active') {
       const error = createLifecycleHttpError('This question set is Active in Game. Remove from Game before permanently deleting this question set.', 409);
       error.code = 'ACTIVE_QUESTION_SET_CANNOT_BE_DELETED';
+      throw error;
+    }
+    if (isQuestionGenerationInProgress(file)
+      || activeLessonGenerationJobs.has(fileId)
+      || pendingLessonGenerationJobs.has(fileId)) {
+      const error = createLifecycleHttpError('This lesson is still generating questions and cannot be permanently deleted.', 409);
+      error.code = 'LESSON_GENERATION_IN_PROGRESS';
       throw error;
     }
     const historicalResult = await client.query(
@@ -6769,7 +6881,18 @@ app.delete('/api/learning-files/:id/permanent', requireLessonQuestionManagerAcce
       [fileId]
     );
     if (historicalResult.rows.length > 0) {
-      throw createLifecycleHttpError('This question set has historical results and cannot be permanently deleted.', 409);
+      const error = createLifecycleHttpError('This question set has historical results and cannot be permanently deleted.', 409);
+      error.code = 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE';
+      throw error;
+    }
+    const dependencyResult = await client.query(
+      'SELECT id FROM public.learning_files WHERE source_learning_file_id = $1 LIMIT 1',
+      [fileId]
+    );
+    if (dependencyResult.rows.length > 0) {
+      const error = createLifecycleHttpError('This reusable lesson source is still referenced by another question set and cannot be permanently deleted.', 409);
+      error.code = 'REUSABLE_SOURCE_STILL_REFERENCED';
+      throw error;
     }
     await client.query('DELETE FROM public.questions WHERE learning_file_id = $1', [fileId]);
     await client.query('DELETE FROM public.learning_files WHERE id = $1', [fileId]);
@@ -6780,8 +6903,8 @@ app.delete('/api/learning-files/:id/permanent', requireLessonQuestionManagerAcce
       afterMetadata: { id: fileId, permanently_deleted: true },
     }, client);
     await client.query('COMMIT');
-    removeFileFromDisk(fileUrl);
-    return res.json({ success: true });
+    const physicalFileDisposition = getPhysicalFileDisposition(file.id, file.file_url);
+    return res.json({ success: true, physical_file_disposition: physicalFileDisposition });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     console.error('Permanent learning file delete failed:', err.message);
@@ -6911,14 +7034,39 @@ app.get('/api/learning-files/trash', requireLessonQuestionManagerAccess, async (
     const result = await pool.query(
       `SELECT lf.*,
               f.name AS folder_name,
-              COALESCE(NULLIF(TRIM(a.name), ''), a.email, 'Unknown') AS uploaded_by_name
+              COALESCE(NULLIF(TRIM(a.name), ''), a.email, 'Unknown') AS uploaded_by_name,
+              (COALESCE(lf.published, false) = true OR lf.publish_status = 'active') AS is_active_question_set,
+              EXISTS (
+                SELECT 1 FROM public.game_results gr
+                WHERE gr.question_set_id = lf.id
+              ) AS has_historical_game_results,
+              EXISTS (
+                SELECT 1 FROM public.learning_files child
+                WHERE child.source_learning_file_id = lf.id
+                  AND child.deleted_at IS NULL
+              ) AS has_active_dependents,
+              EXISTS (
+                SELECT 1 FROM public.learning_files child
+                WHERE child.source_learning_file_id = lf.id
+                  AND child.deleted_at IS NOT NULL
+              ) AS has_trashed_dependents,
+              (
+                LOWER(COALESCE(lf.generation_status, '')) IN ('queued', 'extracting', 'generating', 'validating', 'saving')
+              ) AS generation_in_progress
        FROM public.learning_files lf
        LEFT JOIN public.folders f ON lf.folder_id = f.id
        LEFT JOIN public.accounts a ON lf.uploaded_by = a.id
        WHERE lf.deleted_at IS NOT NULL
        ORDER BY lf.deleted_at DESC, lf.uploaded_at DESC`
     );
-    res.json(result.rows.map(normalizeLearningFileRow));
+    res.json(result.rows.map((row) => ({
+      ...normalizeLearningFileRow(row),
+      generation_in_progress: Boolean(
+        row.generation_in_progress
+        || activeLessonGenerationJobs.has(Number(row.id))
+        || pendingLessonGenerationJobs.has(Number(row.id))
+      ),
+    })));
   } catch (err) {
     console.error('Fetch trashed learning files failed:', err.message);
     res.status(500).json({ error: 'Failed to fetch trashed files' });

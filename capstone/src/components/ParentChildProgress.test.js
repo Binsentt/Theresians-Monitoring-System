@@ -906,4 +906,26 @@ describe('ParentChildProgress child selection and game warnings', () => {
     expect(fetchedUrls.some((url) => url.startsWith('/api/parent/children/45/quizzes?'))).toBe(true);
     expect(fetchedUrls.some((url) => url.startsWith('/api/parent/children/44/quizzes?'))).toBe(false);
   });
+
+  test('Refresh Child Progress reloads the selected child without submitting an AI request', async () => {
+    const fetchedRequests = [];
+    global.fetch = jest.fn((url, options = {}) => {
+      fetchedRequests.push({ url: String(url), method: options.method || 'GET' });
+      return successPayloadForUrl(String(url), {
+        children: [
+          { id: 44, game_student_id: '001234', student_name: 'Ava Santos', grade_level: 'Grade 3', section: 'Section A' },
+        ],
+        unlinked_count: 0,
+      });
+    });
+
+    await act(async () => root.render(<ParentChildProgress />));
+    const refreshButton = container.querySelector('button[aria-label="Refresh Child Progress"]');
+    expect(refreshButton).not.toBeNull();
+    await act(async () => refreshButton.click());
+
+    expect(container.textContent).toContain('Ava Santos');
+    expect(fetchedRequests.filter(({ url }) => url.startsWith('/api/student-progress/44?'))).toHaveLength(2);
+    expect(fetchedRequests.some(({ method }) => method === 'POST')).toBe(false);
+  });
 });

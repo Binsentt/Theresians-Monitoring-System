@@ -8,6 +8,7 @@ on:
       - codex/pr62-lesson-topic-content-fix-20261211
       - codex/pr63-generation-status-failure-20261212
       - codex/pr64-openai-model-retry-20261212
+      - codex/final-website-improvement-fixes-20261212
     paths:
       - 'capstone/**'
       - '.github/workflows/frontend-node20-pr.yml'
@@ -15,6 +16,7 @@ on:
   pull_request:
     branches:
       - recovery/pr37-ci-20261206
+      - codex/pr64-openai-model-retry-20261212
     paths:
       - 'capstone/**'
       - '.github/workflows/frontend-node20-pr.yml'
