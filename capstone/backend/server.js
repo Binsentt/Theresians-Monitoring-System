@@ -1,5 +1,5 @@
 const express = require('express');
-const { createRailwayHstsMiddleware } = require('../shared/railwayHsts');
+const { createRailwayHstsMiddleware } = require('./railwayHsts');
 const cors = require('cors');
 const path = require('path');
 const dns = require('dns');
