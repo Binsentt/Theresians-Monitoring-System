@@ -166,6 +166,7 @@ const {
   buildQuestionCountEligibility,
   findDuplicateQuestion,
   isQuestionGenerationActive,
+  isQuestionGenerationInProgress,
 } = require('./questionReview.utils');
 const {
   buildLearningFileApprovalFingerprint,
@@ -6665,8 +6666,7 @@ app.delete('/api/learning-files/trash', requireLessonQuestionManagerAccess, asyn
       .forEach((file) => retain(file.id, 'ACTIVE_QUESTION_SET_CANNOT_BE_DELETED'));
     files
       .filter((file) => (
-        isQuestionGenerationActive(file.generation_status)
-        || isQuestionGenerationActive(file.generation_stage)
+        isQuestionGenerationInProgress(file)
         || activeLessonGenerationJobs.has(Number(file.id))
         || pendingLessonGenerationJobs.has(Number(file.id))
       ))
@@ -6869,8 +6869,7 @@ app.delete('/api/learning-files/:id/permanent', requireLessonQuestionManagerAcce
       error.code = 'ACTIVE_QUESTION_SET_CANNOT_BE_DELETED';
       throw error;
     }
-    if (isQuestionGenerationActive(file.generation_status)
-      || isQuestionGenerationActive(file.generation_stage)
+    if (isQuestionGenerationInProgress(file)
       || activeLessonGenerationJobs.has(fileId)
       || pendingLessonGenerationJobs.has(fileId)) {
       const error = createLifecycleHttpError('This lesson is still generating questions and cannot be permanently deleted.', 409);
@@ -7053,7 +7052,6 @@ app.get('/api/learning-files/trash', requireLessonQuestionManagerAccess, async (
               ) AS has_trashed_dependents,
               (
                 LOWER(COALESCE(lf.generation_status, '')) IN ('queued', 'extracting', 'generating', 'validating', 'saving')
-                OR LOWER(COALESCE(lf.generation_stage, '')) IN ('queued', 'extracting', 'generating', 'validating', 'saving')
               ) AS generation_in_progress
        FROM public.learning_files lf
        LEFT JOIN public.folders f ON lf.folder_id = f.id

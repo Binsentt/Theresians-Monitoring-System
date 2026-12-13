@@ -3250,7 +3250,7 @@ test('emptying trash preserves a source required by a protected child and still 
         { id: 51, title: 'Protected Generated Set', file_name: 'generated.json', file_url: '/uploads/generated.json', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z', source_learning_file_id: 50 },
         { id: 52, title: 'Eligible Unrelated Set', file_name: 'unrelated.json', file_url: '/uploads/unrelated.json', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z', source_learning_file_id: null },
         { id: 53, title: 'Generating Set', file_name: 'generating.json', file_url: '/uploads/generating.json', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z', source_learning_file_id: null, generation_status: 'generating' },
-        { id: 54, title: 'Active Stage Set', file_name: 'active-stage.json', file_url: '/uploads/active-stage.json', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z', source_learning_file_id: null, generation_status: 'failed', generation_stage: 'generating' },
+        { id: 54, title: 'Terminal Set With Stale Stage', file_name: 'stale-stage.json', file_url: '/uploads/stale-stage.json', published: false, publish_status: 'staged', deleted_at: '2026-09-01T00:00:00.000Z', source_learning_file_id: null, generation_status: 'failed', generation_stage: 'generating' },
       ]);
     }
     if (sql.includes('from public.game_results') && sql.includes('question_set_id = any($1)')) {
@@ -3262,12 +3262,16 @@ test('emptying trash preserves a source required by a protected child and still 
       return resultRows([{ id: 51, source_learning_file_id: 50 }]);
     }
     if (sql.startsWith('delete from public.questions')) {
-      assert.deepEqual(params, [[52]]);
+      assert.deepEqual(params, [[52, 54]]);
       return emptyResult;
     }
     if (sql.startsWith('delete from public.learning_files') && sql.includes('returning id, file_url')) {
-      assert.deepEqual(params, [52]);
-      return resultRows([{ id: 52, file_url: '/uploads/unrelated.json' }]);
+      const id = Number(params[0]);
+      assert.ok([52, 54].includes(id));
+      return resultRows([{
+        id,
+        file_url: id === 52 ? '/uploads/unrelated.json' : '/uploads/stale-stage.json',
+      }]);
     }
     return emptyResult;
   });
@@ -3279,12 +3283,11 @@ test('emptying trash preserves a source required by a protected child and still 
   });
 
   assert.equal(response.status, 200);
-  assert.deepEqual(response.body.deleted_file_ids, [52]);
+  assert.deepEqual(response.body.deleted_file_ids, [52, 54]);
   assert.deepEqual(response.body.retained_items, [
     { file_id: 50, title: 'Reusable Source', reason_code: 'TRASHED_DERIVATIVE_MUST_REMAIN' },
     { file_id: 51, title: 'Protected Generated Set', reason_code: 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE' },
     { file_id: 53, title: 'Generating Set', reason_code: 'LESSON_GENERATION_IN_PROGRESS' },
-    { file_id: 54, title: 'Active Stage Set', reason_code: 'LESSON_GENERATION_IN_PROGRESS' },
   ]);
 });
 
@@ -3477,7 +3480,8 @@ test('Trash metadata reports protected history and source dependencies without r
       assert.match(sql, /has_active_dependents/);
       assert.match(sql, /has_trashed_dependents/);
       assert.match(sql, /generation_in_progress/);
-      assert.match(sql, /generation_stage/);
+      assert.match(sql, /generation_status/);
+      assert.doesNotMatch(sql, /OR\s+LOWER\(COALESCE\(lf\.generation_stage/i);
       return resultRows([{
         id: 783,
         title: 'Protected synthetic record',
@@ -3487,7 +3491,8 @@ test('Trash metadata reports protected history and source dependencies without r
         has_historical_game_results: true,
         has_active_dependents: false,
         has_trashed_dependents: true,
-        generation_in_progress: true,
+        generation_in_progress: false,
+        generation_stage: 'queued',
       }]);
     }
     return emptyResult;
@@ -3502,7 +3507,7 @@ test('Trash metadata reports protected history and source dependencies without r
   assert.equal(response.body.length, 1);
   assert.equal(response.body[0].has_historical_game_results, true);
   assert.equal(response.body[0].has_trashed_dependents, true);
-  assert.equal(response.body[0].generation_in_progress, true);
+  assert.equal(response.body[0].generation_in_progress, false);
   assert.equal(Object.hasOwn(response.body[0], 'student_name'), false);
   assert.equal(Object.hasOwn(response.body[0], 'question_content'), false);
 });
