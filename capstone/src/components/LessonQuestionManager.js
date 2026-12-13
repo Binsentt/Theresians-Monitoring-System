@@ -69,6 +69,22 @@ const fetchLessonManagerApi = (url, options = {}) => fetch(url, {
   },
 });
 
+const parseLessonUploadResponse = async (response) => {
+  try {
+    return await response.json();
+  } catch {
+    const status = Number(response?.status);
+    const statusSuffix = Number.isInteger(status) && status >= 100 && status <= 599
+      ? ` (HTTP ${status})`
+      : '';
+    const error = new Error(
+      `The upload service returned an unreadable response${statusSuffix}. Check the lesson status before retrying.`
+    );
+    error.code = 'LESSON_UPLOAD_RESPONSE_INVALID';
+    throw error;
+  }
+};
+
 export const waitForLessonGeneration = async (learningFileId, {
   signal,
   onProgress,
@@ -303,6 +319,7 @@ export default function LessonQuestionManager() {
   const [deletionReason, setDeletionReason] = useState('');
   const [deletionError, setDeletionError] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const deletionInFlightRef = useRef(false);
   const [selectedLessonSourceId, setSelectedLessonSourceId] = useState('');
   const [savingLessonSource, setSavingLessonSource] = useState(false);
   const pageSize = 10;
@@ -384,9 +401,11 @@ export default function LessonQuestionManager() {
       }
       setTrashFiles((await trashFilesRes.json()).map(normalizeManagedLearningFile));
       setStorageSummary(await storageRes.json());
+      return true;
     } catch (error) {
       console.error(error);
       showNotification('Unable to load lesson manager data.', 'error');
+      return false;
     } finally {
       if (initial) setLoading(false);
     }
@@ -877,7 +896,7 @@ export default function LessonQuestionManager() {
           headers: { 'Idempotency-Key': lessonGenerationIdempotencyKey },
         } : {}),
       });
-      const data = await response.json();
+      const data = await parseLessonUploadResponse(response);
       if (!response.ok) {
         if (lessonGenerationStorageKey && data.code !== 'AI_GENERATION_IN_PROGRESS') {
           clearLessonGenerationIdempotencyKey(lessonGenerationStorageKey);
@@ -927,7 +946,7 @@ export default function LessonQuestionManager() {
       resetForm();
       setShowUploadForm(false);
     } catch (error) {
-      console.error(error);
+      if (error?.code !== 'LESSON_UPLOAD_RESPONSE_INVALID') console.error(error);
       const message = error.message || 'Upload failed. Please try again.';
       setUploadError(message);
       showNotification(message, 'error');
@@ -951,13 +970,14 @@ export default function LessonQuestionManager() {
   };
 
   const confirmDeletion = async () => {
-    if (!pendingDeletion || deleting) return;
+    if (!pendingDeletion || deletionInFlightRef.current) return;
     const reason = String(deletionReason || '').trim();
     if (!reason) {
       setDeletionError('A deletion reason is required.');
       return;
     }
 
+    deletionInFlightRef.current = true;
     setDeleting(true);
     try {
       let response;
@@ -981,7 +1001,18 @@ export default function LessonQuestionManager() {
         });
         data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Permanent delete failed');
-        showNotification('File permanently deleted.');
+        const physicalFileDisposition = data.physical_file_disposition || null;
+        if (physicalFileDisposition?.state === 'retained') {
+          showNotification('Question-set record permanently deleted. Its physical upload was retained because shared or concurrent references cannot be excluded safely.', 'error');
+        } else if (physicalFileDisposition?.state === 'unsafe_path') {
+          showNotification('Question-set record permanently deleted. Its stored upload path was not touched because it failed filesystem safety checks.', 'error');
+        } else if (physicalFileDisposition?.state === 'missing') {
+          showNotification('Question-set record permanently deleted. Its physical upload was already missing.');
+        } else if (physicalFileDisposition?.state === 'not_local') {
+          showNotification('Question-set record permanently deleted. Its external source was not modified.');
+        } else {
+          showNotification('Question-set record permanently deleted. No local upload file was removed.');
+        }
         await loadFilesAndFolders();
       } else if (pendingDeletion.kind === 'question') {
         response = await fetchLessonManagerApi(lessonManagerApiUrl(`/api/learning-files/${pendingDeletion.file.id}/questions/${pendingDeletion.question.id}`), {
@@ -1006,8 +1037,38 @@ export default function LessonQuestionManager() {
         });
         data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Unable to empty Trash.');
-        showNotification('Trash emptied.');
-        await loadFilesAndFolders();
+        const refreshed = await loadFilesAndFolders();
+        const deletedCount = Array.isArray(data.deleted_file_ids) ? data.deleted_file_ids.length : 0;
+        const retainedItems = Array.isArray(data.retained_items) ? data.retained_items : [];
+        const physicalFileDispositions = Array.isArray(data.physical_file_dispositions) ? data.physical_file_dispositions : [];
+        const physicallyRetainedCount = physicalFileDispositions.filter((item) => item.state === 'retained').length;
+        const unsafePathCount = physicalFileDispositions.filter((item) => item.state === 'unsafe_path').length;
+        const nonLocalReferenceCount = physicalFileDispositions.filter((item) => item.state === 'not_local').length;
+        const missingFileCount = physicalFileDispositions.filter((item) => item.state === 'missing').length;
+        if (refreshed) {
+          const reasonLabels = {
+            ACTIVE_QUESTION_SET_CANNOT_BE_DELETED: 'active in Game',
+            LESSON_GENERATION_IN_PROGRESS: 'question generation is still in progress',
+            QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE: 'has historical game results',
+            REUSABLE_SOURCE_STILL_REFERENCED: 'is used by a live question set',
+            TRASHED_DERIVATIVE_NOT_SELECTED: 'has a trashed generated set that was not selected',
+            TRASHED_DERIVATIVE_MUST_REMAIN: 'is required by another protected trashed set',
+          };
+          const retainedDetails = retainedItems.map((item) => `${item.title || `Item ${item.file_id}`} (${reasonLabels[item.reason_code] || 'protected by existing references'})`);
+          const parts = [`${deletedCount} eligible Trash record${deletedCount === 1 ? '' : 's'} permanently deleted`];
+          if (retainedItems.length > 0) parts.push(`${retainedItems.length} protected item${retainedItems.length === 1 ? ' remains' : 's remain'}: ${retainedDetails.join('; ')}`);
+          if (physicallyRetainedCount > 0) parts.push(`${physicallyRetainedCount} physical upload file${physicallyRetainedCount === 1 ? '' : 's'} retained on disk because shared or concurrent references cannot be excluded safely`);
+          if (unsafePathCount > 0) parts.push(`${unsafePathCount} stored upload path${unsafePathCount === 1 ? '' : 's'} not touched because filesystem safety checks failed`);
+          if (nonLocalReferenceCount > 0) parts.push(`${nonLocalReferenceCount} non-local file reference${nonLocalReferenceCount === 1 ? '' : 's'} not modified by local cleanup`);
+          if (missingFileCount > 0) parts.push(`${missingFileCount} stored upload path${missingFileCount === 1 ? '' : 's'} already missing`);
+          const needsAttention = retainedItems.length > 0 || physicallyRetainedCount > 0 || unsafePathCount > 0 || nonLocalReferenceCount > 0;
+          const heading = retainedItems.length > 0
+            ? 'Trash partially emptied'
+            : needsAttention
+              ? 'Trash records cleared; upload cleanup deferred'
+              : 'Trash emptied';
+          showNotification(`${heading}. ${parts.join('; ')}.`, needsAttention ? 'error' : undefined);
+        }
       }
       setPendingDeletion(null);
       setDeletionReason('');
@@ -1016,6 +1077,7 @@ export default function LessonQuestionManager() {
       console.error(error);
       setDeletionError(error.message || 'Deletion failed.');
     } finally {
+      deletionInFlightRef.current = false;
       setDeleting(false);
     }
   };

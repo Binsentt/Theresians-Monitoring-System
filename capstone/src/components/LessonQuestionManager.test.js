@@ -158,6 +158,7 @@ describe('LessonQuestionManager upload and trash controls', () => {
       folders: [],
       trashFiles: [{ id: 31, title: 'Deleted Quiz', file_name: 'deleted.csv', deleted_at: '2026-05-20T00:00:00.000Z' }],
       trashFolders: [],
+      trashDeleteResponse: null,
       publishResponse: null,
       approvalResponse: null,
       addQuestionResponse: null,
@@ -205,8 +206,10 @@ describe('LessonQuestionManager upload and trash controls', () => {
       if (scopedValue.endsWith('/api/folders')) return okJson(fixtures.folders);
       if (scopedValue.endsWith('/api/learning-files/trash') && options.method === 'DELETE') {
         const ids = JSON.parse(options.body).file_ids;
-        fixtures.trashFiles = fixtures.trashFiles.filter((file) => !ids.includes(file.id));
-        return okJson({ success: true, deleted_file_ids: ids });
+        const response = fixtures.trashDeleteResponse || { success: true, deleted_file_ids: ids, retained_items: [] };
+        const deletedIds = response.deleted_file_ids || [];
+        fixtures.trashFiles = fixtures.trashFiles.filter((file) => !deletedIds.includes(file.id));
+        return okJson(response);
       }
       if (scopedValue.endsWith('/api/learning-files/trash')) return okJson(fixtures.trashFiles);
       if (scopedValue.endsWith('/api/folders/trash')) return okJson(fixtures.trashFolders);
@@ -951,6 +954,44 @@ describe('LessonQuestionManager upload and trash controls', () => {
     expect(getUploadModal().querySelector('button[type="submit"]').disabled).toBe(false);
   });
 
+  test('a non-JSON upload gateway response is sanitized and keeps the idempotency key for reconciliation', async () => {
+    fixtures.uploadResponse = async () => ({
+      ok: false,
+      status: 502,
+      json: async () => {
+        throw new SyntaxError('Unexpected token \'u\', "upstream error" is not valid JSON');
+      },
+    });
+
+    await act(async () => root.render(<LessonQuestionManager />));
+    await act(async () => clickByText(container, 'New'));
+    await act(async () => clickByText(container, 'Upload File'));
+    await act(async () => {
+      const selects = getUploadModalSelects();
+      setSelectValue(selects[0], 'Grade 2');
+      setSelectValue(selects[1], 'Easy');
+      setSelectValue(selects[2], 'lesson');
+      setFieldValue(getUploadModal().querySelector('input[name="expected_question_count"]'), '20');
+      const fileInput = getUploadModal().querySelector('input[type="file"]');
+      const file = new File(['%PDF-1.4 lesson'], 'grade-2.pdf', { type: 'application/pdf' });
+      Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] });
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    await act(async () => {
+      getUploadModal().dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    const uploadRequests = global.fetch.mock.calls.filter(([url, options]) => (
+      String(url).endsWith('/api/learning-files/upload') && options?.method === 'POST'
+    ));
+    expect(uploadRequests).toHaveLength(1);
+    expect(getUploadModal().textContent).toContain('The upload service returned an unreadable response (HTTP 502). Check the lesson status before retrying.');
+    expect(getUploadModal().textContent).not.toContain('upstream error');
+    expect(Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.key(index)))
+      .toEqual(expect.arrayContaining([expect.stringContaining('theresians.lesson-generation.') ]));
+  });
+
   test('does not expose the reusable Lesson source selector in the normal Upload File dialog', async () => {
     fixtures.lessonSources = [{
       id: 701,
@@ -1266,6 +1307,43 @@ describe('LessonQuestionManager upload and trash controls', () => {
       },
       body: JSON.stringify({ file_ids: [31, 32], reason: 'Required QA deletion reason.' }),
     });
+  });
+
+  test('partial Empty Trash reports protected items and refreshes the remaining Trash listing', async () => {
+    fixtures.trashFiles = [
+      { id: 31, title: 'Eligible Quiz', file_name: 'eligible.csv', deleted_at: '2026-05-20T00:00:00.000Z' },
+      { id: 32, title: 'Historical Quiz', file_name: 'historical.csv', deleted_at: '2026-05-20T00:00:00.000Z' },
+    ];
+    fixtures.trashDeleteResponse = {
+      success: true,
+      deleted_file_ids: [31],
+      retained_items: [{ file_id: 32, title: 'Historical Quiz', reason_code: 'QUESTION_SET_HISTORY_PREVENTS_PERMANENT_DELETE' }],
+      physical_file_dispositions: [{ file_id: 31, state: 'retained', reason_code: 'REFERENCE_RACE_GUARD_UNAVAILABLE', physical_file_deleted: false }],
+    };
+
+    await act(async () => root.render(<LessonQuestionManager />));
+    await act(async () => clickByText(container, 'Trash Bin'));
+    await act(async () => clickByText(container, 'Empty Trash'));
+    const dialog = document.body.querySelector('[role="dialog"][aria-labelledby="question-manager-deletion-title"]');
+    await act(async () => setFieldValue(dialog.querySelector('textarea[name="deletion-reason"]'), 'Remove eligible test trash.'));
+    const submit = Array.from(dialog.querySelectorAll('button')).find((button) => button.textContent === 'Delete All Trash');
+    await act(async () => {
+      submit.click();
+      submit.click();
+    });
+
+    expect(global.fetch).toHaveBeenCalledWith('/api/learning-files/trash', expect.objectContaining({
+      method: 'DELETE',
+      body: JSON.stringify({ file_ids: [31, 32], reason: 'Remove eligible test trash.' }),
+    }));
+    expect(global.fetch.mock.calls.filter(([url, options]) => String(url).endsWith('/api/learning-files/trash') && options?.method === 'DELETE')).toHaveLength(1);
+    expect(container.textContent).toContain('Trash partially emptied');
+    expect(container.textContent).toContain('1 protected item remains');
+    expect(container.textContent).toContain('Historical Quiz');
+    expect(container.textContent).toContain('1 physical upload file retained on disk');
+    expect(container.textContent).toContain('shared or concurrent references cannot be excluded safely');
+    expect(container.textContent).not.toContain('Trash emptied');
+    expect(container.textContent).not.toContain('Eligible Quiz');
   });
 
   test('Lesson PDF Preview shows staged generated questions before Push to Game', async () => {

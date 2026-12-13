@@ -536,10 +536,10 @@ test('lesson generation batches larger requests and only returns a complete vali
   assert.equal(questions.length, 12);
 });
 
-test('lesson generation completes the exact requested 5, 10, 20, and 25 question targets in five-question batches', async () => {
+test('lesson generation completes the exact requested 5, 10, 20, 25, and 30 question targets in five-question batches', async () => {
   const { generateLessonQuestionsInBatches } = require('./lessonQuestionGeneration');
 
-  for (const target of [5, 10, 20, 25]) {
+  for (const target of [5, 10, 20, 25, 30]) {
     const calls = [];
     let nextQuestionNumber = 1;
     const questions = await generateLessonQuestionsInBatches({
@@ -631,7 +631,7 @@ test('lesson generation preserves arbitrary whole-number targets and reports exa
 test('lesson generation honors teacher-selected totals up to 50 while capping each provider batch at 25', async () => {
   const { generateLessonQuestionsInBatches } = require('./lessonQuestionGeneration');
 
-  for (const target of [5, 10, 20, 25, 37, 50]) {
+  for (const target of [5, 10, 20, 25, 30, 37, 50]) {
     const calls = [];
     let nextQuestionNumber = 1;
     const questions = await generateLessonQuestionsInBatches({

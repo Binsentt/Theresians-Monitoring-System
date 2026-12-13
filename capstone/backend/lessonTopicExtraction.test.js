@@ -7,6 +7,7 @@ const {
   resolveHeadingTopic,
   resolveLessonTopicSections,
 } = require('./lessonTopicExtraction');
+const { getScope } = require('./curriculumScopeRegistry');
 
 test('rejects a label that matches multiple canonical Mathematics topics as ambiguous', () => {
   const matchingTopics = [
@@ -115,25 +116,174 @@ test('recognizes multiple canonical topics across differently formatted headings
   ]);
 });
 
-test('does not infer a topic from ordinary lesson text or a manual caller hint', () => {
+test('accepts readable Mathematics prose without headings but does not invent canonical metadata', () => {
   for (const lessonText of [
     'This lesson includes addition and subtraction practice.',
     'Basic Addition is discussed while adding groups and finding totals.',
   ]) {
-    assert.throws(() => resolveLessonTopicSections({
+    const [section] = resolveLessonTopicSections({
       lessonText,
       gradeLevel: 'Grade 1',
       difficulty: 'Easy',
-    }), (error) => error instanceof LessonTopicExtractionError && error.code === 'LESSON_TOPIC_HEADING_REQUIRED');
+    });
+    assert.equal(section.topic_id, null);
+    assert.equal(section.math_topic, null);
+    assert.equal(section.section_text, lessonText);
   }
 });
 
-test('rejects a canonical document heading that is outside the selected grade', () => {
-  assert.throws(() => resolveLessonTopicSections({
+test('accepts clearly mathematical unlinked lesson material across all Grade 1–6 difficulty scopes', () => {
+  for (let grade = 1; grade <= 6; grade += 1) {
+    for (const difficulty of ['Easy', 'Normal', 'Hard']) {
+      const gradeLevel = `Grade ${grade}`;
+      assert.ok(getScope(gradeLevel, difficulty), `${gradeLevel}/${difficulty} must be a supported question scope`);
+      const [section] = resolveLessonTopicSections({
+        lessonText: [
+          'Topic: Number Relationships',
+          'Four groups of three make twelve. Twelve objects can be shared equally among four groups.',
+        ].join('\n'),
+        gradeLevel,
+        difficulty,
+      });
+      assert.equal(section.topic_id, null, `${gradeLevel}/${difficulty} must not invent canonical metadata`);
+      assert.equal(section.math_topic, 'Number Relationships');
+      assert.match(section.section_text, /shared equally among four groups/i);
+    }
+  }
+});
+
+test("preserves lettered section headings alongside numbered and unnumbered unfamiliar topics", () => {
+  const lessonText = [
+    "A. Crystal-Garden Fractions",
+    "One whole is split into four equal pieces, so each piece is 1/4.",
+    "B. Balloon-Path Ratios",
+    "A path is 2 m long and 5 m wide, giving a length-to-width ratio of 2:5.",
+    "1) Grid Transformations",
+    "On a coordinate grid, point (2, 3) moves four units right to (6, 3).",
+    "2. Pattern Machines",
+    "Multiply 3 by 4 and add 2: 3 x 4 + 2 = 14.",
+    "3) Tessellation",
+    "A regular hexagon has six equal sides and six equal angles.",
+    "4. Symmetry",
+    "A square has four lines of symmetry and equal opposite angles.",
+    "Symmetry on Tiled Windows",
+    "A square has four equal sides and four lines of symmetry.",
+  ].join("\n");
+
+  const sections = resolveLessonTopicSections({ lessonText, gradeLevel: "Grade 6", difficulty: "Easy" });
+  assert.deepEqual(sections.map(({ math_topic, topic_id }) => ({ math_topic, topic_id })), [
+    { math_topic: "Crystal-Garden Fractions", topic_id: null },
+    { math_topic: "Balloon-Path Ratios", topic_id: null },
+    { math_topic: "Grid Transformations", topic_id: null },
+    { math_topic: "Pattern Machines", topic_id: null },
+    { math_topic: "Tessellation", topic_id: null },
+    { math_topic: "Symmetry", topic_id: null },
+    { math_topic: "Symmetry on Tiled Windows", topic_id: null },
+  ]);
+  assert.match(sections[0].section_text, /1\/4/);
+  assert.match(sections[3].section_text, /3 x 4 \+ 2 = 14/);
+  for (const questionCount of [20, 30]) {
+    const allocations = allocateLessonQuestionTargets({ sections, questionCount });
+    assert.equal(allocations.reduce((sum, section) => sum + section.target_count, 0), questionCount);
+    assert.ok(allocations.every((section) => section.target_count >= 1), 'every detected section must receive questions');
+  }
+});
+
+test("keeps contextual answer choices inside mixed lettered lesson sections", () => {
+  const lessonText = [
+    "A. Unfamiliar Folded-Grid Models",
+    "A square grid has four equal rows and four equal columns; its area is 4 x 4 = 16 square units.",
+    "Question 1 of 1",
+    "1) Calculate the area of the full square grid.",
+    "A) 4 square units",
+    "(B) 8 square units",
+    "C. 12 square units",
+    "D) 16 square units",
+    "Answer: D. 16 square units",
+    "B. Unfamiliar Tiling Ratios",
+    "For every 3 blue tiles, a pattern uses 2 yellow tiles, giving a blue-to-yellow ratio of 3:2.",
+  ].join("\n");
+
+  const sections = resolveLessonTopicSections({ lessonText, gradeLevel: "Grade 5", difficulty: "Easy" });
+  assert.deepEqual(sections.map(({ math_topic, topic_id }) => ({ math_topic, topic_id })), [
+    { math_topic: "Unfamiliar Folded-Grid Models", topic_id: null },
+    { math_topic: "Unfamiliar Tiling Ratios", topic_id: null },
+  ]);
+  assert.match(sections[0].section_text, /A\) 4 square units/);
+  assert.match(sections[0].section_text, /D\) 16 square units/);
+  assert.match(sections[1].section_text, /ratio of 3:2/);
+});
+
+test('keeps Grade 2 quiz question and answer content together instead of treating counters as topic headings', () => {
+  const lessonText = [
+    'Grade 2 Math Quiz',
+    'EASY',
+    'Shapes, Ordinal Numbers, and Basic Addition and Subtraction',
+    '15 questions',
+    'MEDIUM',
+    'Multiplication and Division',
+    '15 questions',
+    'Slide 2',
+    'LEVEL 1',
+    'EASY',
+    'Shapes, Ordinal Numbers, and Basic Addition and Subtraction',
+    'What shape has 4 equal sides?',
+    'Question 1 of 15',
+    'A. Rectangle',
+    'B. Square',
+    'Answer: B. Square',
+    'Question 2 of 15',
+    'Four plus three equals seven.',
+  ].join('\n');
+
+  const [section] = resolveLessonTopicSections({
+    lessonText,
+    gradeLevel: 'Grade 2',
+    difficulty: 'Easy',
+  });
+
+  assert.equal(section.topic_id, null);
+  assert.equal(section.math_topic, 'Shapes, Ordinal Numbers, and Basic Addition and Subtraction');
+  assert.match(section.section_text, /What shape has 4 equal sides\?/);
+  assert.match(section.section_text, /Question 1 of 15/);
+  assert.match(section.section_text, /Answer: B\. Square/);
+  assert.match(section.section_text, /Four plus three equals seven\./);
+});
+
+test('ignores a difficulty-summary slide and retains the Grade 3 lesson section for every selected difficulty', () => {
+  const lessonText = [
+    'Grade 3 Math Quiz',
+    'Easy • Medium • Hard • Boss Question',
+    'Slide 2',
+    'EASY ROUND',
+    'Lesson: Addition of Money and Whole Numbers',
+    'Two amounts can be added to find the total money.',
+    'EASY | Question 1 of 15',
+    'A learner has 598 pesos and receives 523 pesos more. How much money is there now?',
+    'Answer: 1,121 pesos',
+  ].join('\n');
+
+  for (const difficulty of ['Easy', 'Normal', 'Hard']) {
+    const [section] = resolveLessonTopicSections({
+      lessonText,
+      gradeLevel: 'Grade 3',
+      difficulty,
+    });
+    assert.equal(section.topic_id, null);
+    assert.match(section.section_text, /Two amounts can be added/);
+    assert.match(section.section_text, /Question 1 of 15/);
+    assert.match(section.section_text, /Answer: 1,121 pesos/);
+  }
+});
+
+test('preserves globally recognized topic metadata across selected grade levels', () => {
+  const [section] = resolveLessonTopicSections({
     lessonText: '## Fractions\nCompare the parts of a whole.',
     gradeLevel: 'Grade 1',
     difficulty: 'Easy',
-  }), (error) => error instanceof LessonTopicExtractionError && error.code === 'LESSON_TOPIC_OUT_OF_SCOPE');
+  });
+  assert.equal(section.topic_id, 'fractions');
+  assert.equal(section.math_topic, 'Fractions');
 });
 
 test('accepts a canonical topic valid for the selected grade when its registry difficulty differs', () => {
@@ -148,18 +298,39 @@ test('accepts a canonical topic valid for the selected grade when its registry d
   }]);
 });
 
-test('rejects an explicit unknown or out-of-scope topic heading instead of defaulting to another topic', () => {
-  assert.throws(() => resolveLessonTopicSections({
-    lessonText: 'Topic: Fractions\nCompare the parts of a whole.',
-    gradeLevel: 'Grade 1',
-    difficulty: 'Easy',
-  }), (error) => error instanceof LessonTopicExtractionError && error.code === 'LESSON_TOPIC_OUT_OF_SCOPE');
+test('keeps valid Mathematics content with an unknown heading unlinked instead of rejecting or inventing metadata', () => {
+  for (const heading of ['Topic: Fractions Practice', 'Topic: Sharing Garden Rows']) {
+    const [section] = resolveLessonTopicSections({
+      lessonText: `${heading}\nThere are six seedlings in each row. Share the seedlings equally between three garden beds.`,
+      gradeLevel: 'Grade 1',
+      difficulty: 'Easy',
+    });
+    if (heading === 'Topic: Fractions Practice') {
+      assert.equal(section.topic_id, 'fractions');
+      assert.equal(section.math_topic, 'Fractions');
+    } else {
+      assert.equal(section.topic_id, null);
+      assert.equal(section.math_topic, 'Sharing Garden Rows');
+    }
+  }
+});
 
-  assert.throws(() => resolveLessonTopicSections({
-    lessonText: 'Topic: Fractions Practice\nCompare the parts of a whole.',
+test('ignores empty title and acknowledgement sections beside valid lesson content', () => {
+  const sections = resolveLessonTopicSections({
+    lessonText: [
+      'Title',
+      'Welcome to our class.',
+      'Topic: Basic Addition',
+      'Combine groups and find the total number of counters.',
+      'Acknowledgments',
+      'Thank you to the families and teachers.',
+    ].join('\n'),
     gradeLevel: 'Grade 1',
     difficulty: 'Easy',
-  }), (error) => error instanceof LessonTopicExtractionError && error.code === 'LESSON_TOPIC_OUT_OF_SCOPE');
+  });
+
+  assert.equal(sections.length, 1);
+  assert.equal(sections[0].topic_id, 'basic_addition');
 });
 
 test('question allocation covers each identified topic and preserves existing per-question topic assignments', () => {
@@ -328,6 +499,66 @@ test('keeps a Mathematics topic declaration attached when a generic all-caps sli
       '(12.45 × 0.5) + (18.932 ÷ 4)',
     ].join('\n'),
   }]);
+});
+
+test('accepts readable noncanonical Mathematics lessons for every supported grade', () => {
+  const lessons = [
+    { gradeLevel: 'Grade 1', body: 'There are four cups in each row, with three rows on the table. Draw one more cup in every row and say how many cups there are now.' },
+    { gradeLevel: 'Grade 2', body: 'Make four rows with five counters in every row. Draw the complete arrangement and explain what changes when another counter is placed in each row.' },
+    { gradeLevel: 'Grade 3', body: 'A ribbon is shared among six pupils. Each pupil receives the same amount. Show one way the ribbon can be split so nobody receives more than another pupil.' },
+    { gradeLevel: 'Grade 4', body: 'A garden has four rows with six plants in every row. Place two more plants in each row and describe the new arrangement.' },
+    { gradeLevel: 'Grade 5', body: 'A recipe uses three cups for one batch. Prepare two batches and a half batch, then explain how the ingredient amounts change.' },
+    { gradeLevel: 'Grade 6', body: 'A map uses one centimeter for each kilometer. A trail spans seven centimeters. Explain how far the trail goes in the real landscape.' },
+  ];
+
+  for (const { gradeLevel, body } of lessons) {
+    const sections = resolveLessonTopicSections({
+      lessonText: `Topic: Teacher's Lesson Heading\n${body}`,
+      gradeLevel,
+      difficulty: 'Easy',
+    });
+    const [section] = sections;
+    assert.equal(section.topic_id, null, `${gradeLevel} must remain unlinked when its label is noncanonical`);
+    assert.equal(section.math_topic, "Teacher's Lesson Heading");
+    assert.match(section.section_text, new RegExp(body.split(' ')[0], 'i'));
+    assert.deepEqual(allocateLessonQuestionTargets({ sections, questionCount: 2 }), [{
+      topic_id: null,
+      math_topic: "Teacher's Lesson Heading",
+      target_count: 2,
+      existing_count: 0,
+    }], `${gradeLevel} must pass into the balanced generation plan`);
+  }
+});
+
+test('accepts sufficient Mathematics prose without requiring a particular heading structure', () => {
+  const [section] = resolveLessonTopicSections({
+    lessonText: 'Garden Rows\nThere are four cups in each row, with three rows on the table. Draw one more cup in every row and say how many cups there are now.',
+    gradeLevel: 'Grade 2',
+    difficulty: 'Medium',
+  });
+
+  assert.equal(section.topic_id, null);
+  assert.equal(section.math_topic, 'Garden Rows');
+  assert.match(section.section_text, /four cups in each row/i);
+});
+
+test('keeps canonical metadata for a known topic even when the selected grade differs from its registry scope', () => {
+  const [section] = resolveLessonTopicSections({
+    lessonText: 'Topic: Fractions\nA learner splits one whole shape into four equal parts and shades one part.',
+    gradeLevel: 'Grade 1',
+    difficulty: 'Easy',
+  });
+
+  assert.ok(section.topic_id);
+  assert.equal(section.math_topic, 'Fractions');
+});
+
+test('still rejects readable but unrelated material instead of accepting every unlinked upload', () => {
+  assert.throws(() => resolveLessonTopicSections({
+    lessonText: 'Topic: Museum Visit\nA family visits the museum and enjoys colorful paintings, music, and stories about local artists.',
+    gradeLevel: 'Grade 4',
+    difficulty: 'Easy',
+  }), (error) => error instanceof LessonTopicExtractionError && error.code === 'LESSON_TOPIC_UNKNOWN');
 });
 
 test('ignores a generic Grade Math Quiz document title before canonical lesson sections', () => {

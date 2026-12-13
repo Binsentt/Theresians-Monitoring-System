@@ -84,6 +84,39 @@ test('actual Lesson Manager FormData reaches the upload route with a PPTX and st
   assert.equal(learningFileInsertParams[7], 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
 });
 
+test('rejects an HTML response saved as PPTX before persistence and removes its temporary upload', async (t) => {
+  const server = await listen();
+  const beforeUploads = new Set(fs.readdirSync(uploadsDir));
+  learningFileInsertParams = null;
+  t.after(async () => {
+    for (const entry of fs.readdirSync(uploadsDir)) if (!beforeUploads.has(entry)) fs.rmSync(path.join(uploadsDir, entry), { force: true });
+    await close(server);
+  });
+
+  const form = new FormData();
+  form.append('title', 'Misnamed upload');
+  form.append('grade_level', 'Grade 1');
+  form.append('difficulty', 'Easy');
+  form.append('file_type', 'lesson');
+  form.append('uploaded_by', '1');
+  form.append('expected_question_count', '30');
+  form.append('file', new Blob(['<!doctype html><html><body>download error</body></html>'], {
+    type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  }), 'PPT FOR GRD 1.pptx');
+
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/learning-files/upload`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer qa-upload-token', 'Idempotency-Key': 'qa-invalid-html-pptx-20261213' },
+    body: form,
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.match(body.error, /expected file signature/i);
+  assert.equal(learningFileInsertParams, null);
+  assert.deepEqual(new Set(fs.readdirSync(uploadsDir)), beforeUploads);
+});
+
 test('a manually forced multipart header without a boundary returns a safe structured ingress error', async (t) => {
   const server = await listen();
   t.after(() => close(server));
