@@ -50,9 +50,9 @@ const isTitleCaseHeading = (line) => {
   const words = value.match(/[A-Za-z]+(?:['-][A-Za-z]+)*/g) || [];
   if (words.length < 2 || words.length > 8) return false;
   const lowerCaseConnectors = new Set(['a', 'an', 'and', 'as', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'with']);
-  return words.some((word) => /^[A-Z][a-z'’-]*$/u.test(word))
+  return words.some((word) => /^[A-Z][a-z]*(?:[-'][A-Z]?[a-z]+)*$/u.test(word))
     && words.every((word) => lowerCaseConnectors.has(word.toLocaleLowerCase())
-      || /^[A-Z][a-z'’-]*$/u.test(word));
+      || /^[A-Z][a-z]*(?:[-'][A-Z]?[a-z]+)*$/u.test(word));
 };
 const isAllCapsMathematicsHeading = (line) => {
   const words = String(line || '').trim().replace(/^#{1,6}\s*/, '').match(/[A-Za-z]+(?:['-][A-Za-z]+)*/g) || [];
@@ -75,7 +75,68 @@ const isDifficultySummaryHeading = (line) => {
 };
 const isQuestionCounterHeading = (line) => /^(?:(?:easy|normal|medium|hard|difficult)\s*[|:•–—-]\s*)?question\s+\d+\s+of\s+\d+$/iu.test(String(line || '').trim());
 const isAnswerKeyHeading = (line) => /^(?:correct\s+)?answer\s*:/iu.test(String(line || '').trim());
-const isQuestionAnswerChoiceHeading = (line) => /^[A-D][.)]\s+\S/iu.test(String(line || '').trim());
+const getQuestionAnswerChoiceLabel = (line) => {
+  const match = String(line || '').trim().match(/^(?:\(([A-D])\)|([A-D])[.)])\s+\S/iu);
+  return String(match?.[1] || match?.[2] || '').toLocaleUpperCase() || null;
+};
+const isQuestionPromptLine = (line) => {
+  const value = String(line || '').trim();
+  if (!value) return false;
+  if (/\?\s*$/u.test(value)) return true;
+  const prompt = value.replace(/^(?:(?:question|problem|exercise|q)\s*#?\s*\d+|\d+)[.)]?\s*[:.)-]?\s*/iu, '').trim();
+  if (/^(?:(?:question|problem|exercise)\s*(?:#?\d+)?(?:\s+of\s+\d+)?\s*[:.)-]?\s*)?(?:what|which|who|where|when|why|how|solve|find|evaluate|calculate|compute|determine|select|choose|identify|count|convert|compare|round|complete|write|express|estimate|measure|draw|order|arrange|simplify|factor|expand)\b/iu.test(prompt)) return true;
+  return /(?:=|\bequals?\b)\s*(?:_{2,}|blank|\?)?\s*$/iu.test(prompt);
+};
+const isEnumeratedLessonHeading = (line) => {
+  const value = String(line || '').trim();
+  return /^(?:\([A-D]\)|[A-D][.)]|\d+[.)])\s+\S/iu.test(value) && !isQuestionPromptLine(value);
+};
+const isLessonHeadingBoundary = (line) => {
+  const value = String(line || '').trim();
+  return /^#{1,6}\s*\S/u.test(value)
+    || /^(?:mathematics\s+)?(?:topic(?:\s+name)?|unit|chapter|lesson|section)\b/iu.test(value)
+    || isEnumeratedLessonHeading(value)
+    || isTitleCaseHeading(value)
+    || isAllCapsMathematicsHeading(value);
+};
+const getQuestionAnswerChoiceLineIndexes = (lines) => {
+  const result = new Set();
+  for (let start = 0; start < lines.length; start += 1) {
+    if (getQuestionAnswerChoiceLabel(lines[start]) !== 'A') continue;
+    const sequence = [];
+    let expected = 0;
+    let cursor = start;
+    while (cursor < lines.length) {
+      if (!String(lines[cursor] || '').trim()) {
+        cursor += 1;
+        continue;
+      }
+      const label = getQuestionAnswerChoiceLabel(lines[cursor]);
+      if (!label || 'ABCD'.indexOf(label) !== expected) break;
+      sequence.push(cursor);
+      expected += 1;
+      cursor += 1;
+    }
+    if (sequence.length < 2) continue;
+
+    let inspected = 0;
+    let hasPromptContext = false;
+    for (let context = start - 1; context >= 0 && inspected < 4; context -= 1) {
+      const line = String(lines[context] || '').trim();
+      if (!line || isQuestionCounterHeading(line) || isDifficultyRoundHeading(line) || isDifficultySummaryHeading(line)
+        || /^(?:slide|level)\s+\d+$/iu.test(line)) continue;
+      if (getQuestionAnswerChoiceLabel(line) || isAnswerKeyHeading(line)) break;
+      if (isQuestionPromptLine(line)) {
+        hasPromptContext = true;
+        break;
+      }
+      if (isLessonHeadingBoundary(line)) break;
+      inspected += 1;
+    }
+    if (hasPromptContext) sequence.forEach((lineIndex) => result.add(lineIndex));
+  }
+  return result;
+};
 const isQuestionCountInventory = (value) => {
   const lines = String(value || '').trim().split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
   const isCountLine = (line) => /^\d+\s+(?:questions?|items?)$/iu.test(line);
@@ -121,6 +182,7 @@ const parseTopicHeading = (line) => {
   const normalizedLine = String(line || '').trim()
     .replace(/^#{1,6}\s*/, '')
     .replace(/^[-*+]\s+/, '')
+    .replace(/^(?:\([A-D]\)|(?:\d+|[A-D])[.)])\s+/iu, '')
     .trim();
   const explicit = normalizedLine.match(/^(?:mathematics\s+)?topic(?:\s+name)?\s*(?::|[-–—])\s*(.*?)\s*$/i);
   if (explicit) return { label: explicit[1], explicit: true };
@@ -148,7 +210,8 @@ const resolveHeadingTopic = (label, topics, allTopics) => {
 const resolveScopeQualifiedTopicLabel = (line) => {
   const normalizedLine = normalizeLabel(String(line || '').trim()
     .replace(/^#{1,6}\s*/, '')
-    .replace(/^[-*+]\s+/, ''));
+    .replace(/^[-*+]\s+/, '')
+    .replace(/^(?:\([A-D]\)|(?:\d+|[A-D])[.)])\s+/iu, ''));
   if (!/\bgrade\s*[1-6]\b/i.test(normalizedLine)
     || !/\b(?:easy|normal|medium|difficult|hard)\b/i.test(normalizedLine)) return null;
 
@@ -197,8 +260,7 @@ const resolveCanonicalTopicHeading = (line, gradeLevel, difficulty) => {
   if (isDifficultyRoundHeading(rawLine)
     || isDifficultySummaryHeading(rawLine)
     || isQuestionCounterHeading(rawLine)
-    || isAnswerKeyHeading(rawLine)
-    || isQuestionAnswerChoiceHeading(rawLine)) return null;
+    || isAnswerKeyHeading(rawLine)) return null;
 
   const parsed = parseTopicHeading(line);
   const qualifiedLabel = resolveScopeQualifiedTopicLabel(line);
@@ -209,9 +271,10 @@ const resolveCanonicalTopicHeading = (line, gradeLevel, difficulty) => {
   if (!parsed.explicit && isGenericLessonDocumentTitle(rawLine)) return null;
   const hasSequencePrefix = /^(?:unit|chapter|lesson|section)\s+(?:\d+|[ivxlcdm]+)/i.test(rawLine);
   const hasMathematicsPrefix = /^mathematics\s*[–—-]/i.test(rawLine);
+  const hasEnumerationPrefix = isEnumeratedLessonHeading(rawLine);
   const hasScopeQualifiedHeading = looksLikeScopeQualifiedTopicHeading(line);
   const hasMarkdownHeading = /^#{1,6}\s*\S/u.test(rawLine);
-  const hasHeadingSyntax = hasSequencePrefix || hasMathematicsPrefix || hasScopeQualifiedHeading || hasMarkdownHeading
+  const hasHeadingSyntax = hasSequencePrefix || hasMathematicsPrefix || hasScopeQualifiedHeading || hasMarkdownHeading || hasEnumerationPrefix
     || isTitleCaseHeading(line) || isAllCapsMathematicsHeading(line);
   if (!parsed.explicit && !knownCanonicalLabel && !hasHeadingSyntax) return null;
 
@@ -247,8 +310,11 @@ const resolveLessonTopicSections = ({ lessonText, gradeLevel, difficulty } = {})
   const rawSections = [];
   let active = null;
 
-  for (const line of text.split('\n')) {
-    const heading = resolveCanonicalTopicHeading(line, gradeLevel, level);
+  const lines = text.split('\n');
+  const answerChoiceLines = getQuestionAnswerChoiceLineIndexes(lines);
+
+  for (const [lineIndex, line] of lines.entries()) {
+    const heading = answerChoiceLines.has(lineIndex) ? null : resolveCanonicalTopicHeading(line, gradeLevel, level);
     if (heading) {
       if (active) rawSections.push(active);
       if (heading.kind === 'unknown') {

@@ -152,6 +152,68 @@ test('accepts clearly mathematical unlinked lesson material across all Grade 1â€
   }
 });
 
+test("preserves lettered section headings alongside numbered and unnumbered unfamiliar topics", () => {
+  const lessonText = [
+    "A. Crystal-Garden Fractions",
+    "One whole is split into four equal pieces, so each piece is 1/4.",
+    "B. Balloon-Path Ratios",
+    "A path is 2 m long and 5 m wide, giving a length-to-width ratio of 2:5.",
+    "1) Grid Transformations",
+    "On a coordinate grid, point (2, 3) moves four units right to (6, 3).",
+    "2. Pattern Machines",
+    "Multiply 3 by 4 and add 2: 3 x 4 + 2 = 14.",
+    "3) Tessellation",
+    "A regular hexagon has six equal sides and six equal angles.",
+    "4. Symmetry",
+    "A square has four lines of symmetry and equal opposite angles.",
+    "Symmetry on Tiled Windows",
+    "A square has four equal sides and four lines of symmetry.",
+  ].join("\n");
+
+  const sections = resolveLessonTopicSections({ lessonText, gradeLevel: "Grade 6", difficulty: "Easy" });
+  assert.deepEqual(sections.map(({ math_topic, topic_id }) => ({ math_topic, topic_id })), [
+    { math_topic: "Crystal-Garden Fractions", topic_id: null },
+    { math_topic: "Balloon-Path Ratios", topic_id: null },
+    { math_topic: "Grid Transformations", topic_id: null },
+    { math_topic: "Pattern Machines", topic_id: null },
+    { math_topic: "Tessellation", topic_id: null },
+    { math_topic: "Symmetry", topic_id: null },
+    { math_topic: "Symmetry on Tiled Windows", topic_id: null },
+  ]);
+  assert.match(sections[0].section_text, /1\/4/);
+  assert.match(sections[3].section_text, /3 x 4 \+ 2 = 14/);
+  for (const questionCount of [20, 30]) {
+    const allocations = allocateLessonQuestionTargets({ sections, questionCount });
+    assert.equal(allocations.reduce((sum, section) => sum + section.target_count, 0), questionCount);
+    assert.ok(allocations.every((section) => section.target_count >= 1), 'every detected section must receive questions');
+  }
+});
+
+test("keeps contextual answer choices inside mixed lettered lesson sections", () => {
+  const lessonText = [
+    "A. Unfamiliar Folded-Grid Models",
+    "A square grid has four equal rows and four equal columns; its area is 4 x 4 = 16 square units.",
+    "Question 1 of 1",
+    "1) Calculate the area of the full square grid.",
+    "A) 4 square units",
+    "(B) 8 square units",
+    "C. 12 square units",
+    "D) 16 square units",
+    "Answer: D. 16 square units",
+    "B. Unfamiliar Tiling Ratios",
+    "For every 3 blue tiles, a pattern uses 2 yellow tiles, giving a blue-to-yellow ratio of 3:2.",
+  ].join("\n");
+
+  const sections = resolveLessonTopicSections({ lessonText, gradeLevel: "Grade 5", difficulty: "Easy" });
+  assert.deepEqual(sections.map(({ math_topic, topic_id }) => ({ math_topic, topic_id })), [
+    { math_topic: "Unfamiliar Folded-Grid Models", topic_id: null },
+    { math_topic: "Unfamiliar Tiling Ratios", topic_id: null },
+  ]);
+  assert.match(sections[0].section_text, /A\) 4 square units/);
+  assert.match(sections[0].section_text, /D\) 16 square units/);
+  assert.match(sections[1].section_text, /ratio of 3:2/);
+});
+
 test('keeps Grade 2 quiz question and answer content together instead of treating counters as topic headings', () => {
   const lessonText = [
     'Grade 2 Math Quiz',

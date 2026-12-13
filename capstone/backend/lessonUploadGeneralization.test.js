@@ -111,7 +111,6 @@ const fixtureDefinitions = [
     paragraphs: [
       'Tower A reaches 8 cm and Tower B reaches 5 cm. Since 8 > 5, Tower A is 3 cm taller.',
     ],
-    pdfText: 'Comparing Kite Tower Heights\nTower A reaches 8 cm and Tower B reaches 5 cm. Since 8 > 5, Tower A is 3 cm taller.',
   },
   {
     grade: 2,
@@ -140,7 +139,6 @@ const fixtureDefinitions = [
       'The map scale is 1:250. A trail measuring 3 cm on the map represents 750 cm on the ground because 3 × 250 = 750.',
       'Convert centimeters to meters by dividing the distance by 100. Check the units before reporting a real-world distance.',
     ],
-    pdfText: 'MATHEMATICS — Scale Maps\nThe map scale is 1:250. A trail measuring 3 cm on the map represents 750 cm on the ground because 3 x 250 = 750.\nConvert centimeters to meters by dividing the distance by 100. Check the units before reporting a real-world distance.',
   },
   {
     grade: 5,
@@ -165,8 +163,8 @@ const fixtureDefinitions = [
 const buildFixture = (fixture, tempDir) => {
   if (fixture.format === 'pdf') {
     return {
-      file: { originalname: fixture.filename, mimetype: PDF_MIME_TYPE, buffer: Buffer.from('%PDF-1.7 synthetic text lesson') },
-      options: { extractPdfText: async () => fixture.pdfText },
+      file: { originalname: fixture.filename, mimetype: PDF_MIME_TYPE, buffer: Buffer.from('%PDF-1.7 synthetic lesson upload') },
+      options: { extractPdfText: async () => [fixture.heading, ...fixture.paragraphs].join('\n') },
     };
   }
   if (fixture.format === 'docx') {
