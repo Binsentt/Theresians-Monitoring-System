@@ -758,12 +758,13 @@ test('canonical activity task IDs are persisted in normalized lowercase form', a
   assert.match(questCountUpdateSql, /current_progress\.updated_at >= account\.current_learning_cycle_started_at/);
 });
 
-test('game leaderboard requires a current lease and exposes canonical student display data', async (t) => {
+test('game leaderboard requires a current lease and exposes pseudonymous ranked data', async (t) => {
   const server = await listen();
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   const credential = 'l'.repeat(64);
   const transactionCommands = [];
   const querySources = [];
+  const rankingQueries = [];
   let sessionSql = '';
   const startingReleaseCount = transactionReleaseCount;
   t.after(async () => {
@@ -771,7 +772,7 @@ test('game leaderboard requires a current lease and exposes canonical student di
     await close(server);
   });
 
-  setQueryHandler(async (sql, _params, rawSql, querySource) => {
+  setQueryHandler(async (sql, params, rawSql, querySource) => {
     if (['begin', 'commit', 'rollback'].includes(sql)) {
       transactionCommands.push(sql);
       return emptyResult;
@@ -789,6 +790,7 @@ test('game leaderboard requires a current lease and exposes canonical student di
     }
     if (sql.includes('from public.student_game_progress p') && sql.includes('ranked_progress')) {
       querySources.push(['ranking', querySource]);
+      rankingQueries.push({ sql: String(rawSql), params });
       return resultRows([{
         student_id: 44,
         display_name: 'Ava Santos',
@@ -816,7 +818,7 @@ test('game leaderboard requires a current lease and exposes canonical student di
   assert.equal(response.status, 200);
   assert.deepEqual(response.body.entries, [{
     rank: 1,
-    display_name: 'Ava Santos',
+    display_name: 'Player 1',
     grade: 'Grade 3',
     game_score: 87,
     progress_percentage: 82,
@@ -827,8 +829,36 @@ test('game leaderboard requires a current lease and exposes canonical student di
   }]);
   assert.equal(JSON.stringify(response.body).includes('student_id'), false);
   assert.equal(JSON.stringify(response.body).includes('email'), false);
+  assert.equal(JSON.stringify(response.body).includes('Ava Santos'), false);
   assert.match(sessionSql, /FOR UPDATE OF ps, a/i);
   assert.deepEqual(querySources.slice(0, 2), [['lease', 'transaction'], ['ranking', 'transaction']]);
+
+  for (let grade = 1; grade <= 6; grade += 1) {
+    const scoped = await requestJson(baseUrl, '/api/game/leaderboard', {
+      method: 'POST',
+      body: JSON.stringify({
+        session_id: 77,
+        session_credential: credential,
+        learning_cycle_version: 3,
+        grade_level: `Grade ${grade}`,
+      }),
+    });
+    assert.equal(scoped.status, 200);
+    assert.deepEqual(rankingQueries.at(-1).params, [`Grade ${grade}`, 12]);
+    assert.match(rankingQueries.at(-1).sql, /\(\$1::text IS NULL OR grade = \$1\)/);
+  }
+  assert.deepEqual(rankingQueries[0].params, [null, 6]);
+
+  const invalidGrade = await requestJson(baseUrl, '/api/game/leaderboard', {
+    method: 'POST',
+    body: JSON.stringify({
+      session_id: 77,
+      session_credential: credential,
+      learning_cycle_version: 3,
+      grade_level: 'Grade 7',
+    }),
+  });
+  assert.equal(invalidGrade.status, 400);
 
   const missingLease = await requestJson(baseUrl, '/api/game/leaderboard', { method: 'POST', body: '{}' });
   assert.equal(missingLease.status, 400);
@@ -853,6 +883,7 @@ test('game leaderboard requires a current lease and exposes canonical student di
   });
   assert.equal(staleCycle.status, 409);
   assert.equal(staleCycle.body.code, 'LEARNING_CYCLE_CHANGED');
-  assert.deepEqual(transactionCommands, ['begin', 'commit', 'begin', 'rollback', 'begin', 'rollback']);
-  assert.equal(transactionReleaseCount - startingReleaseCount, 3);
+  assert.equal(transactionCommands.filter(command => command === 'commit').length, 7);
+  assert.equal(transactionCommands.filter(command => command === 'rollback').length, 2);
+  assert.equal(transactionReleaseCount - startingReleaseCount, 9);
 });

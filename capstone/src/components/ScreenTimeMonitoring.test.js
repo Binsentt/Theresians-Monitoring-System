@@ -544,4 +544,21 @@ describe('ScreenTimeMonitoring', () => {
     expect(document.body.textContent).toContain('Reason for reset');
     expect(document.body.textContent).not.toContain('This action archives the record');
   });
+  test('failed Screen Time requests show unavailable summaries instead of false zero totals', async () => {
+    localStorage.setItem('loggedInUser', JSON.stringify({ id: 1, role: 'admin', name: 'Admin User' }));
+    localStorage.setItem('rememberToken', 'remember-token');
+    global.fetch = jest.fn(() => Promise.reject(new Error('temporary network failure')));
+
+    act(() => root.render(<ScreenTimeMonitoring mode="all" />));
+    await waitForContent(container, 'Unable to load screen time records right now.');
+
+    const summaryValues = [...container.querySelectorAll('.screen-time-summary-card strong')]
+      .map((value) => value.textContent);
+    expect(summaryValues).toEqual(['Unavailable', 'Unavailable', 'Unavailable']);
+    expect(container.textContent).toContain('Screen Time records unavailable; the request failed.');
+    expect(container.querySelector('.screen-time-results span').textContent).toBe('Record count unavailable');
+    expect(container.textContent).not.toContain('0 records');
+    expect(container.textContent).not.toContain('No playtime records available yet.');
+  });
+
 });

@@ -17,10 +17,12 @@ on:
     branches:
       - recovery/pr37-ci-20261206
       - codex/pr64-openai-model-retry-20261212
+      - codex/pr67-download-trash-20261214
     paths:
       - 'capstone/**'
       - '.github/workflows/frontend-node20-pr.yml'
       - '.github/workflows/backend-network-isolated.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read

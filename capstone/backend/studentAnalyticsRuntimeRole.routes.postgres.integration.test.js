@@ -256,7 +256,7 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       'section','server_started_at','session_credential_hash','start_time','status','student_id','student_name',
       'total_playtime_minutes','total_playtime_seconds','updated_at',
     ]);
-    await grant('UPDATE', 'playtime_sessions', ['end_time','last_heartbeat_at','total_playtime_seconds','updated_at']);
+    await grant('UPDATE', 'playtime_sessions', ['end_time','last_heartbeat_at','status','total_playtime_minutes','total_playtime_seconds','updated_at']);
     await grant('INSERT', 'student_game_progress', [
       'accuracy_rate','correct_answers','created_at','current_map','current_quest','current_scene','difficulty_level',
       'grade_level','last_played','lesson_progress','progress_percentage','score','section','student_id','student_name',
@@ -368,6 +368,12 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     const parentToken = token(parent, 'parent');
     const teacherToken = token(teacher, 'teacher');
 
+    const initialScreenTime = await json(base, '/api/playtime', { token: adminToken });
+    assert.equal(initialScreenTime.status, 200, 'Admin Screen Time monitoring and stale-session reconciliation must pass under the restricted role; response=' + JSON.stringify(initialScreenTime.body));
+    assert.equal(initialScreenTime.body.summary.total_records, 0);
+    assert.equal(initialScreenTime.body.summary.total_playtime_seconds, 0);
+    assert.equal(initialScreenTime.body.summary.playing_count, 0);
+
     const progress = await json(base, '/api/student-progress/' + student, { token: adminToken });
     assert.equal(progress.status, 200, 'Student Progress route must pass under the restricted role');
     assert.equal(progress.body.progress.student_id, student);
@@ -421,6 +427,16 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
     });
     assert.equal(lease.status, 201, 'Android playtime start must pass under the restricted role; response=' + JSON.stringify(lease.body));
     assert.equal(lease.body.can_play, true);
+    const activeScreenTime = await json(base, '/api/playtime', { token: adminToken });
+    assert.equal(activeScreenTime.status, 200, 'Admin Screen Time must read active gameplay under the restricted role');
+    assert.equal(activeScreenTime.body.summary.total_records, 1);
+    assert.equal(activeScreenTime.body.summary.playing_count, 1);
+    assert.equal(activeScreenTime.body.data.length, 1);
+    assert.equal(activeScreenTime.body.data[0].status, 'Playing');
+    const parentScreenTime = await json(base, '/api/playtime/my-children', { token: parentToken });
+    assert.equal(parentScreenTime.status, 200, 'Parent Screen Time view must read its linked child under the restricted role');
+    assert.equal(parentScreenTime.body.summary.total_records, 1);
+    assert.equal(parentScreenTime.body.summary.playing_count, 1);
     const save = await json(base, '/api/game/result', {
       method: 'POST',
       body: {
@@ -466,6 +482,35 @@ test('PR61 Student Progress, Parent, Lesson and Game routes run as the restricte
       },
     });
     assert.equal(activity.status, 201, 'Android progress telemetry must pass under the restricted role');
+    const endedSession = await json(base, '/api/playtime/end', {
+      method: 'POST',
+      body: { session_id: lease.body.session_id, session_credential: lease.body.session_credential },
+    });
+    assert.equal(endedSession.status, 200, 'Android session end must pass under the restricted role; response=' + JSON.stringify(endedSession.body));
+    assert.equal(endedSession.body.session.status, 'Completed', 'the session lifecycle must be persisted as completed');
+    assert.ok(endedSession.body.session.end_time, 'completed sessions must retain their end time');
+    assert.ok(Number(endedSession.body.session.total_playtime_seconds) >= 0, 'completed sessions must retain a bounded playtime total');
+    const completedScreenTime = await json(base, '/api/playtime', { token: adminToken });
+    assert.equal(completedScreenTime.status, 200, 'Admin Screen Time must read completed gameplay under the restricted role');
+    assert.equal(completedScreenTime.body.summary.total_records, 1);
+    assert.equal(completedScreenTime.body.summary.playing_count, 0);
+    assert.equal(completedScreenTime.body.data.length, 1);
+    assert.equal(completedScreenTime.body.data[0].status, 'Offline', 'monitoring status represents current presence after the lease ends');
+    assert.equal(completedScreenTime.body.data[0].presence_status, 'Offline');
+    assert.ok(completedScreenTime.body.data[0].end_time, 'monitoring records must retain the ended session timestamp');
+    assert.equal(
+      Number(completedScreenTime.body.data[0].total_playtime_seconds),
+      Number(endedSession.body.session.total_playtime_seconds),
+      'monitoring totals must match the persisted ended session',
+    );
+    const completedParentScreenTime = await json(base, '/api/playtime/my-children', { token: parentToken });
+    assert.equal(completedParentScreenTime.status, 200, 'Parent Screen Time must read completed linked gameplay under the restricted role');
+    assert.equal(completedParentScreenTime.body.data[0].status, 'Offline');
+    assert.ok(completedParentScreenTime.body.data[0].end_time);
+    assert.equal(
+      Number(completedParentScreenTime.body.data[0].total_playtime_seconds),
+      Number(endedSession.body.session.total_playtime_seconds),
+    );
 
     const persisted = await admin.query(
       'SELECT ' +

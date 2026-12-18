@@ -227,7 +227,9 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
         if (!cancelled) {
           setRecords([]);
           setPagination({ total: 0, pages: 1, page: 1 });
-          setSummary({ total_records: 0, total_playtime_seconds: 0, playing_count: 0 });
+          // A failed request is not an empty dataset. Keep all aggregate values
+          // unknown so the UI cannot report false zero totals during an outage.
+          setSummary({ total_records: null, total_playtime_seconds: null, playing_count: null });
           setError('Unable to load screen time records right now.');
         }
       } finally {
@@ -285,7 +287,7 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
 
   const summaryCards = useMemo(() => {
     return [
-      { label: 'Records', value: summary.total_records },
+      { label: 'Records', value: summary.total_records === null ? 'Unavailable' : summary.total_records },
       { label: 'Total playtime', value: summary.total_playtime_seconds === null ? 'Unavailable' : formatDuration(summary.total_playtime_seconds / 60) },
       { label: 'Playing now', value: summary.playing_count === null ? 'Unavailable' : summary.playing_count },
     ];
@@ -539,10 +541,10 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
                   </button>
                 </div>
 
-                {error ? <div className="screen-time-error">{error}</div> : null}
+                {error ? <div className="screen-time-error" role="alert">{error}</div> : null}
 
                 <div className="screen-time-results">
-                  <span>{pagination.total || records.length} records</span>
+                  <span>{error ? 'Record count unavailable' : `${pagination.total} records`}</span>
                   <div className="table-report-controls">
                     <TablePrintButton
                       reportTitle="Screen Time Report"
@@ -616,7 +618,7 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
                       {records.length === 0 ? (
                         <tr>
                           <td colSpan={isChildView ? 11 : 12} className="screen-time-empty">
-                            No playtime records available yet.
+                            {error ? 'Screen Time records unavailable; the request failed.' : 'No playtime records available yet.'}
                           </td>
                         </tr>
                       ) : records.map((record, index) => (

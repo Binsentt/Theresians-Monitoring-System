@@ -239,7 +239,8 @@ if (!isSafeDatabase(databaseUrl)) {
     });
     assert.equal(leaderboard.status, 200);
     assert.equal(leaderboard.body.entries.length, 1);
-    assert.equal(leaderboard.body.entries[0].display_name, studentName);
+    assert.equal(leaderboard.body.entries[0].display_name, 'Player 1');
+    assert.equal(JSON.stringify(leaderboard.body).includes(studentName), false);
     assertMetrics(leaderboard.body.entries[0], 'leaderboard completion', completionOnlyProgress);
     assert.equal(leaderboard.body.entries[0].quests_completed, 2);
 
