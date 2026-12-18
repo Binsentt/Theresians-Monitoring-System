@@ -227,7 +227,9 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
         if (!cancelled) {
           setRecords([]);
           setPagination({ total: 0, pages: 1, page: 1 });
-          setSummary({ total_records: 0, total_playtime_seconds: 0, playing_count: 0 });
+          // A failed request is not an empty dataset. Keep all aggregate values
+          // unknown so the UI cannot report false zero totals during an outage.
+          setSummary({ total_records: null, total_playtime_seconds: null, playing_count: null });
           setError('Unable to load screen time records right now.');
         }
       } finally {
@@ -285,7 +287,7 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
 
   const summaryCards = useMemo(() => {
     return [
-      { label: 'Records', value: summary.total_records },
+      { label: 'Records', value: summary.total_records === null ? 'Unavailable' : summary.total_records },
       { label: 'Total playtime', value: summary.total_playtime_seconds === null ? 'Unavailable' : formatDuration(summary.total_playtime_seconds / 60) },
       { label: 'Playing now', value: summary.playing_count === null ? 'Unavailable' : summary.playing_count },
     ];
