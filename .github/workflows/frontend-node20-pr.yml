@@ -21,6 +21,7 @@ on:
       - 'capstone/**'
       - '.github/workflows/frontend-node20-pr.yml'
       - '.github/workflows/backend-network-isolated.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
