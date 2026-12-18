@@ -556,6 +556,8 @@ describe('ScreenTimeMonitoring', () => {
       .map((value) => value.textContent);
     expect(summaryValues).toEqual(['Unavailable', 'Unavailable', 'Unavailable']);
     expect(container.textContent).toContain('Screen Time records unavailable; the request failed.');
+    expect(container.querySelector('.screen-time-results span').textContent).toBe('Record count unavailable');
+    expect(container.textContent).not.toContain('0 records');
     expect(container.textContent).not.toContain('No playtime records available yet.');
   });
 
