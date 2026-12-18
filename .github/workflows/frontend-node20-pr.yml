@@ -9,7 +9,6 @@ on:
       - codex/pr63-generation-status-failure-20261212
       - codex/pr64-openai-model-retry-20261212
       - codex/final-website-improvement-fixes-20261212
-      - codex/screen-time-outage-ui-20261218
     paths:
       - 'capstone/**'
       - '.github/workflows/frontend-node20-pr.yml'
