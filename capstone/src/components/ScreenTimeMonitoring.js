@@ -541,7 +541,7 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
                   </button>
                 </div>
 
-                {error ? <div className="screen-time-error">{error}</div> : null}
+                {error ? <div className="screen-time-error" role="alert">{error}</div> : null}
 
                 <div className="screen-time-results">
                   <span>{pagination.total || records.length} records</span>
@@ -618,7 +618,7 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
                       {records.length === 0 ? (
                         <tr>
                           <td colSpan={isChildView ? 11 : 12} className="screen-time-empty">
-                            No playtime records available yet.
+                            {error ? 'Screen Time records unavailable; the request failed.' : 'No playtime records available yet.'}
                           </td>
                         </tr>
                       ) : records.map((record, index) => (

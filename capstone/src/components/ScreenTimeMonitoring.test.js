@@ -555,6 +555,8 @@ describe('ScreenTimeMonitoring', () => {
     const summaryValues = [...container.querySelectorAll('.screen-time-summary-card strong')]
       .map((value) => value.textContent);
     expect(summaryValues).toEqual(['Unavailable', 'Unavailable', 'Unavailable']);
+    expect(container.textContent).toContain('Screen Time records unavailable; the request failed.');
+    expect(container.textContent).not.toContain('No playtime records available yet.');
   });
 
 });
