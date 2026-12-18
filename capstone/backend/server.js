@@ -8305,6 +8305,11 @@ app.post('/api/game/leaderboard', async (req, res) => {
     const sessionId = resolvePositiveInteger(req.body?.session_id);
     const sessionCredential = String(req.body?.session_credential || '').trim();
     const learningCycleVersion = Number(req.body?.learning_cycle_version);
+    const requestedGrade = req.body?.grade_level;
+    const leaderboardGrade = requestedGrade === undefined ? null : normalizeGameGradeLevel(requestedGrade);
+    if (requestedGrade !== undefined && !PARENT_CHILD_GRADE_LEVELS.includes(leaderboardGrade)) {
+      return res.status(400).json({ error: 'A valid grade from Grade 1 through Grade 6 is required.' });
+    }
     if (!sessionId || Number.isNaN(sessionId) || !sessionCredential || !Number.isInteger(learningCycleVersion)) {
       return res.status(400).json({ error: 'A valid current playtime lease and learning cycle are required.' });
     }
@@ -8355,7 +8360,6 @@ app.post('/api/game/leaderboard', async (req, res) => {
 
     const result = await leaderboardClient.query(
       `SELECT student_id,
-              display_name,
               grade,
               game_score,
               progress_percentage,
@@ -8365,7 +8369,6 @@ app.post('/api/game/leaderboard', async (req, res) => {
               total_quests_completed AS quests_completed
        FROM (
          SELECT p.student_id,
-                COALESCE(NULLIF(TRIM(p.student_name), ''), a.name, 'Unknown') AS display_name,
                 COALESCE(NULLIF(TRIM(a.grade_level), ''), NULLIF(TRIM(p.grade_level), '')) AS grade,
                 canonical_results.game_score,
                 CASE WHEN milestones.has_milestones
@@ -8409,8 +8412,10 @@ app.post('/api/game/leaderboard', async (req, res) => {
            )
        ) ranked_progress
        WHERE student_rank = 1
+         AND ($1::text IS NULL OR grade = $1)
        ORDER BY ${CANONICAL_TOP_ACHIEVER_ORDER_SQL}
-       LIMIT 6`
+       LIMIT $2`,
+      [leaderboardGrade, leaderboardGrade ? 12 : 6]
     );
 
     await leaderboardClient.query('COMMIT');
@@ -8418,7 +8423,7 @@ app.post('/api/game/leaderboard', async (req, res) => {
     return res.json({
       entries: result.rows.map((row, index) => ({
         rank: index + 1,
-        display_name: row.display_name || 'Unknown',
+        display_name: `Player ${index + 1}`,
         grade: row.grade || null,
         game_score: row.game_score ?? null,
         progress_percentage: row.progress_percentage ?? null,
