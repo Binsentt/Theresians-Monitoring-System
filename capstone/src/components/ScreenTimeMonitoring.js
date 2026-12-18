@@ -544,7 +544,7 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
                 {error ? <div className="screen-time-error" role="alert">{error}</div> : null}
 
                 <div className="screen-time-results">
-                  <span>{pagination.total || records.length} records</span>
+                  <span>{error ? 'Record count unavailable' : `${pagination.total} records`}</span>
                   <div className="table-report-controls">
                     <TablePrintButton
                       reportTitle="Screen Time Report"
