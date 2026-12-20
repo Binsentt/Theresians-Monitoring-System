@@ -51,6 +51,31 @@ describe('LearningCycleResetAction', () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
+  test('shows Start New Learning Cycle field errors on blur and clears them as the values become valid', async () => {
+    global.fetch = jest.fn();
+    await act(async () => root.render(<LearningCycleResetAction studentId={44} role="teacher" />));
+    await act(async () => container.querySelector('button').click());
+    const reason = document.body.querySelector('#learning-cycle-reason');
+    await act(async () => reason.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    expect(reason.getAttribute('aria-invalid')).toBe('true');
+    expect(document.body.textContent).toContain('Select a reason for reset.');
+
+    await act(async () => {
+      reason.value = 'Other';
+      reason.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const customReason = document.body.querySelector('#learning-cycle-custom-reason');
+    expect(customReason.getAttribute('aria-invalid')).toBe('true');
+    expect(document.body.textContent).toContain('Provide a reason for Other.');
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(customReason, 'New term');
+      customReason.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(customReason.getAttribute('aria-invalid')).toBe('false');
+    expect(document.body.textContent).not.toContain('Provide a reason for Other.');
+  });
+
   test('does not bubble the reset reason selector click into a clickable Student Progress row', async () => {
     const rowClick = jest.fn();
     await act(async () => {
