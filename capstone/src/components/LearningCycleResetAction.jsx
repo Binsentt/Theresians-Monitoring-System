@@ -16,7 +16,13 @@ export const LearningCycleResetAction = ({ studentId, role, onReset, className =
   const [reason, setReason] = useState('');
   const [customReason, setCustomReason] = useState('');
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({ reason: '', customReason: '' });
   const [submitting, setSubmitting] = useState(false);
+
+  const validateReason = (value) => (value ? '' : 'Select a reason for reset.');
+  const validateCustomReason = (selectedReason, value) => (
+    selectedReason === 'Other' && !String(value || '').trim() ? 'Provide a reason for Other.' : ''
+  );
 
   const close = () => {
     if (submitting) return;
@@ -24,19 +30,18 @@ export const LearningCycleResetAction = ({ studentId, role, onReset, className =
     setReason('');
     setCustomReason('');
     setError('');
+    setFieldErrors({ reason: '', customReason: '' });
   };
 
   const submit = async (event) => {
     event.preventDefault();
     event.stopPropagation();
-    if (!reason) {
-      setError('Select a reason for reset.');
-      return;
-    }
-    if (reason === 'Other' && !customReason.trim()) {
-      setError('Provide a reason for Other.');
-      return;
-    }
+    const errors = {
+      reason: validateReason(reason),
+      customReason: validateCustomReason(reason, customReason),
+    };
+    setFieldErrors(errors);
+    if (Object.values(errors).some(Boolean)) return;
 
     setSubmitting(true);
     setError('');
@@ -54,6 +59,7 @@ export const LearningCycleResetAction = ({ studentId, role, onReset, className =
       setOpen(false);
       setReason('');
       setCustomReason('');
+      setFieldErrors({ reason: '', customReason: '' });
       onReset?.(payload);
     } catch (requestError) {
       setError(requestError.message || 'Unable to start a new learning cycle.');
@@ -110,34 +116,56 @@ export const LearningCycleResetAction = ({ studentId, role, onReset, className =
               id="learning-cycle-reason"
               name="learning-cycle-reason"
               value={reason}
+              aria-invalid={Boolean(fieldErrors.reason)}
+              aria-describedby={fieldErrors.reason ? 'learning-cycle-reason-error' : undefined}
               onPointerDown={(event) => event.stopPropagation()}
               onMouseDown={(event) => event.stopPropagation()}
               onClick={(event) => event.stopPropagation()}
               onChange={(event) => {
-                setReason(event.target.value);
+                const value = event.target.value;
+                setReason(value);
+                setFieldErrors((current) => ({
+                  ...current,
+                  reason: validateReason(value),
+                  customReason: validateCustomReason(value, customReason),
+                }));
                 setError('');
               }}
+              onBlur={() => setFieldErrors((current) => ({ ...current, reason: validateReason(reason) }))}
               disabled={submitting}
             >
               <option value="">Select a reason</option>
               {RESET_REASONS.map((option) => <option key={option} value={option}>{option}</option>)}
             </select>
+            {fieldErrors.reason && <p id="learning-cycle-reason-error" className="learning-cycle-reset-error" role="alert">{fieldErrors.reason}</p>}
             {reason === 'Other' && (
               <>
                 <label htmlFor="learning-cycle-custom-reason">Custom reason</label>
                 <textarea
                   id="learning-cycle-custom-reason"
                   value={customReason}
+                  aria-invalid={Boolean(fieldErrors.customReason)}
+                  aria-describedby={fieldErrors.customReason ? 'learning-cycle-custom-reason-error' : undefined}
                   onPointerDown={(event) => event.stopPropagation()}
                   onMouseDown={(event) => event.stopPropagation()}
                   onClick={(event) => event.stopPropagation()}
                   onChange={(event) => {
-                    setCustomReason(event.target.value);
+                    const value = event.target.value;
+                    setCustomReason(value);
+                    setFieldErrors((current) => ({
+                      ...current,
+                      customReason: validateCustomReason(reason, value),
+                    }));
                     setError('');
                   }}
+                  onBlur={() => setFieldErrors((current) => ({
+                    ...current,
+                    customReason: validateCustomReason(reason, customReason),
+                  }))}
                   maxLength={1000}
                   disabled={submitting}
                 />
+                {fieldErrors.customReason && <p id="learning-cycle-custom-reason-error" className="learning-cycle-reset-error" role="alert">{fieldErrors.customReason}</p>}
               </>
             )}
             {error && <p className="learning-cycle-reset-error" role="alert">{error}</p>}
