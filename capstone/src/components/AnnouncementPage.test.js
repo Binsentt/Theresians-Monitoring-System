@@ -256,6 +256,31 @@ describe('AnnouncementPage load states', () => {
     expect(container.textContent).not.toContain('Connection error while saving announcement.');
   });
 
+  test('validates announcement fields on blur and immediately revalidates edits and clearing', async () => {
+    global.fetch = jest.fn(() => Promise.resolve({ ok: true, json: async () => [] }));
+    await act(async () => root.render(<AnnouncementPage mode="admin" />));
+
+    const form = container.querySelector('form');
+    const title = form.querySelector('input');
+    const message = form.querySelector('textarea');
+    await act(async () => {
+      title.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(title.getAttribute('aria-invalid')).toBe('true');
+    expect(form.querySelector('#announcement-title-error')?.textContent).toBe('Please fill out this field.');
+
+    await act(async () => {
+      setFieldValue(title, 'Class reminder');
+      setFieldValue(message, 'Please review the lesson.');
+    });
+    expect(title.getAttribute('aria-invalid')).toBe('false');
+    expect(message.getAttribute('aria-invalid')).toBe('false');
+
+    await act(async () => setFieldValue(title, '   '));
+    expect(title.getAttribute('aria-invalid')).toBe('true');
+    expect(form.querySelector('#announcement-title-error')?.textContent).toBe('Please fill out this field.');
+  });
+
   test('shows announcement skeletons while a collection request is still pending', async () => {
     let resolveRequest;
     global.fetch = jest.fn(() => new Promise((resolve) => {

@@ -140,6 +140,7 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
   const [deletionConfirmation, setDeletionConfirmation] = useState('');
   const [deletionTarget, setDeletionTarget] = useState(null);
   const [deletionError, setDeletionError] = useState('');
+  const [deletionFieldErrors, setDeletionFieldErrors] = useState({ reason: '', confirmation: '' });
   const [deleting, setDeleting] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const { preparedRows, hasPreparedReport, preparing: reportPreparing, prepareAndPrint } = usePreparedReportPrint();
@@ -313,6 +314,7 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
     setDeletionConfirmation('');
     setDeletionTarget(null);
     setDeletionError('');
+    setDeletionFieldErrors({ reason: '', confirmation: '' });
   };
 
   const openSingleDeletion = (record) => {
@@ -320,6 +322,7 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
     setDeletionReason('');
     setDeletionConfirmation('');
     setDeletionError('');
+    setDeletionFieldErrors({ reason: '', confirmation: '' });
   };
 
   const openBulkDeletion = async () => {
@@ -333,6 +336,7 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
       setPendingDeletion({ kind: 'bulk' });
       setDeletionReason('');
       setDeletionConfirmation('');
+      setDeletionFieldErrors({ reason: '', confirmation: '' });
     } catch (requestError) {
       setDeletionError(requestError.message || 'Unable to prepare completed Screen Time history archive.');
     } finally {
@@ -351,6 +355,7 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
       setPendingDeletion({ kind: 'permanent', record });
       setDeletionReason('');
       setDeletionConfirmation('');
+      setDeletionFieldErrors({ reason: '', confirmation: '' });
     } catch (requestError) {
       setDeletionError(requestError.message || 'Unable to prepare permanent deletion.');
     } finally {
@@ -358,19 +363,35 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
     }
   };
 
+  const getRequiredDeletionConfirmation = (kind) => (
+    kind === 'reset' ? 'RESET' : kind === 'permanent' ? 'DELETE' : 'ARCHIVE'
+  );
+  const validateDeletionField = (field, value, kind = pendingDeletion?.kind) => {
+    if (field === 'reason') {
+      return String(value || '').trim()
+        ? ''
+        : `Provide a reason for ${kind === 'reset' ? 'reset' : kind === 'permanent' ? 'permanent deletion' : 'archive'}.`;
+    }
+    return value === getRequiredDeletionConfirmation(kind)
+      ? ''
+      : `Type ${getRequiredDeletionConfirmation(kind)} to confirm.`;
+  };
+
   const confirmDeletion = async (event) => {
     event.preventDefault();
-    if (!deletionReason.trim()) {
-      return setDeletionError(`Provide a reason for ${pendingDeletion?.kind === 'reset' ? 'reset' : pendingDeletion?.kind === 'permanent' ? 'permanent deletion' : 'archive'}.`);
-    }
     const isBulk = pendingDeletion?.kind === 'bulk';
     if (isBulk && Number(deletionTarget?.affected_count || 0) === 0) {
       return setDeletionError('No eligible completed Screen Time records can be archived.');
     }
     const isReset = pendingDeletion?.kind === 'reset';
     const isPermanent = pendingDeletion?.kind === 'permanent';
-    const requiredConfirmation = isReset ? 'RESET' : isPermanent ? 'DELETE' : 'ARCHIVE';
-    if (deletionConfirmation !== requiredConfirmation) return setDeletionError(`Type ${requiredConfirmation} to confirm.`);
+    const requiredConfirmation = getRequiredDeletionConfirmation(pendingDeletion?.kind);
+    const errors = {
+      reason: validateDeletionField('reason', deletionReason, pendingDeletion?.kind),
+      confirmation: validateDeletionField('confirmation', deletionConfirmation, pendingDeletion?.kind),
+    };
+    setDeletionFieldErrors(errors);
+    if (Object.values(errors).some(Boolean)) return;
     setDeleting(true);
     setDeletionError('');
     try {
@@ -583,9 +604,46 @@ export default function ScreenTimeMonitoring({ mode = 'all' }) {
                         ) : <p><strong>{pendingDeletion.record.student_name || pendingDeletion.record.game_student_id || 'Selected student'} · {formatDate(pendingDeletion.record.date_played)}</strong></p>}
                         {pendingDeletion.kind === 'reset' && <p>This resets the Screen Time baseline for the active student. Existing history and the active session are preserved.</p>}
                         <label htmlFor="screen-time-deletion-reason">Reason for {pendingDeletion.kind === 'reset' ? 'reset' : pendingDeletion.kind === 'permanent' ? 'permanent deletion' : 'archive'}</label>
-                        <textarea id="screen-time-deletion-reason" value={deletionReason} onChange={(event) => setDeletionReason(event.target.value.slice(0, 1000))} maxLength={1000} rows={4} disabled={deleting} />
+                        <textarea
+                          id="screen-time-deletion-reason"
+                          value={deletionReason}
+                          onChange={(event) => {
+                            const value = event.target.value.slice(0, 1000);
+                            setDeletionReason(value);
+                            setDeletionError('');
+                            setDeletionFieldErrors((current) => ({ ...current, reason: validateDeletionField('reason', value) }));
+                          }}
+                          onBlur={() => setDeletionFieldErrors((current) => ({
+                            ...current,
+                            reason: validateDeletionField('reason', deletionReason),
+                          }))}
+                          aria-invalid={Boolean(deletionFieldErrors.reason)}
+                          aria-describedby={deletionFieldErrors.reason ? 'screen-time-deletion-reason-error' : undefined}
+                          maxLength={1000}
+                          rows={4}
+                          disabled={deleting}
+                        />
+                        {deletionFieldErrors.reason && <p id="screen-time-deletion-reason-error" className="screen-time-error" role="alert">{deletionFieldErrors.reason}</p>}
                         <label htmlFor="screen-time-deletion-confirmation">Type {pendingDeletion.kind === 'reset' ? 'RESET' : pendingDeletion.kind === 'permanent' ? 'DELETE' : 'ARCHIVE'} to confirm</label>
-                        <input id="screen-time-deletion-confirmation" value={deletionConfirmation} onChange={(event) => setDeletionConfirmation(event.target.value)} autoComplete="off" disabled={deleting} />
+                        <input
+                          id="screen-time-deletion-confirmation"
+                          value={deletionConfirmation}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setDeletionConfirmation(value);
+                            setDeletionError('');
+                            setDeletionFieldErrors((current) => ({ ...current, confirmation: validateDeletionField('confirmation', value) }));
+                          }}
+                          onBlur={() => setDeletionFieldErrors((current) => ({
+                            ...current,
+                            confirmation: validateDeletionField('confirmation', deletionConfirmation),
+                          }))}
+                          aria-invalid={Boolean(deletionFieldErrors.confirmation)}
+                          aria-describedby={deletionFieldErrors.confirmation ? 'screen-time-deletion-confirmation-error' : undefined}
+                          autoComplete="off"
+                          disabled={deleting}
+                        />
+                        {deletionFieldErrors.confirmation && <p id="screen-time-deletion-confirmation-error" className="screen-time-error" role="alert">{deletionFieldErrors.confirmation}</p>}
                         {deletionError && <p className="screen-time-error" role="alert">{deletionError}</p>}
                         <div className="screen-time-deletion-actions">
                           <button type="button" className="screen-time-clear" onClick={closeDeletionDialog} disabled={deleting}>Cancel</button>

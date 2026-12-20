@@ -207,4 +207,41 @@ describe('AdminParentChildren', () => {
     expect(grade.getAttribute('aria-invalid')).toBe('true');
     expect(container.querySelector('#admin-child-0-grade-error').classList.contains('error-text')).toBe(true);
   });
+
+  test('validates required child-profile fields on blur and clears the error as the field is corrected', async () => {
+    let value = [createAdminChildDraft('row-1')];
+    const render = async () => act(async () => root.render(
+      <AdminParentChildren
+        value={value}
+        onChange={(next) => { value = next; }}
+        sectionRegistry={registry}
+        errors={[]}
+      />
+    ));
+    await render();
+
+    const firstName = container.querySelector('#admin-child-0-first-name');
+    await act(async () => firstName.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    expect(firstName.getAttribute('aria-invalid')).toBe('true');
+    expect(container.querySelector('#admin-child-0-first-name-error')?.textContent).toBe('Please fill out this field.');
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(firstName, 'Ava');
+      firstName.dispatchEvent(new Event('input', { bubbles: true }));
+      firstName.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await render();
+    expect(container.querySelector('#admin-child-0-first-name')?.getAttribute('aria-invalid')).toBe('false');
+    expect(container.querySelector('#admin-child-0-first-name-error')).toBeNull();
+
+    const correctedFirstName = container.querySelector('#admin-child-0-first-name');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(correctedFirstName, ' ');
+      correctedFirstName.dispatchEvent(new Event('input', { bubbles: true }));
+      correctedFirstName.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await render();
+    expect(container.querySelector('#admin-child-0-first-name')?.getAttribute('aria-invalid')).toBe('true');
+  });
 });
+

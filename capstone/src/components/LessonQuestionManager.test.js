@@ -576,6 +576,44 @@ describe('LessonQuestionManager upload and trash controls', () => {
     expect(document.body.querySelectorAll('.question-preview-editor')).toHaveLength(0);
   });
 
+  test('validates manual question fields on blur and clears each error only after its rule is corrected', async () => {
+    fixtures.files = [buildReviewRequiredFile({ id: 77, title: 'live-question-validation.docx', file_name: 'live-question-validation.docx' })];
+    await act(async () => root.render(<LessonQuestionManager />));
+    await act(async () => container.querySelector('.file-preview-trigger').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await act(async () => clickByText(document.body, 'Edit Questions'));
+
+    const questionText = document.body.querySelector('textarea[aria-label="Question 1 text"]');
+    await act(async () => {
+      setFieldValue(questionText, '   ');
+      questionText.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(questionText.getAttribute('aria-invalid')).toBe('true');
+    expect(document.body.textContent).toContain('Question text is required.');
+    await act(async () => setFieldValue(questionText, 'What is 2 + 3?'));
+    expect(questionText.getAttribute('aria-invalid')).toBe('false');
+    expect(document.body.textContent).not.toContain('Question text is required.');
+
+    const choiceA = document.body.querySelector('input[aria-label="Question 1 choice A"]');
+    const choiceD = document.body.querySelector('input[aria-label="Question 1 choice D"]');
+    await act(async () => {
+      setFieldValue(choiceD, choiceA.value);
+      choiceD.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(choiceD.getAttribute('aria-invalid')).toBe('true');
+    expect(document.body.textContent).toContain('Answer choices must be distinct.');
+    await act(async () => setFieldValue(choiceD, '8'));
+    expect(choiceD.getAttribute('aria-invalid')).toBe('false');
+    expect(document.body.textContent).not.toContain('Answer choices must be distinct.');
+
+    const correctAnswer = document.body.querySelector('select[aria-label="Question 1 correct answer"]');
+    await act(async () => setSelectValue(correctAnswer, ''));
+    expect(correctAnswer.getAttribute('aria-invalid')).toBe('true');
+    expect(document.body.textContent).toContain('The correct answer must match one of the four choices.');
+    await act(async () => setSelectValue(correctAnswer, '5'));
+    expect(correctAnswer.getAttribute('aria-invalid')).toBe('false');
+    expect(document.body.textContent).not.toContain('The correct answer must match one of the four choices.');
+  });
+
   test('shows Add Question for a pending preview and persists a valid manual question', async () => {
     fixtures.files = [buildReviewRequiredFile({ id: 77, title: 'manual-add.docx', file_name: 'manual-add.docx' })];
     await act(async () => root.render(<LessonQuestionManager />));
@@ -760,6 +798,49 @@ describe('LessonQuestionManager upload and trash controls', () => {
 
     expect(document.body.textContent).toContain('Question Count is required for Lesson files.');
     expect(global.fetch).not.toHaveBeenCalledWith('/api/learning-files/upload', expect.anything());
+  });
+
+  test('Upload File validates each required field and file format without submitting', async () => {
+    await act(async () => root.render(<LessonQuestionManager />));
+    await act(async () => clickByText(container, 'New'));
+    await act(async () => clickByText(container, 'Upload File'));
+
+    const modal = getUploadModal();
+    await act(async () => {
+      modal.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(modal.querySelector('#upload-grade-level')?.getAttribute('aria-invalid')).toBe('true');
+    expect(modal.querySelector('#upload-difficulty')?.getAttribute('aria-invalid')).toBe('true');
+    expect(modal.textContent).toContain('Select a grade level.');
+    expect(modal.textContent).toContain('Select a difficulty.');
+    expect(modal.textContent).toContain('Choose a file to upload.');
+    expect(global.fetch).not.toHaveBeenCalledWith('/api/learning-files/upload', expect.anything());
+
+    const selects = getUploadModalSelects();
+    await act(async () => {
+      setSelectValue(selects[0], 'Grade 1');
+      setSelectValue(selects[1], 'Easy');
+    });
+    expect(modal.querySelector('#upload-grade-level')?.getAttribute('aria-invalid')).toBe('false');
+    expect(modal.querySelector('#upload-difficulty')?.getAttribute('aria-invalid')).toBe('false');
+
+    const fileInput = modal.querySelector('input[type="file"]');
+    const unsupportedFile = new File(['not a supported lesson'], 'lesson.exe', { type: 'application/octet-stream' });
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [unsupportedFile] });
+    await act(async () => fileInput.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(fileInput.getAttribute('aria-invalid')).toBe('true');
+    expect(modal.textContent).toContain('Fixed Question files must be DOCX, PDF, JSON, or CSV.');
+
+    await act(async () => setSelectValue(selects[2], 'lesson'));
+    const countField = modal.querySelector('input[name="expected_question_count"]');
+    await act(async () => countField.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    expect(countField.getAttribute('aria-invalid')).toBe('true');
+    expect(modal.textContent).toContain('Question Count is required for Lesson files.');
+    await act(async () => setFieldValue(countField, '0'));
+    expect(countField.getAttribute('aria-invalid')).toBe('true');
+    expect(modal.textContent).toContain('Question Count must be a whole number between 1 and 50.');
+    await act(async () => setFieldValue(countField, '10'));
+    expect(countField.getAttribute('aria-invalid')).toBe('false');
   });
 
   test('Lesson source upload accepts PDF, PPTX, and DOCX documents', async () => {

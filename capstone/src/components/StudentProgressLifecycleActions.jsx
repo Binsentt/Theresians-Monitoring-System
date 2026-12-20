@@ -56,8 +56,14 @@ export const StudentProgressResetAction = ({ role, onComplete, label: labelOverr
   const [customReason, setCustomReason] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({ reason: '', customReason: '', confirmation: '' });
   const [submitting, setSubmitting] = useState(false);
   const label = labelOverride || 'Reset All';
+  const validateReason = (value) => (value ? '' : 'Select a reason for reset.');
+  const validateCustomReason = (selectedReason, value) => (
+    selectedReason === 'Other' && !String(value || '').trim() ? 'Provide a reason for Other.' : ''
+  );
+  const validateConfirmation = (value) => (value === 'RESET' ? '' : 'Type RESET to confirm.');
 
   const close = (force = false) => {
     if (submitting && !force) return;
@@ -67,6 +73,7 @@ export const StudentProgressResetAction = ({ role, onComplete, label: labelOverr
     setCustomReason('');
     setConfirmation('');
     setError('');
+    setFieldErrors({ reason: '', customReason: '', confirmation: '' });
   };
 
   const openDialog = async (event) => {
@@ -74,6 +81,7 @@ export const StudentProgressResetAction = ({ role, onComplete, label: labelOverr
     setOpen(true);
     setSummaryLoading(true);
     setError('');
+    setFieldErrors({ reason: '', customReason: '', confirmation: '' });
     try {
       const response = await fetch(buildScopedApiUrl('/api/student-progress/lifecycle-summary?operation=reset', role), {
         headers: buildAuthHeaders(),
@@ -90,9 +98,13 @@ export const StudentProgressResetAction = ({ role, onComplete, label: labelOverr
 
   const submit = async (event) => {
     event.preventDefault();
-    if (!reason) return setError('Select a reason for reset.');
-    if (reason === 'Other' && !customReason.trim()) return setError('Provide a reason for Other.');
-    if (confirmation !== 'RESET') return setError('Type RESET to confirm.');
+    const errors = {
+      reason: validateReason(reason),
+      customReason: validateCustomReason(reason, customReason),
+      confirmation: validateConfirmation(confirmation),
+    };
+    setFieldErrors(errors);
+    if (Object.values(errors).some(Boolean)) return;
     if (affectedCount === null) return setError('Wait for the affected-student count before confirming.');
     setSubmitting(true);
     setError('');
@@ -128,38 +140,80 @@ export const StudentProgressResetAction = ({ role, onComplete, label: labelOverr
               id="bulk-reset-reason"
               name="bulk-reset-reason"
               value={reason}
+              aria-invalid={Boolean(fieldErrors.reason)}
+              aria-describedby={fieldErrors.reason ? 'bulk-reset-reason-error' : undefined}
               onPointerDown={stopModalEvent}
               onMouseDown={stopModalEvent}
               onClick={stopModalEvent}
-              onChange={(event) => { setReason(event.target.value); setError(''); }}
+              onChange={(event) => {
+                const value = event.target.value;
+                setReason(value);
+                setFieldErrors((current) => ({
+                  ...current,
+                  reason: validateReason(value),
+                  customReason: validateCustomReason(value, customReason),
+                }));
+                setError('');
+              }}
+              onBlur={() => setFieldErrors((current) => ({ ...current, reason: validateReason(reason) }))}
               disabled={submitting || summaryLoading}
             >
               <option value="">Select a reason</option>
               {RESET_REASONS.map((option) => <option key={option} value={option}>{option}</option>)}
             </select>
+            {fieldErrors.reason && <p id="bulk-reset-reason-error" className="learning-cycle-reset-error" role="alert">{fieldErrors.reason}</p>}
             {reason === 'Other' && (
-              <textarea
-                aria-label="Custom reason"
-                value={customReason}
-                onPointerDown={stopModalEvent}
-                onMouseDown={stopModalEvent}
-                onClick={stopModalEvent}
-                onChange={(event) => { setCustomReason(event.target.value); setError(''); }}
-                maxLength={1000}
-                disabled={submitting}
-              />
+              <>
+                <textarea
+                  aria-label="Custom reason"
+                  value={customReason}
+                  aria-invalid={Boolean(fieldErrors.customReason)}
+                  aria-describedby={fieldErrors.customReason ? 'bulk-reset-custom-reason-error' : undefined}
+                  onPointerDown={stopModalEvent}
+                  onMouseDown={stopModalEvent}
+                  onClick={stopModalEvent}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setCustomReason(value);
+                    setFieldErrors((current) => ({
+                      ...current,
+                      customReason: validateCustomReason(reason, value),
+                    }));
+                    setError('');
+                  }}
+                  onBlur={() => setFieldErrors((current) => ({
+                    ...current,
+                    customReason: validateCustomReason(reason, customReason),
+                  }))}
+                  maxLength={1000}
+                  disabled={submitting}
+                />
+                {fieldErrors.customReason && <p id="bulk-reset-custom-reason-error" className="learning-cycle-reset-error" role="alert">{fieldErrors.customReason}</p>}
+              </>
             )}
             <label htmlFor="bulk-reset-confirmation">Type RESET to confirm</label>
             <input
               id="bulk-reset-confirmation"
               value={confirmation}
+              aria-invalid={Boolean(fieldErrors.confirmation)}
+              aria-describedby={fieldErrors.confirmation ? 'bulk-reset-confirmation-error' : undefined}
               onPointerDown={stopModalEvent}
               onMouseDown={stopModalEvent}
               onClick={stopModalEvent}
-              onChange={(event) => { setConfirmation(event.target.value); setError(''); }}
+              onChange={(event) => {
+                const value = event.target.value;
+                setConfirmation(value);
+                setFieldErrors((current) => ({ ...current, confirmation: validateConfirmation(value) }));
+                setError('');
+              }}
+              onBlur={() => setFieldErrors((current) => ({
+                ...current,
+                confirmation: validateConfirmation(confirmation),
+              }))}
               disabled={submitting || summaryLoading}
               autoComplete="off"
             />
+            {fieldErrors.confirmation && <p id="bulk-reset-confirmation-error" className="learning-cycle-reset-error" role="alert">{fieldErrors.confirmation}</p>}
             {error && <p className="learning-cycle-reset-error" role="alert">{error}</p>}
             <div className="learning-cycle-reset-actions">
               <button type="button" className="secondary-button" onClick={close} disabled={submitting}>Cancel</button>

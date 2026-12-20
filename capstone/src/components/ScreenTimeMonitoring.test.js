@@ -495,6 +495,45 @@ describe('ScreenTimeMonitoring', () => {
     expect(document.querySelector('.screen-time-deletion-dialog')).toBeNull();
   });
 
+  test('Screen Time archive validation identifies the missing reason and exact ARCHIVE confirmation as fields are edited', async () => {
+    localStorage.setItem('loggedInUser', JSON.stringify({ id: 1, role: 'admin', name: 'Admin User' }));
+    localStorage.setItem('rememberToken', 'remember-token');
+    global.fetch = jest.fn((url) => (
+      String(url).includes('/deletion-summary')
+        ? jsonResponse({ affected_count: 1, target_ids: [5], target_fingerprint: 'fingerprint' })
+        : jsonResponse(playtimePayload)
+    ));
+    act(() => root.render(<ScreenTimeMonitoring mode="all" />));
+    await waitForContent(container, 'Ava Santos');
+    await act(async () => container.querySelector('button[data-action="archive-playtime-record"]').click());
+
+    const dialog = document.querySelector('.screen-time-deletion-dialog');
+    const reason = dialog.querySelector('#screen-time-deletion-reason');
+    const confirmation = dialog.querySelector('#screen-time-deletion-confirmation');
+    await act(async () => dialog.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    expect(reason.getAttribute('aria-invalid')).toBe('true');
+    expect(confirmation.getAttribute('aria-invalid')).toBe('true');
+    expect(dialog.textContent).toContain('Provide a reason for archive.');
+    expect(dialog.textContent).toContain('Type ARCHIVE to confirm.');
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(reason, 'Reviewed completed record');
+      reason.dispatchEvent(new Event('input', { bubbles: true }));
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(confirmation, 'ARCHIVE');
+      confirmation.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(reason.getAttribute('aria-invalid')).toBe('false');
+    expect(confirmation.getAttribute('aria-invalid')).toBe('false');
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(confirmation, 'archive');
+      confirmation.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(confirmation.getAttribute('aria-invalid')).toBe('true');
+    expect(dialog.textContent).toContain('Type ARCHIVE to confirm.');
+    expect(global.fetch.mock.calls.some(([url, options]) => String(url).endsWith('/archive') && options?.method === 'POST')).toBe(false);
+  });
+
   test('bulk Archive All explains a zero-eligible result and does not send an archive mutation', async () => {
     localStorage.setItem('loggedInUser', JSON.stringify({ id: 1, role: 'admin', name: 'Admin User' }));
     localStorage.setItem('rememberToken', 'remember-token');

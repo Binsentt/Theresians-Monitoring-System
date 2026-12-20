@@ -79,11 +79,16 @@ describe('AdminManagedChildrenPanel', () => {
     expect(container.textContent).toContain('00123456');
     expect(container.querySelector('button[data-action="confirm-unlink-child"]').disabled).toBe(true);
     const reason = container.querySelector('textarea[aria-label="Reason for removing this child relationship"]');
+    await act(async () => reason.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    expect(reason.getAttribute('aria-invalid')).toBe('true');
+    expect(container.textContent).toContain('Provide a reason for removal.');
     await act(async () => {
       Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(reason, 'Linked to the wrong Parent during setup.');
       reason.dispatchEvent(new Event('input', { bubbles: true }));
       reason.dispatchEvent(new Event('change', { bubbles: true }));
     });
+    expect(reason.getAttribute('aria-invalid')).toBe('false');
+    expect(container.textContent).not.toContain('Provide a reason for removal.');
     global.fetch.mockResolvedValueOnce(response({ success: true }));
     global.fetch.mockResolvedValueOnce(response({ children: [] }));
     await act(async () => container.querySelector('button[data-action="confirm-unlink-child"]').click());
@@ -101,6 +106,20 @@ describe('AdminManagedChildrenPanel', () => {
     const input = container.querySelector('input[aria-label="Type DELETE to confirm Student deletion"]');
     const reason = container.querySelector('textarea[aria-label="Reason for permanently deleting this Student account"]');
     await act(async () => {
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      reason.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(reason.getAttribute('aria-invalid')).toBe('true');
+    expect(container.textContent).toContain('Provide a reason for deletion.');
+    expect(container.textContent).toContain('Type DELETE to confirm.');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'DELE');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    await act(async () => {
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'DELETE');
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -109,6 +128,9 @@ describe('AdminManagedChildrenPanel', () => {
       reason.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(container.querySelector('button[data-action="confirm-delete-student"]').disabled).toBe(false);
+    expect(input.getAttribute('aria-invalid')).toBe('false');
+    expect(reason.getAttribute('aria-invalid')).toBe('false');
+    expect(container.textContent).not.toContain('Provide a reason for deletion.');
     global.fetch.mockResolvedValueOnce(response({ success: true }));
     global.fetch.mockResolvedValueOnce(response({ children: [] }));
     await act(async () => container.querySelector('button[data-action="confirm-delete-student"]').click());
@@ -117,3 +139,4 @@ describe('AdminManagedChildrenPanel', () => {
     expect(JSON.parse(request[1].body).reason).toBe('Duplicate disposable Student account.');
   });
 });
+

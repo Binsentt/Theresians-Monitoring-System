@@ -21,6 +21,8 @@ export default function AdminManagedChildrenPanel({ parentId, sectionRegistry, a
   const [pending, setPending] = useState(null);
   const [confirmation, setConfirmation] = useState('');
   const [removalReason, setRemovalReason] = useState('');
+  const [dialogFieldErrors, setDialogFieldErrors] = useState({ reason: '', confirmation: '' });
+  const [dialogTouched, setDialogTouched] = useState({ reason: false, confirmation: false });
   const [draftValidation, setDraftValidation] = useState({ pending: false, isValid: false });
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -44,6 +46,20 @@ export default function AdminManagedChildrenPanel({ parentId, sectionRegistry, a
   }, [page, paginatedChildren.currentPage]);
 
   const requestHeaders = { 'Content-Type': 'application/json', ...authHeaders };
+  const validateDialogField = (field, value, operation = pending?.operation) => {
+    if (field === 'reason') {
+      const action = operation === 'permanent' ? 'deletion' : 'removal';
+      return String(value || '').trim() ? '' : `Provide a reason for ${action}.`;
+    }
+    if (field === 'confirmation' && operation === 'permanent') {
+      return value === 'DELETE' ? '' : 'Type DELETE to confirm.';
+    }
+    return '';
+  };
+  const clearDialogValidation = () => {
+    setDialogFieldErrors({ reason: '', confirmation: '' });
+    setDialogTouched({ reason: false, confirmation: false });
+  };
   const loadChildren = useCallback(async () => {
     if (!parentId) return;
     const response = await fetch(apiUrl(`/api/accounts/${parentId}/children`), { headers: authHeaders });
@@ -89,7 +105,15 @@ export default function AdminManagedChildrenPanel({ parentId, sectionRegistry, a
 
   const removeChild = async (permanent) => {
     const reason = removalReason.trim();
-    if (!pending || !reason || (permanent && confirmation !== 'DELETE')) return;
+    const errors = {
+      reason: validateDialogField('reason', removalReason, permanent ? 'permanent' : 'unlink'),
+      confirmation: permanent ? validateDialogField('confirmation', confirmation, 'permanent') : '',
+    };
+    if (!pending || errors.reason || errors.confirmation) {
+      setDialogFieldErrors(errors);
+      setDialogTouched({ reason: true, confirmation: permanent });
+      return;
+    }
     setBusy(true);
     try {
       const response = await fetch(apiUrl(`/api/accounts/${parentId}/children/${pending.student_id}${permanent ? '?permanent=true' : ''}`), {
@@ -103,6 +127,7 @@ export default function AdminManagedChildrenPanel({ parentId, sectionRegistry, a
       setPending(null);
       setConfirmation('');
       setRemovalReason('');
+      clearDialogValidation();
       await loadChildren();
     } catch (error) {
       setMessage(error.message);
@@ -165,8 +190,8 @@ export default function AdminManagedChildrenPanel({ parentId, sectionRegistry, a
                   <td>{child.section || 'Not assigned'}</td>
                   <td className="managed-child-action-cell">
                     <div className="managed-child-action-group">
-                      <button type="button" className="delete-action-btn semantic-action-amber" data-action="unlink-child" onClick={() => { setPending({ ...child, operation: 'unlink' }); setConfirmation(''); setRemovalReason(''); }}>Remove Child</button>
-                      <button type="button" className="delete-action-btn" data-action="delete-student-permanently" onClick={() => { setPending({ ...child, operation: 'permanent' }); setConfirmation(''); setRemovalReason(''); }}>Delete Student Permanently</button>
+                      <button type="button" className="delete-action-btn semantic-action-amber" data-action="unlink-child" onClick={() => { setPending({ ...child, operation: 'unlink' }); setConfirmation(''); setRemovalReason(''); clearDialogValidation(); }}>Remove Child</button>
+                      <button type="button" className="delete-action-btn" data-action="delete-student-permanently" onClick={() => { setPending({ ...child, operation: 'permanent' }); setConfirmation(''); setRemovalReason(''); clearDialogValidation(); }}>Delete Student Permanently</button>
                     </div>
                   </td>
                 </tr>
@@ -191,7 +216,7 @@ export default function AdminManagedChildrenPanel({ parentId, sectionRegistry, a
                 <span className="managed-child-confirmation-eyebrow">Child Relationship</span>
                 <h4>Remove Child</h4>
               </div>
-              <button type="button" className="managed-child-close-btn" aria-label="Close remove child dialog" onClick={() => { setPending(null); setRemovalReason(''); }}>×</button>
+              <button type="button" className="managed-child-close-btn" aria-label="Close remove child dialog" onClick={() => { setPending(null); setRemovalReason(''); clearDialogValidation(); }}>×</button>
             </div>
             <p>Remove <strong>{pending.student_name}</strong> from this Parent's child list?</p>
             <div className="managed-child-summary">
@@ -199,9 +224,27 @@ export default function AdminManagedChildrenPanel({ parentId, sectionRegistry, a
             </div>
             <p className="managed-child-confirmation-detail">Only the Parent relationship will be removed. The Student account, gameplay data, Screen Time, and activity history will be preserved.</p>
             <label htmlFor="managed-child-unlink-reason">Reason for removal *</label>
-            <textarea id="managed-child-unlink-reason" aria-label="Reason for removing this child relationship" placeholder="Enter the reason for removing this child..." value={removalReason} onChange={(event) => setRemovalReason(event.target.value)} maxLength={500} />
+            <textarea
+              id="managed-child-unlink-reason"
+              aria-label="Reason for removing this child relationship"
+              placeholder="Enter the reason for removing this child..."
+              value={removalReason}
+              onChange={(event) => {
+                const value = event.target.value;
+                setRemovalReason(value);
+                if (dialogTouched.reason) setDialogFieldErrors((current) => ({ ...current, reason: validateDialogField('reason', value, 'unlink') }));
+              }}
+              onBlur={() => {
+                setDialogTouched((current) => ({ ...current, reason: true }));
+                setDialogFieldErrors((current) => ({ ...current, reason: validateDialogField('reason', removalReason, 'unlink') }));
+              }}
+              aria-invalid={Boolean(dialogFieldErrors.reason)}
+              aria-describedby={dialogFieldErrors.reason ? 'managed-child-unlink-reason-error' : undefined}
+              maxLength={500}
+            />
+            {dialogFieldErrors.reason && <p id="managed-child-unlink-reason-error" className="error-text" role="alert">{dialogFieldErrors.reason}</p>}
             <div className="managed-child-modal-actions">
-              <button type="button" className="cancel-btn" onClick={() => { setPending(null); setRemovalReason(''); }}>Cancel</button>
+              <button type="button" className="cancel-btn" onClick={() => { setPending(null); setRemovalReason(''); clearDialogValidation(); }}>Cancel</button>
               <button type="button" className="confirm-delete-btn" data-action="confirm-unlink-child" disabled={busy || !removalReason.trim()} onClick={() => removeChild(false)}>{busy ? 'Removing...' : 'Confirm Remove Child'}</button>
             </div>
           </div>
@@ -215,7 +258,7 @@ export default function AdminManagedChildrenPanel({ parentId, sectionRegistry, a
                 <span className="managed-child-confirmation-eyebrow">Permanent Account Deletion</span>
                 <h4>Delete Student Permanently</h4>
               </div>
-              <button type="button" className="managed-child-close-btn" aria-label="Close permanent deletion dialog" onClick={() => { setPending(null); setConfirmation(''); setRemovalReason(''); }}>×</button>
+              <button type="button" className="managed-child-close-btn" aria-label="Close permanent deletion dialog" onClick={() => { setPending(null); setConfirmation(''); setRemovalReason(''); clearDialogValidation(); }}>×</button>
             </div>
             <p>This action is irreversible. Type <strong>DELETE</strong> to continue.</p>
             <div className="managed-child-summary">
@@ -224,11 +267,47 @@ export default function AdminManagedChildrenPanel({ parentId, sectionRegistry, a
             </div>
             <p className="managed-child-confirmation-detail">The Student account and dependent gameplay records will be deleted. Sibling Students and the Parent account are not affected.</p>
             <label htmlFor="managed-child-delete-reason">Reason for deletion *</label>
-            <textarea id="managed-child-delete-reason" aria-label="Reason for permanently deleting this Student account" placeholder="Enter the reason for permanent deletion..." value={removalReason} onChange={(event) => setRemovalReason(event.target.value)} maxLength={500} />
+            <textarea
+              id="managed-child-delete-reason"
+              aria-label="Reason for permanently deleting this Student account"
+              placeholder="Enter the reason for permanent deletion..."
+              value={removalReason}
+              onChange={(event) => {
+                const value = event.target.value;
+                setRemovalReason(value);
+                if (dialogTouched.reason) setDialogFieldErrors((current) => ({ ...current, reason: validateDialogField('reason', value, 'permanent') }));
+              }}
+              onBlur={() => {
+                setDialogTouched((current) => ({ ...current, reason: true }));
+                setDialogFieldErrors((current) => ({ ...current, reason: validateDialogField('reason', removalReason, 'permanent') }));
+              }}
+              aria-invalid={Boolean(dialogFieldErrors.reason)}
+              aria-describedby={dialogFieldErrors.reason ? 'managed-child-delete-reason-error' : undefined}
+              maxLength={500}
+            />
+            {dialogFieldErrors.reason && <p id="managed-child-delete-reason-error" className="error-text" role="alert">{dialogFieldErrors.reason}</p>}
             <label htmlFor="managed-child-delete-confirmation">Type DELETE to confirm *</label>
-            <input id="managed-child-delete-confirmation" className="delete-confirmation-input" aria-label="Type DELETE to confirm Student deletion" placeholder="DELETE" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} />
+            <input
+              id="managed-child-delete-confirmation"
+              className="delete-confirmation-input"
+              aria-label="Type DELETE to confirm Student deletion"
+              placeholder="DELETE"
+              value={confirmation}
+              onChange={(event) => {
+                const value = event.target.value;
+                setConfirmation(value);
+                if (dialogTouched.confirmation) setDialogFieldErrors((current) => ({ ...current, confirmation: validateDialogField('confirmation', value, 'permanent') }));
+              }}
+              onBlur={() => {
+                setDialogTouched((current) => ({ ...current, confirmation: true }));
+                setDialogFieldErrors((current) => ({ ...current, confirmation: validateDialogField('confirmation', confirmation, 'permanent') }));
+              }}
+              aria-invalid={Boolean(dialogFieldErrors.confirmation)}
+              aria-describedby={dialogFieldErrors.confirmation ? 'managed-child-delete-confirmation-error' : undefined}
+            />
+            {dialogFieldErrors.confirmation && <p id="managed-child-delete-confirmation-error" className="error-text" role="alert">{dialogFieldErrors.confirmation}</p>}
             <div className="managed-child-modal-actions">
-              <button type="button" className="cancel-btn" onClick={() => { setPending(null); setConfirmation(''); setRemovalReason(''); }}>Cancel</button>
+              <button type="button" className="cancel-btn" onClick={() => { setPending(null); setConfirmation(''); setRemovalReason(''); clearDialogValidation(); }}>Cancel</button>
               <button type="button" className="confirm-delete-btn" data-action="confirm-delete-student" disabled={busy || confirmation !== 'DELETE' || !removalReason.trim()} onClick={() => removeChild(true)}>{busy ? 'Deleting...' : 'Delete Student Permanently'}</button>
             </div>
           </div>
@@ -237,3 +316,4 @@ export default function AdminManagedChildrenPanel({ parentId, sectionRegistry, a
     </section>
   );
 }
+
