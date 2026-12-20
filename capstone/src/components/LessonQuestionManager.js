@@ -48,6 +48,21 @@ const initialFilterState = {
 
 const MIN_LESSON_QUESTION_COUNT = 1;
 const MAX_LESSON_QUESTION_COUNT = 50;
+const getQuestionCountError = (value) => {
+  const requestedCount = String(value || '').trim();
+  const requestedQuestionCount = Number(requestedCount);
+  if (
+    !/^\d+$/.test(requestedCount)
+    || !Number.isInteger(requestedQuestionCount)
+    || requestedQuestionCount < MIN_LESSON_QUESTION_COUNT
+    || requestedQuestionCount > MAX_LESSON_QUESTION_COUNT
+  ) {
+    return requestedCount
+      ? `Question Count must be a whole number between ${MIN_LESSON_QUESTION_COUNT} and ${MAX_LESSON_QUESTION_COUNT}.`
+      : 'Question Count is required for Lesson files.';
+  }
+  return '';
+};
 const LESSON_GENERATION_IDEMPOTENCY_STORAGE_PREFIX = 'theresians.lesson-generation.';
 const AI_PAUSED_MESSAGE = 'AI generation is temporarily paused. Recorded data and available questions remain accessible.';
 const GENERATION_POLL_INTERVAL_MS = 1500;
@@ -336,6 +351,33 @@ export default function LessonQuestionManager() {
     window.setTimeout(() => setNotification(null), 5000);
   };
 
+  const validateUploadField = (field, value, values = form, reusable = Boolean(selectedLessonSourceId)) => {
+    if (field === 'grade_level') {
+      if (!value) return 'Select a grade level.';
+      return curriculumRegistry && !isValidGradeLevel(value, curriculumRegistry)
+        ? 'Select a valid grade level.'
+        : '';
+    }
+    if (field === 'difficulty') {
+      if (!value) return 'Select a difficulty.';
+      return curriculumRegistry && !isValidDifficulty(value, curriculumRegistry)
+        ? 'Select a valid difficulty.'
+        : '';
+    }
+    if (field === 'file_type') {
+      return ['lesson', 'fixed_questions'].includes(value) ? '' : 'Select a supported file type.';
+    }
+    if (field === 'expected_question_count') {
+      return values.file_type === 'lesson' && !aiGenerationPaused ? getQuestionCountError(value) : '';
+    }
+    if (field === 'file') {
+      if (reusable && values.file_type === 'lesson') return '';
+      if (!value) return 'Choose a file to upload.';
+      return getUploadFileTypeError(value?.name, values.file_type);
+    }
+    return '';
+  };
+
   useLayoutEffect(() => {
     if (questionPreviewFile && previewBodyRef.current) {
       previewBodyRef.current.scrollTop = 0;
@@ -580,12 +622,16 @@ export default function LessonQuestionManager() {
     if (field === 'file_type' && value !== 'lesson') setSelectedLessonSourceId('');
     const candidateFile = field === 'file' ? value : form.file;
     const candidateType = field === 'file_type' ? value : form.file_type;
-    const fileTypeError = getUploadFileTypeError(candidateFile?.name, candidateType);
+    const candidateForm = { ...form, [field]: value };
+    if (field === 'file_type' && value !== 'lesson') candidateForm.expected_question_count = '';
     setFormErrors((current) => ({
       ...current,
-      [field]: '',
+      [field]: validateUploadField(field, value, candidateForm),
       ...(field === 'grade_level' || field === 'difficulty' ? { topic_id: '' } : {}),
-      ...(field === 'file' || field === 'file_type' ? { file: fileTypeError } : {}),
+      ...(field === 'file' || field === 'file_type'
+        ? { file: validateUploadField('file', candidateFile, candidateForm, Boolean(selectedLessonSourceId && candidateType === 'lesson')) }
+        : {}),
+      ...(field === 'file_type' ? { expected_question_count: '' } : {}),
     }));
     setForm((prev) => {
       if (field === 'grade_level' || field === 'difficulty') {
@@ -610,6 +656,13 @@ export default function LessonQuestionManager() {
       }
       return { ...prev, [field]: value };
     });
+  };
+
+  const handleUploadBlur = (field) => {
+    setFormErrors((current) => ({
+      ...current,
+      [field]: validateUploadField(field, form[field]),
+    }));
   };
 
   const handleFilterChange = (field, value) => {
@@ -823,29 +876,20 @@ export default function LessonQuestionManager() {
     event.preventDefault();
     if (uploading || uploadInFlightRef.current) return;
     const usingReusableLessonSource = uploadType === 'lesson' && Boolean(selectedLessonSourceId);
-    if (!form.grade_level || !form.difficulty || (!usingReusableLessonSource && !form.file)) {
-      showNotification(usingReusableLessonSource
-        ? 'Grade level and difficulty are required.'
-        : 'Grade level, difficulty, and file are required.', 'error');
-      return;
-    }
+    const requestedCount = String(form.expected_question_count || '').trim();
+    const validationErrors = {
+      grade_level: validateUploadField('grade_level', form.grade_level),
+      difficulty: validateUploadField('difficulty', form.difficulty),
+      file_type: validateUploadField('file_type', uploadType),
+      file: validateUploadField('file', form.file, form, usingReusableLessonSource),
+      expected_question_count: uploadType === 'lesson' && !aiGenerationPaused
+        ? getQuestionCountError(requestedCount)
+        : '',
+    };
+    setFormErrors(validationErrors);
+    if (Object.values(validationErrors).some(Boolean)) return;
     if (!curriculumRegistry) {
       showNotification('The curriculum registry is still loading. Try again in a moment.', 'error');
-      return;
-    }
-    const uploadFileTypeError = !usingReusableLessonSource
-      ? getUploadFileTypeError(form.file?.name, uploadType)
-      : '';
-    if (!uploadType || uploadFileTypeError) {
-      setFormErrors((current) => ({ ...current, file: uploadFileTypeError || 'Select a supported file type.' }));
-      showNotification(uploadFileTypeError || 'Select a supported file type.', 'error');
-      return;
-    }
-    if (
-      !isValidGradeLevel(form.grade_level, curriculumRegistry)
-      || !isValidDifficulty(form.difficulty, curriculumRegistry)
-    ) {
-      showNotification('Invalid grade level or difficulty for this Mathematics content.', 'error');
       return;
     }
     if (uploadType === 'lesson' && aiGenerationPaused) {
@@ -854,21 +898,6 @@ export default function LessonQuestionManager() {
         return;
       }
       await saveLessonSource();
-      return;
-    }
-    const requestedCount = String(form.expected_question_count || '').trim();
-    const requestedQuestionCount = Number(requestedCount);
-    if (uploadType === 'lesson' && (
-      !/^\d+$/.test(requestedCount)
-      || !Number.isInteger(requestedQuestionCount)
-      || requestedQuestionCount < MIN_LESSON_QUESTION_COUNT
-      || requestedQuestionCount > MAX_LESSON_QUESTION_COUNT
-    )) {
-      setFormErrors({
-        expected_question_count: requestedCount
-          ? `Question Count must be a whole number between ${MIN_LESSON_QUESTION_COUNT} and ${MAX_LESSON_QUESTION_COUNT}.`
-          : 'Question Count is required for Lesson files.',
-      });
       return;
     }
     if (usingReusableLessonSource) {
@@ -2156,14 +2185,31 @@ export default function LessonQuestionManager() {
                   <div className="manager-modal-fields">
                     <div className="form-group">
                       <label className="form-label required">Grade Level</label>
-                      <select className="select-field" value={form.grade_level} onChange={(event) => handleFormChange('grade_level', event.target.value)}>
+                      <select
+                        id="upload-grade-level"
+                        className={`select-field ${formErrors.grade_level ? 'input-error' : ''}`}
+                        value={form.grade_level}
+                        onChange={(event) => handleFormChange('grade_level', event.target.value)}
+                        onBlur={() => handleUploadBlur('grade_level')}
+                        aria-invalid={Boolean(formErrors.grade_level)}
+                        aria-describedby={formErrors.grade_level ? 'upload-grade-level-error' : undefined}
+                      >
                         <option value="">Select grade level</option>
                         {gradeLevels.map((level) => <option key={level} value={level}>{level}</option>)}
                       </select>
+                      {formErrors.grade_level && <p id="upload-grade-level-error" className="manager-inline-error" role="alert">{formErrors.grade_level}</p>}
                     </div>
                     <div className="form-group">
                       <label className="form-label required">Difficulty</label>
-                      <select className="select-field" value={form.difficulty} onChange={(event) => handleFormChange('difficulty', event.target.value)}>
+                      <select
+                        id="upload-difficulty"
+                        className={`select-field ${formErrors.difficulty ? 'input-error' : ''}`}
+                        value={form.difficulty}
+                        onChange={(event) => handleFormChange('difficulty', event.target.value)}
+                        onBlur={() => handleUploadBlur('difficulty')}
+                        aria-invalid={Boolean(formErrors.difficulty)}
+                        aria-describedby={formErrors.difficulty ? 'upload-difficulty-error' : undefined}
+                      >
                         <option value="">Select difficulty</option>
                         {difficultyLevels.map((difficulty) => (
                           <option key={difficulty} value={difficulty}>
@@ -2171,13 +2217,20 @@ export default function LessonQuestionManager() {
                           </option>
                         ))}
                       </select>
+                      {formErrors.difficulty && <p id="upload-difficulty-error" className="manager-inline-error" role="alert">{formErrors.difficulty}</p>}
                     </div>
                     <div className="form-group">
                       <label className="form-label required">File Type</label>
-                      <select className="select-field" value={form.file_type} onChange={(event) => handleFormChange('file_type', event.target.value)}>
+                      <select
+                        className={`select-field ${formErrors.file_type ? 'input-error' : ''}`}
+                        value={form.file_type}
+                        onChange={(event) => handleFormChange('file_type', event.target.value)}
+                        aria-invalid={Boolean(formErrors.file_type)}
+                      >
                         <option value="lesson">Lesson PDF, PPTX, or DOCX File</option>
                         <option value="fixed_questions">Fixed Question File</option>
                       </select>
+                      {formErrors.file_type && <p className="manager-inline-error" role="alert">{formErrors.file_type}</p>}
                     </div>
                     {form.file_type === 'lesson' && !aiGenerationPaused && (
                       <div className="form-group">
@@ -2207,6 +2260,7 @@ export default function LessonQuestionManager() {
                           className={`input-field ${formErrors.expected_question_count ? 'input-error' : ''}`}
                           value={form.expected_question_count}
                           onChange={(event) => handleFormChange('expected_question_count', event.target.value)}
+                          onBlur={() => handleUploadBlur('expected_question_count')}
                         />
                         {form.expected_question_count && (
                           <p className="ai-question-count-help" role="status">
@@ -2224,10 +2278,13 @@ export default function LessonQuestionManager() {
                           accept={form.file_type === 'lesson'
                             ? '.pdf,.pptx,.docx,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.wordprocessingml.document'
                             : '.docx,.pdf,.json,.csv,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf,application/json,text/csv'}
+                          aria-invalid={Boolean(formErrors.file)}
+                          aria-describedby={formErrors.file ? 'upload-file-error' : undefined}
                           onChange={(event) => handleFormChange('file', event.target.files[0] || null)}
+                          onBlur={() => handleUploadBlur('file')}
                         />
                       )}
-                      {formErrors.file && <p className="manager-inline-error" role="alert">{formErrors.file}</p>}
+                      {formErrors.file && <p id="upload-file-error" className="manager-inline-error" role="alert">{formErrors.file}</p>}
                       {form.file_type === 'fixed_questions' && (
                         <p className="fixed-question-upload-help">Fixed Questions supported: DOCX, PDF. JSON/CSV remain available for developer compatibility.</p>
                       )}
