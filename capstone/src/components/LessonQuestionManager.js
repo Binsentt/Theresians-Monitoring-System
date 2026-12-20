@@ -316,6 +316,7 @@ export default function LessonQuestionManager() {
   const [previewEditMode, setPreviewEditMode] = useState(false);
   const [previewQuestionDrafts, setPreviewQuestionDrafts] = useState([]);
   const [previewQuestionErrors, setPreviewQuestionErrors] = useState({});
+  const [previewQuestionTouched, setPreviewQuestionTouched] = useState({});
   const [previewQuestionSaving, setPreviewQuestionSaving] = useState(false);
   const [previewQuestionDirty, setPreviewQuestionDirty] = useState(false);
   const [discardQuestionChangesAction, setDiscardQuestionChangesAction] = useState('');
@@ -1273,6 +1274,7 @@ export default function LessonQuestionManager() {
     setPreviewEditMode(false);
     setPreviewQuestionDrafts([]);
     setPreviewQuestionErrors({});
+    setPreviewQuestionTouched({});
     setPreviewQuestionSaving(false);
     setPreviewQuestionDirty(false);
   };
@@ -1299,6 +1301,7 @@ export default function LessonQuestionManager() {
     setPreviewEditMode(false);
     setPreviewQuestionDrafts([]);
     setPreviewQuestionErrors({});
+    setPreviewQuestionTouched({});
     setPreviewQuestionDirty(false);
     try {
       const response = await fetchLessonManagerApi(lessonManagerApiUrl(`/api/learning-files/${file.id}/questions`));
@@ -1338,6 +1341,7 @@ export default function LessonQuestionManager() {
     setPreviewQuestionDrafts(previewQuestions.map(toPreviewQuestionDraft));
     setPreviewEditMode(true);
     setPreviewQuestionErrors({});
+    setPreviewQuestionTouched({});
     setPreviewQuestionDirty(false);
   };
 
@@ -1345,6 +1349,7 @@ export default function LessonQuestionManager() {
     setPreviewEditMode(false);
     setPreviewQuestionDrafts([]);
     setPreviewQuestionErrors({});
+    setPreviewQuestionTouched({});
     setPreviewQuestionDirty(false);
   };
 
@@ -1370,18 +1375,22 @@ export default function LessonQuestionManager() {
     setPreviewQuestionDrafts((current) => [...current, toPreviewQuestionDraft(null, current.length)]);
     setPreviewQuestionDirty(true);
     setPreviewQuestionErrors({});
+    setPreviewQuestionTouched({});
   };
 
   const updatePreviewQuestionDraft = (draftIndex, field, value) => {
-    setPreviewQuestionDrafts((current) => current.map((draft, index) => (
+    const nextDrafts = previewQuestionDrafts.map((draft, index) => (
       index === draftIndex ? { ...draft, [field]: value } : draft
-    )));
+    ));
+    setPreviewQuestionDrafts(nextDrafts);
     setPreviewQuestionDirty(true);
-    setPreviewQuestionErrors((current) => ({ ...current, [draftIndex]: [] }));
+    if (previewQuestionTouched[draftIndex]) {
+      setPreviewQuestionErrors((current) => ({ ...current, [draftIndex]: validateManualQuestionDraft(nextDrafts[draftIndex]) }));
+    }
   };
 
   const updatePreviewQuestionOption = (draftIndex, optionIndex, value) => {
-    setPreviewQuestionDrafts((current) => current.map((draft, index) => {
+    const nextDrafts = previewQuestionDrafts.map((draft, index) => {
       if (index !== draftIndex) return draft;
       const options = [...draft.options];
       const priorValue = options[optionIndex];
@@ -1391,9 +1400,19 @@ export default function LessonQuestionManager() {
         options,
         correct_answer: draft.correct_answer === priorValue ? value : draft.correct_answer,
       };
-    }));
+    });
+    setPreviewQuestionDrafts(nextDrafts);
     setPreviewQuestionDirty(true);
-    setPreviewQuestionErrors((current) => ({ ...current, [draftIndex]: [] }));
+    if (previewQuestionTouched[draftIndex]) {
+      setPreviewQuestionErrors((current) => ({ ...current, [draftIndex]: validateManualQuestionDraft(nextDrafts[draftIndex]) }));
+    }
+  };
+
+  const validatePreviewQuestionDraft = (draftIndex) => {
+    const draft = previewQuestionDrafts[draftIndex];
+    if (!draft) return;
+    setPreviewQuestionTouched((current) => ({ ...current, [draftIndex]: true }));
+    setPreviewQuestionErrors((current) => ({ ...current, [draftIndex]: validateManualQuestionDraft(draft) }));
   };
 
   const previewQuestionPayload = (draft) => ({
@@ -1418,6 +1437,7 @@ export default function LessonQuestionManager() {
       .filter(([, errors]) => errors.length > 0));
     if (Object.keys(validationErrors).length > 0) {
       setPreviewQuestionErrors(validationErrors);
+      setPreviewQuestionTouched(Object.fromEntries(previewQuestionDrafts.map((_, index) => [index, true])));
       return;
     }
     setPreviewQuestionSaving(true);
@@ -1454,6 +1474,7 @@ export default function LessonQuestionManager() {
       setPreviewEditMode(false);
       setPreviewQuestionDrafts([]);
       setPreviewQuestionErrors({});
+      setPreviewQuestionTouched({});
       setPreviewQuestionDirty(false);
       const changeLabel = addedCount > 0
         ? `${addedCount === 1 ? 'Question added' : `${addedCount} questions added`}${updatedCount > 0 ? ` and ${updatedCount} updated` : ''}`
@@ -1469,6 +1490,7 @@ export default function LessonQuestionManager() {
   const removeNewPreviewQuestionDraft = (draftIndex) => {
     setPreviewQuestionDrafts((current) => current.filter((_, index) => index !== draftIndex));
     setPreviewQuestionErrors({});
+    setPreviewQuestionTouched({});
     setPreviewQuestionDirty(true);
   };
 
@@ -2184,7 +2206,7 @@ export default function LessonQuestionManager() {
                   </div>
                   <div className="manager-modal-fields">
                     <div className="form-group">
-                      <label className="form-label required">Grade Level</label>
+                      <label className="form-label required" htmlFor="upload-grade-level">Grade Level</label>
                       <select
                         id="upload-grade-level"
                         className={`select-field ${formErrors.grade_level ? 'input-error' : ''}`}
@@ -2200,7 +2222,7 @@ export default function LessonQuestionManager() {
                       {formErrors.grade_level && <p id="upload-grade-level-error" className="manager-inline-error" role="alert">{formErrors.grade_level}</p>}
                     </div>
                     <div className="form-group">
-                      <label className="form-label required">Difficulty</label>
+                      <label className="form-label required" htmlFor="upload-difficulty">Difficulty</label>
                       <select
                         id="upload-difficulty"
                         className={`select-field ${formErrors.difficulty ? 'input-error' : ''}`}
@@ -2220,8 +2242,9 @@ export default function LessonQuestionManager() {
                       {formErrors.difficulty && <p id="upload-difficulty-error" className="manager-inline-error" role="alert">{formErrors.difficulty}</p>}
                     </div>
                     <div className="form-group">
-                      <label className="form-label required">File Type</label>
+                      <label className="form-label required" htmlFor="upload-file-type">File Type</label>
                       <select
+                        id="upload-file-type"
                         className={`select-field ${formErrors.file_type ? 'input-error' : ''}`}
                         value={form.file_type}
                         onChange={(event) => handleFormChange('file_type', event.target.value)}
@@ -2271,9 +2294,10 @@ export default function LessonQuestionManager() {
                       </div>
                     )}
                     <div className="form-group">
-                      <label className={`form-label ${selectedLessonSourceId ? '' : 'required'}`}>File</label>
+                      <label className={`form-label ${selectedLessonSourceId ? '' : 'required'}`} htmlFor="upload-file-input">File</label>
                       {!selectedLessonSourceId && (
                         <input
+                          id="upload-file-input"
                           type="file"
                           accept={form.file_type === 'lesson'
                             ? '.pdf,.pptx,.docx,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -2432,6 +2456,10 @@ export default function LessonQuestionManager() {
                           const questionErrors = getPreviewQuestionValidationErrors(question);
                           const questionIsValid = question.is_valid !== false && questionErrors.length === 0;
                           const editorErrors = previewQuestionErrors[index] || [];
+                          const questionTextError = editorErrors.includes('Question text is required.');
+                          const choiceErrors = editorErrors.filter((error) => error !== 'Question text is required.' && error !== 'The correct answer must match one of the four choices.');
+                          const correctAnswerError = editorErrors.includes('The correct answer must match one of the four choices.');
+                          const editorErrorId = `question-editor-errors-${index}`;
                           const isNewQuestion = previewEditMode && question.is_new;
                           return (
                             <React.Fragment key={question.client_id || question.id || `${question.question}-${index}`}>
@@ -2455,24 +2483,55 @@ export default function LessonQuestionManager() {
                                     </div>
                                     <label className="question-editor-field question-editor-question-field">
                                       Question text
-                                      <textarea className="question-editor-textarea" aria-label={isNewQuestion ? 'New question text' : `Question ${index + 1} text`} value={question.question} onChange={(event) => updatePreviewQuestionDraft(index, 'question', event.target.value)} />
+                                      <textarea
+                                        className="question-editor-textarea"
+                                        aria-label={isNewQuestion ? 'New question text' : `Question ${index + 1} text`}
+                                        aria-invalid={questionTextError}
+                                        aria-describedby={questionTextError ? editorErrorId : undefined}
+                                        value={question.question}
+                                        onChange={(event) => updatePreviewQuestionDraft(index, 'question', event.target.value)}
+                                        onBlur={() => validatePreviewQuestionDraft(index)}
+                                      />
                                     </label>
-                                    <div className="question-editor-choice-grid" aria-label={isNewQuestion ? 'New answer choices' : `Question ${index + 1} answer choices`}>
+                                    <div
+                                      className="question-editor-choice-grid"
+                                      aria-label={isNewQuestion ? 'New answer choices' : `Question ${index + 1} answer choices`}
+                                      aria-invalid={choiceErrors.length > 0}
+                                      aria-describedby={choiceErrors.length > 0 ? editorErrorId : undefined}
+                                    >
                                       {question.options.map((option, optionIndex) => (
                                         <label key={optionIndex} className="question-editor-field">
                                           <span>Choice {String.fromCharCode(65 + optionIndex)}</span>
-                                          <input aria-label={isNewQuestion ? `New question choice ${String.fromCharCode(65 + optionIndex)}` : `Question ${index + 1} choice ${String.fromCharCode(65 + optionIndex)}`} value={option} onChange={(event) => updatePreviewQuestionOption(index, optionIndex, event.target.value)} />
+                                          <input
+                                            aria-label={isNewQuestion ? `New question choice ${String.fromCharCode(65 + optionIndex)}` : `Question ${index + 1} choice ${String.fromCharCode(65 + optionIndex)}`}
+                                            aria-invalid={choiceErrors.length > 0}
+                                            aria-describedby={choiceErrors.length > 0 ? editorErrorId : undefined}
+                                            value={option}
+                                            onChange={(event) => updatePreviewQuestionOption(index, optionIndex, event.target.value)}
+                                            onBlur={() => validatePreviewQuestionDraft(index)}
+                                          />
                                         </label>
                                       ))}
                                     </div>
                                     <label className="question-editor-field question-editor-correct-field">
                                       Correct answer
-                                      <select aria-label={isNewQuestion ? 'New question correct answer' : `Question ${index + 1} correct answer`} value={question.correct_answer} onChange={(event) => updatePreviewQuestionDraft(index, 'correct_answer', event.target.value)}>
+                                      <select
+                                        aria-label={isNewQuestion ? 'New question correct answer' : `Question ${index + 1} correct answer`}
+                                        aria-invalid={correctAnswerError}
+                                        aria-describedby={correctAnswerError ? editorErrorId : undefined}
+                                        value={question.correct_answer}
+                                        onChange={(event) => updatePreviewQuestionDraft(index, 'correct_answer', event.target.value)}
+                                        onBlur={() => validatePreviewQuestionDraft(index)}
+                                      >
                                         <option value="">Select the correct answer</option>
                                         {question.options.map((option, optionIndex) => <option key={optionIndex} value={option}>{option || `Choice ${String.fromCharCode(65 + optionIndex)}`}</option>)}
                                       </select>
                                     </label>
-                                    {editorErrors.map((error) => <p key={error} className="manager-inline-error" role="alert">{error}</p>)}
+                                    {editorErrors.length > 0 && (
+                                      <ul id={editorErrorId} className="manager-inline-error question-editor-errors" role="alert">
+                                        {editorErrors.map((error) => <li key={error}>{error}</li>)}
+                                      </ul>
+                                    )}
                                   </div>
                                 ) : (
                                   <>
