@@ -6,7 +6,7 @@ import {
   validateGameStudentId,
   validateSchoolStudentId,
 } from '../utils/validation.utils';
-import { createAdminChildDraft } from './adminParentChildren.utils';
+import { createAdminChildDraft, validateAdminParentChildren } from './adminParentChildren.utils';
 
 const ErrorText = ({ children, id }) => children ? <span id={id} className="error-text" role="alert">{children}</span> : null;
 const childValidationProps = (rowErrors, field, errorId, additionalError = false, additionalErrorId = '') => {
@@ -41,6 +41,7 @@ export default function AdminParentChildren({
   const [eligibility, setEligibility] = useState({});
   const [studentDirectory, setStudentDirectory] = useState([]);
   const [studentSearch, setStudentSearch] = useState('');
+  const [touchedFields, setTouchedFields] = useState({});
   const validationVersion = useRef(0);
 
   useEffect(() => {
@@ -129,11 +130,16 @@ export default function AdminParentChildren({
       childIndex === index ? { ...child, ...updates } : child
     )));
   };
+  const markFieldTouched = (index, field) => {
+    const key = `${children[index]?.clientId || index}:${field}`;
+    setTouchedFields((current) => (current[key] ? current : { ...current, [key]: true }));
+  };
   const addChild = () => onChange?.([...children, createAdminChildDraft()]);
   const removeChild = (index) => {
     if (children.length <= 1) return;
     onChange?.(children.filter((_, childIndex) => childIndex !== index));
   };
+  const liveValidationErrors = validateAdminParentChildren(children, sectionRegistry).errors;
 
   return (
     <section className="admin-parent-children" aria-labelledby="admin-parent-children-title">
@@ -147,7 +153,15 @@ export default function AdminParentChildren({
       {formError && <p className="error-text" role="alert">{formError}</p>}
 
       {children.map((child, index) => {
-        const rowErrors = errors[index] || {};
+        const rowErrors = { ...(errors[index] || {}) };
+        const liveErrors = liveValidationErrors[index] || {};
+        Object.keys({ ...rowErrors, ...liveErrors }).forEach((field) => {
+          const key = `${child.clientId || index}:${field}`;
+          if (touchedFields[key]) {
+            if (liveErrors[field]) rowErrors[field] = liveErrors[field];
+            else delete rowErrors[field];
+          }
+        });
         const childNumber = index + 1;
         const isLink = child.operation === 'link';
         const isExisting = child.operation === 'existing';
@@ -176,8 +190,10 @@ export default function AdminParentChildren({
                 {...childValidationProps(rowErrors, 'operation', errorId('operation'))}
                 aria-label={`Child ${childNumber} account action`}
                 value={child.operation}
+                onBlur={() => markFieldTouched(index, 'operation')}
                 onChange={(event) => {
                   const operation = event.target.value;
+                  markFieldTouched(index, 'operation');
                   updateChild(index, { operation, ...(operation === 'create' ? { studentId: '' } : {}) });
                 }}
               >
@@ -192,22 +208,22 @@ export default function AdminParentChildren({
               <>
                 <div className="form-group">
                   <label htmlFor={`admin-child-${index}-first-name`}>First Name *</label>
-                  <input id={`admin-child-${index}-first-name`} {...childValidationProps(rowErrors, 'firstName', errorId('first-name'))} aria-label={`Child ${childNumber} first name`} value={child.firstName} onChange={(event) => updateChild(index, { firstName: event.target.value })} />
+                  <input id={`admin-child-${index}-first-name`} {...childValidationProps(rowErrors, 'firstName', errorId('first-name'))} aria-label={`Child ${childNumber} first name`} value={child.firstName} onBlur={() => markFieldTouched(index, 'firstName')} onChange={(event) => { markFieldTouched(index, 'firstName'); updateChild(index, { firstName: event.target.value }); }} />
                   <ErrorText id={errorId('first-name')}>{rowErrors.firstName}</ErrorText>
                 </div>
                 <div className="form-group">
                   <label htmlFor={`admin-child-${index}-middle-initial`}>Middle Initial</label>
-                  <input id={`admin-child-${index}-middle-initial`} {...childValidationProps(rowErrors, 'middleInitial', errorId('middle-initial'))} aria-label={`Child ${childNumber} middle initial`} maxLength={2} value={child.middleInitial} onChange={(event) => updateChild(index, { middleInitial: event.target.value })} />
+                  <input id={`admin-child-${index}-middle-initial`} {...childValidationProps(rowErrors, 'middleInitial', errorId('middle-initial'))} aria-label={`Child ${childNumber} middle initial`} maxLength={2} value={child.middleInitial} onBlur={() => markFieldTouched(index, 'middleInitial')} onChange={(event) => { markFieldTouched(index, 'middleInitial'); updateChild(index, { middleInitial: event.target.value }); }} />
                   <ErrorText id={errorId('middle-initial')}>{rowErrors.middleInitial}</ErrorText>
                 </div>
                 <div className="form-group">
                   <label htmlFor={`admin-child-${index}-last-name`}>Last Name *</label>
-                  <input id={`admin-child-${index}-last-name`} {...childValidationProps(rowErrors, 'lastName', errorId('last-name'))} aria-label={`Child ${childNumber} last name`} value={child.lastName} onChange={(event) => updateChild(index, { lastName: event.target.value })} />
+                  <input id={`admin-child-${index}-last-name`} {...childValidationProps(rowErrors, 'lastName', errorId('last-name'))} aria-label={`Child ${childNumber} last name`} value={child.lastName} onBlur={() => markFieldTouched(index, 'lastName')} onChange={(event) => { markFieldTouched(index, 'lastName'); updateChild(index, { lastName: event.target.value }); }} />
                   <ErrorText id={errorId('last-name')}>{rowErrors.lastName}</ErrorText>
                 </div>
                 <div className="form-group">
                   <label htmlFor={`admin-child-${index}-grade`}>Grade *</label>
-                  <select id={`admin-child-${index}-grade`} {...childValidationProps(rowErrors, 'gradeLevel', errorId('grade'))} aria-label={`Child ${childNumber} grade`} value={child.gradeLevel} onChange={(event) => updateChild(index, { gradeLevel: event.target.value, section: '' })}>
+                  <select id={`admin-child-${index}-grade`} {...childValidationProps(rowErrors, 'gradeLevel', errorId('grade'))} aria-label={`Child ${childNumber} grade`} value={child.gradeLevel} onBlur={() => markFieldTouched(index, 'gradeLevel')} onChange={(event) => { markFieldTouched(index, 'gradeLevel'); updateChild(index, { gradeLevel: event.target.value, section: '' }); }}>
                     <option value="">Select Grade</option>
                     {PARENT_CHILD_GRADE_OPTIONS.map((grade) => <option key={grade} value={grade}>{grade}</option>)}
                   </select>
@@ -215,7 +231,7 @@ export default function AdminParentChildren({
                 </div>
                 <div className="form-group">
                   <label htmlFor={`admin-child-${index}-section`}>Section *</label>
-                  <select id={`admin-child-${index}-section`} {...childValidationProps(rowErrors, 'section', errorId('section'))} aria-label={`Child ${childNumber} section`} value={child.section} disabled={!child.gradeLevel || sections.length === 0} onChange={(event) => updateChild(index, { section: event.target.value })}>
+                  <select id={`admin-child-${index}-section`} {...childValidationProps(rowErrors, 'section', errorId('section'))} aria-label={`Child ${childNumber} section`} value={child.section} disabled={!child.gradeLevel || sections.length === 0} onBlur={() => markFieldTouched(index, 'section')} onChange={(event) => { markFieldTouched(index, 'section'); updateChild(index, { section: event.target.value }); }}>
                     <option value="">Select Section</option>
                     {sections.map((section) => <option key={section} value={section}>{section}</option>)}
                   </select>
@@ -272,7 +288,11 @@ export default function AdminParentChildren({
                   maxLength={9}
                   placeholder={isExisting ? '17000087 or 17-000087' : '8-digit Student ID'}
                   value={child.studentId}
-                  onChange={(event) => updateChild(index, { studentId: event.target.value.replace(/[^0-9-]/g, '').slice(0, 9) })}
+                  onBlur={() => markFieldTouched(index, 'studentId')}
+                  onChange={(event) => {
+                    markFieldTouched(index, 'studentId');
+                    updateChild(index, { studentId: event.target.value.replace(/[^0-9-]/g, '').slice(0, 9) });
+                  }}
                 />
                 <span className="field-help">
                   {isExisting
@@ -291,3 +311,4 @@ export default function AdminParentChildren({
     </section>
   );
 }
+
