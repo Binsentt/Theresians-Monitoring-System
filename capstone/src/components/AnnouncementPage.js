@@ -141,7 +141,6 @@ export default function AnnouncementPage({ mode = 'parent' }) {
   const [adminAnnouncements, setAdminAnnouncements] = useState([]);
   const [form, setForm] = useState({ title: '', message: '' });
   const [fieldErrors, setFieldErrors] = useState({ title: '', message: '' });
-  const [validationActive, setValidationActive] = useState(false);
   const [editingAnnouncement, setEditingAnnouncement] = useState(null);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState('');
@@ -153,6 +152,25 @@ export default function AnnouncementPage({ mode = 'parent' }) {
   const statusType = isAnnouncementStatusError(status) ? 'error' : 'success';
 
   const actorId = useMemo(() => getAnnouncementUserId(user), [user]);
+
+  const validateAnnouncementField = (field, value) => (
+    String(value || '').trim() ? '' : 'Please fill out this field.'
+  );
+
+  const updateAnnouncementField = (field, value) => {
+    setForm((previous) => ({ ...previous, [field]: value }));
+    setFieldErrors((previous) => ({
+      ...previous,
+      [field]: validateAnnouncementField(field, value),
+    }));
+  };
+
+  const touchAnnouncementField = (field) => {
+    setFieldErrors((previous) => ({
+      ...previous,
+      [field]: validateAnnouncementField(field, form[field]),
+    }));
+  };
 
   const loadAnnouncements = async (accountId) => {
     setAnnouncementsLoading(true);
@@ -217,7 +235,6 @@ export default function AnnouncementPage({ mode = 'parent' }) {
   const resetComposer = () => {
     setForm({ title: '', message: '' });
     setFieldErrors({ title: '', message: '' });
-    setValidationActive(false);
     setEditingAnnouncement(null);
     setStatus('');
   };
@@ -225,10 +242,9 @@ export default function AnnouncementPage({ mode = 'parent' }) {
   const handleSubmit = async (event) => {
     event.preventDefault();
     const errors = {
-      title: form.title.trim() ? '' : 'Please fill out this field.',
-      message: form.message.trim() ? '' : 'Please fill out this field.',
+      title: validateAnnouncementField('title', form.title),
+      message: validateAnnouncementField('message', form.message),
     };
-    setValidationActive(true);
     setFieldErrors(errors);
     if (errors.title || errors.message) {
       setStatus('');
@@ -267,7 +283,6 @@ export default function AnnouncementPage({ mode = 'parent' }) {
       setAnnouncements((prev) => updateAnnouncementCollection(prev, data));
       setForm({ title: '', message: '' });
       setFieldErrors({ title: '', message: '' });
-      setValidationActive(false);
       setEditingAnnouncement(null);
       setStatus(isEditing ? 'Announcement updated.' : 'Announcement posted successfully.');
     } catch (err) {
@@ -282,7 +297,6 @@ export default function AnnouncementPage({ mode = 'parent' }) {
     setEditingAnnouncement(announcement);
     setForm({ title: announcement.title || '', message: announcement.message || '' });
     setFieldErrors({ title: '', message: '' });
-    setValidationActive(false);
     setStatus('');
   };
 
@@ -403,11 +417,8 @@ export default function AnnouncementPage({ mode = 'parent' }) {
                       type="text"
                       className={`input-field ${fieldErrors.title ? 'announcement-field-invalid' : ''}`}
                       value={form.title}
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        setForm((prev) => ({ ...prev, title: value }));
-                        if (validationActive) setFieldErrors((prev) => ({ ...prev, title: value.trim() ? '' : 'Please fill out this field.' }));
-                      }}
+                      onChange={(event) => updateAnnouncementField('title', event.target.value)}
+                      onBlur={() => touchAnnouncementField('title')}
                       placeholder="Announcement title"
                       maxLength={150}
                       aria-invalid={Boolean(fieldErrors.title)}
@@ -420,11 +431,8 @@ export default function AnnouncementPage({ mode = 'parent' }) {
                     <textarea
                       className={`textarea-field ${fieldErrors.message ? 'announcement-field-invalid' : ''}`}
                       value={form.message}
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        setForm((prev) => ({ ...prev, message: value }));
-                        if (validationActive) setFieldErrors((prev) => ({ ...prev, message: value.trim() ? '' : 'Please fill out this field.' }));
-                      }}
+                      onChange={(event) => updateAnnouncementField('message', event.target.value)}
+                      onBlur={() => touchAnnouncementField('message')}
                       placeholder={config.messagePlaceholder}
                       rows={4}
                       aria-invalid={Boolean(fieldErrors.message)}
