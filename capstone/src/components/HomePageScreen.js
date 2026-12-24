@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import HomePageSections from './HomePageSections';
 import '../styles/homePageStyles.css'; 
 
 export default function HomePageScreen() {
@@ -17,6 +18,7 @@ export default function HomePageScreen() {
   };
 
   return (
+    <>
     <div className="home-container">
       <div className="home-overlay">
         <div className="home-card-sts">
@@ -42,5 +44,7 @@ export default function HomePageScreen() {
         </div>
       </div>
     </div>
+    <HomePageSections />
+    </>
   );
 }
