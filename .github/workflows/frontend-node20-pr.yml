@@ -9,6 +9,7 @@ on:
       - codex/pr63-generation-status-failure-20261212
       - codex/pr64-openai-model-retry-20261212
       - codex/final-website-improvement-fixes-20261212
+      - codex/public-homepage-additions-20261224
     paths:
       - 'capstone/**'
       - '.github/workflows/frontend-node20-pr.yml'
@@ -17,6 +18,7 @@ on:
     branches:
       - recovery/pr37-ci-20261206
       - codex/pr64-openai-model-retry-20261212
+      - codex/pr67-download-trash-20261214
     paths:
       - 'capstone/**'
       - '.github/workflows/frontend-node20-pr.yml'
@@ -76,3 +78,11 @@ jobs:
 
       - name: Build the production frontend
         run: npm run build
+
+      - name: Upload production build for responsive visual review
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-homepage-build-${{ github.sha }}
+          path: capstone/build/
+          if-no-files-found: error
+          retention-days: 7
