@@ -52,7 +52,19 @@ describe('Public homepage additional sections', () => {
       "Download Theresian's Quest",
     ]);
     expect(content.nextElementSibling.tagName).toBe('FOOTER');
-    expect(content.nextElementSibling.textContent).toContain('To be provided');
+    const footer = content.nextElementSibling;
+    expect(footer.tagName).toBe('FOOTER');
+    expect(Array.from(footer.querySelectorAll('.sts-public-contact > div'), (item) => [
+      item.querySelector('dt').textContent,
+      item.querySelector('dd').textContent,
+    ])).toEqual([
+      ['Address', '27 Aurora Drive, Vergonville Subd. Pulang Lupa, Las Pinas, Philippines, 1742'],
+      ['Contact number', '288745327'],
+      ['Email', 'stslp94@gmail.com'],
+    ]);
+    const emailLink = footer.querySelector('.sts-public-contact a[href="mailto:stslp94@gmail.com"]');
+    expect(emailLink.textContent).toBe('stslp94@gmail.com');
+    expect(footer.textContent).not.toContain('To be provided');
   });
 
   test('does not offer download actions before approved URLs are set', () => {
