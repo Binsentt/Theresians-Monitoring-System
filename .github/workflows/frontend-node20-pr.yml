@@ -78,3 +78,11 @@ jobs:
 
       - name: Build the production frontend
         run: npm run build
+
+      - name: Upload production build for responsive visual review
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-homepage-build-${{ github.sha }}
+          path: capstone/build/
+          if-no-files-found: error
+          retention-days: 7
