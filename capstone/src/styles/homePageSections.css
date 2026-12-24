@@ -160,6 +160,22 @@
   overflow-wrap: anywhere;
 }
 
+.sts-public-contact a {
+  color: #facc15;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.sts-public-contact a:hover {
+  color: #fff;
+}
+
+.sts-public-contact a:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid #facc15;
+  outline-offset: 3px;
+}
+
 [data-theme='dark'] .sts-public-section {
   background: #172338;
   color: #f1f5f9;
