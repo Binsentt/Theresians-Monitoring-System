@@ -79,9 +79,9 @@ export default function HomePageSections() {
         <div className="sts-public-inner">
           <h2 id="sts-public-contact-title">Saint Therese School</h2>
           <dl className="sts-public-contact">
-            <div><dt>Address</dt><dd>To be provided</dd></div>
-            <div><dt>Contact number</dt><dd>To be provided</dd></div>
-            <div><dt>Email</dt><dd>To be provided</dd></div>
+            <div><dt>Address</dt><dd>27 Aurora Drive, Vergonville Subd. Pulang Lupa, Las Pinas, Philippines, 1742</dd></div>
+            <div><dt>Contact number</dt><dd>288745327</dd></div>
+            <div><dt>Email</dt><dd><a href="mailto:stslp94@gmail.com">stslp94@gmail.com</a></dd></div>
           </dl>
         </div>
       </footer>
